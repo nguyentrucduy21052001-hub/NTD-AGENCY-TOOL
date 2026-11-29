@@ -224,7 +224,7 @@ class RemoteController {
   }
 
   /**
-   * Bắt đầu theo dõi tiến độ và log của tác vụ từ xa (Polling mỗi 2-3s)
+   * Bắt đầu theo dõi tiến độ và log của tác vụ từ xa (Polling mỗi 2s)
    */
   startTaskMonitoring(taskId) {
     if (this.pollInterval) clearInterval(this.pollInterval);
@@ -254,7 +254,7 @@ class RemoteController {
     };
 
     pollTask();
-    this.pollInterval = setInterval(pollTask, 2500);
+    this.pollInterval = setInterval(pollTask, 2000);
   }
 
   /**
@@ -273,32 +273,46 @@ class RemoteController {
   async checkRunningRemoteTask() {
     if (!this.ownerUsername) return null;
     try {
-      const runningTasks = await supabaseListRemoteTasks(this.ownerUsername, {
-        status: 'running',
-        limit: 1
+      const recentTasks = await supabaseListRemoteTasks(this.ownerUsername, {
+        limit: 10
       });
 
-      if (runningTasks && runningTasks.length > 0) {
-        const task = runningTasks[0];
-        console.log(`[RemoteController] Phát hiện tác vụ đang chạy: ${task.id} (${task.task_type})`);
-        this.activeTask = task;
-        this.startTaskMonitoring(task.id);
-        return task;
-      }
+      if (recentTasks && recentTasks.length > 0) {
+        // 1. Ưu tiên tác vụ đang running hoặc paused
+        const runningOrPaused = recentTasks.find(t => t.status === 'running' || t.status === 'paused');
+        if (runningOrPaused) {
+          console.log(`[RemoteController] Phát hiện tác vụ đang chạy/tạm dừng: ${runningOrPaused.id} (${runningOrPaused.status})`);
+          this.activeTask = runningOrPaused;
+          this.startTaskMonitoring(runningOrPaused.id);
+          return runningOrPaused;
+        }
 
-      // Kiểm tra tác vụ pending mới tạo gần đây (< 5 phút)
-      const pendingTasks = await supabaseListRemoteTasks(this.ownerUsername, {
-        status: 'pending',
-        limit: 1
-      });
+        // 2. Tác vụ pending mới tạo gần đây (< 5 phút)
+        const pending = recentTasks.find(t => t.status === 'pending');
+        if (pending) {
+          const ageSec = Math.round((Date.now() - new Date(pending.created_at).getTime()) / 1000);
+          if (ageSec < 300) {
+            this.activeTask = pending;
+            this.startTaskMonitoring(pending.id);
+            return pending;
+          }
+        }
 
-      if (pendingTasks && pendingTasks.length > 0) {
-        const task = pendingTasks[0];
-        const ageSec = Math.round((Date.now() - new Date(task.created_at).getTime()) / 1000);
-        if (ageSec < 300) {
-          this.activeTask = task;
-          this.startTaskMonitoring(task.id);
-          return task;
+        // 3. Tác vụ hoàn tất gần nhất trong ngày (hôm nay) để hiển thị báo cáo tiến độ và số lượng đã đăng
+        const latestTodayTask = recentTasks.find(t => {
+          if (!t.created_at) return false;
+          const taskDate = new Date(t.created_at).toDateString();
+          const todayDate = new Date().toDateString();
+          const hasCampaigns = (t.progress?.campaigns && Object.keys(t.progress.campaigns).length > 0) ||
+                               (t.result?.campaigns && Object.keys(t.result.campaigns).length > 0);
+          return taskDate === todayDate && hasCampaigns;
+        });
+
+        if (latestTodayTask) {
+          console.log(`[RemoteController] Lấy tác vụ hôm nay để hiển thị báo cáo: ${latestTodayTask.id}`);
+          this.activeTask = latestTodayTask;
+          this.notifyTaskProgress(this.activeTask, []);
+          return latestTodayTask;
         }
       }
       return null;

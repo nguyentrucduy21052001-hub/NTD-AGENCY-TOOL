@@ -18,6 +18,7 @@ import {
   supabaseUpdateTaskProgress,
   supabaseFetchPendingCommands,
   supabaseAppendTaskLog,
+  pushLocalChangesToSupabase,
   isSupabaseConfigured
 } from './supabase.js';
 
@@ -192,11 +193,11 @@ function onStorageChanged(changes, areaName) {
   }
 
   // Nếu đang có tác vụ chạy và có cập nhật chiến dịch đăng bài -> Đồng bộ tiến độ
-  if (_activeTaskId && changes.campaigns) {
+  if (_activeTaskId && (changes.campaigns || changes.dailyPostStats || changes.coordinator)) {
     clearTimeout(_progressSyncTimer);
     _progressSyncTimer = setTimeout(() => {
       syncCampaignProgressToSupabase().catch(() => {});
-    }, 1000);
+    }, 400);
   }
 
   // Đồng bộ tiến độ Nuôi nick
@@ -552,11 +553,11 @@ async function executeRemoteCommand(cmd) {
 /**
  * Đồng bộ tiến độ chiến dịch đăng bài lên Supabase
  */
-async function syncCampaignProgressToSupabase() {
+export async function syncCampaignProgressToSupabase() {
   if (!_activeTaskId || _activeTaskType !== 'post_campaign') return;
 
   try {
-    const { campaigns = {} } = await chrome.storage.local.get('campaigns');
+    const { campaigns = {}, coordinator = null, dailyPostStats = {} } = await chrome.storage.local.get(['campaigns', 'coordinator', 'dailyPostStats']);
     const campaignList = Object.values(campaigns).filter(Boolean);
     if (campaignList.length === 0) return;
 
@@ -590,9 +591,17 @@ async function syncCampaignProgressToSupabase() {
         total: totalJobs,
         completed_jobs: completedJobs,
         percent,
-        status_text: statusText
+        status_text: statusText,
+        campaigns,
+        coordinator,
+        dailyPostStats
       }
     });
+
+    const identity = await getCurrentWorkerIdentity();
+    if (identity.ownerUsername) {
+      pushLocalChangesToSupabase(identity.ownerUsername, ['dailyPostStats']).catch(() => {});
+    }
 
     // Nếu tất cả tài khoản đã hoàn thành (không còn chạy hay tạm dừng)
     const isAllFinished = campaignList.every(c => c.state === 'completed' || c.state === 'stopped');
@@ -600,7 +609,10 @@ async function syncCampaignProgressToSupabase() {
       await finishActiveTask('completed', {
         postedCount,
         totalJobs,
-        summary: `Hoàn tất đăng ${postedCount}/${totalJobs} nhóm thành công.`
+        summary: `Hoàn tất đăng ${postedCount}/${totalJobs} nhóm thành công.`,
+        campaigns,
+        coordinator,
+        dailyPostStats
       });
     }
   } catch (err) {
@@ -641,14 +653,19 @@ async function verifyActiveTaskLocalState() {
   if (!_activeTaskId) return;
 
   if (_activeTaskType === 'post_campaign') {
-    const { campaigns = {} } = await chrome.storage.local.get('campaigns');
+    const { campaigns = {}, coordinator = null, dailyPostStats = {} } = await chrome.storage.local.get(['campaigns', 'coordinator', 'dailyPostStats']);
     const list = Object.values(campaigns).filter(Boolean);
     const hasRunning = list.some(c => c && (c.state === 'running' || c.state === 'waiting'));
     const hasPaused = list.some(c => c && c.state === 'paused');
 
     if (!hasRunning && !hasPaused && list.length > 0) {
       // Đã hoàn tất hoặc dừng hẳn
-      await finishActiveTask('completed', { summary: 'Chiến dịch đã kết thúc trên máy tính.' });
+      await finishActiveTask('completed', {
+        summary: 'Chiến dịch đã kết thúc trên máy tính.',
+        campaigns,
+        coordinator,
+        dailyPostStats
+      });
     }
   }
 }
@@ -665,11 +682,39 @@ async function finishActiveTask(status = 'completed', result = {}, errorMessage 
   await chrome.storage.local.remove('remoteActiveTaskId');
 
   const identity = await getCurrentWorkerIdentity();
+
+  // Đảm bảo result & progress có đầy đủ campaigns và dailyPostStats mới nhất
+  let campaigns = result.campaigns;
+  let coordinator = result.coordinator;
+  let dailyPostStats = result.dailyPostStats;
+  if (!campaigns || !dailyPostStats) {
+    try {
+      const s = await chrome.storage.local.get(['campaigns', 'coordinator', 'dailyPostStats']);
+      campaigns = campaigns || s.campaigns || {};
+      coordinator = coordinator || s.coordinator || null;
+      dailyPostStats = dailyPostStats || s.dailyPostStats || {};
+    } catch (_) {}
+  }
+  result.campaigns = campaigns;
+  result.coordinator = coordinator;
+  result.dailyPostStats = dailyPostStats;
+
   await supabaseUpdateTaskProgress(finishedId, {
     status,
+    progress: {
+      percent: status === 'completed' ? 100 : undefined,
+      status_text: status === 'completed' ? 'Hoàn tất chiến dịch đăng bài' : `Tác vụ kết thúc (${status})`,
+      campaigns,
+      coordinator,
+      dailyPostStats
+    },
     result: result || {},
     errorMessage: errorMessage || ''
   });
+
+  if (identity.ownerUsername) {
+    pushLocalChangesToSupabase(identity.ownerUsername, ['dailyPostStats']).catch(() => {});
+  }
 
   await supabaseAppendTaskLog({
     taskId: finishedId,

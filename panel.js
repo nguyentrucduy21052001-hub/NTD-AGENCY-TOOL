@@ -774,7 +774,7 @@ function initRemoteControlUI() {
     }
   });
 
-  remoteController.on('taskProgress', (task, logs) => {
+  remoteController.on('taskProgress', async (task, logs) => {
     if (!task) return;
     if (taskMonitor) taskMonitor.style.display = 'block';
 
@@ -831,14 +831,68 @@ function initRemoteControlUI() {
         consoleEl.scrollTop = consoleEl.scrollHeight;
       }
     }
+
+    // ĐỒNG BỘ TIẾN ĐỘ CHIẾN DỊCH VÀ BÁO CÁO THỜI GIAN THỰC LÊN SECTION 3 & SECTION 4
+    const taskProg = task.progress || {};
+    const taskRes = task.result || {};
+    const remoteCampaigns = taskProg.campaigns || taskRes.campaigns;
+    const remoteDailyStats = taskProg.dailyPostStats || taskRes.dailyPostStats;
+    const remoteCoord = taskProg.coordinator || taskRes.coordinator;
+
+    if (remoteCampaigns && Object.keys(remoteCampaigns).length > 0) {
+      const prevCampStr = JSON.stringify(cachedCampaigns || {});
+      const newCampStr = JSON.stringify(remoteCampaigns);
+      const prevStatsStr = JSON.stringify(cachedDailyPostStats || {});
+      const newStatsStr = JSON.stringify(remoteDailyStats || {});
+
+      if (prevCampStr !== newCampStr || prevStatsStr !== newStatsStr) {
+        cachedCampaigns = remoteCampaigns;
+        if (remoteDailyStats) cachedDailyPostStats = remoteDailyStats;
+        if (remoteCoord) cachedCoordinator = remoteCoord;
+
+        await safeStorageSet({
+          campaigns: remoteCampaigns,
+          ...(remoteDailyStats ? { dailyPostStats: remoteDailyStats } : {}),
+          ...(remoteCoord ? { coordinator: remoteCoord } : {})
+        });
+
+        await render();
+        if (typeof renderReport === 'function') {
+          renderReport(cachedCampaigns, cachedAccounts);
+        }
+      }
+    }
   });
 
-  remoteController.on('taskFinished', (task) => {
+  remoteController.on('taskFinished', async (task) => {
     const statusTextEl = $('remoteProgressStatusText');
     if (statusTextEl) {
       statusTextEl.textContent = task.status === 'completed'
         ? '🎉 Tác vụ từ xa đã hoàn tất thành công!'
         : `⏹ Tác vụ kết thúc (${task.status})`;
+    }
+
+    const taskProg = task?.progress || {};
+    const taskRes = task?.result || {};
+    const remoteCampaigns = taskRes.campaigns || taskProg.campaigns;
+    const remoteDailyStats = taskRes.dailyPostStats || taskProg.dailyPostStats;
+    const remoteCoord = taskRes.coordinator || taskProg.coordinator;
+
+    if (remoteCampaigns && Object.keys(remoteCampaigns).length > 0) {
+      cachedCampaigns = remoteCampaigns;
+      if (remoteDailyStats) cachedDailyPostStats = remoteDailyStats;
+      if (remoteCoord) cachedCoordinator = remoteCoord;
+
+      await safeStorageSet({
+        campaigns: remoteCampaigns,
+        ...(remoteDailyStats ? { dailyPostStats: remoteDailyStats } : {}),
+        ...(remoteCoord ? { coordinator: remoteCoord } : {})
+      });
+
+      await render();
+      if (typeof renderReport === 'function') {
+        renderReport(cachedCampaigns, cachedAccounts);
+      }
     }
   });
 
@@ -848,7 +902,9 @@ function initRemoteControlUI() {
 // Khởi chạy Remote Controller khi có tài khoản
 initRemoteControlUI();
 if (licenseInfo?.username) {
-  remoteController.init(licenseInfo.username).catch(e => console.warn('Lỗi init remoteController:', e));
+  remoteController.init(licenseInfo.username).then(() => {
+    render();
+  }).catch(e => console.warn('Lỗi init remoteController:', e));
 }
 
 // ── Logout ─────────────────────────────────────────────────────────────────────
@@ -3585,6 +3641,23 @@ async function _renderImpl() {
     } catch (_) {}
   }
 
+  // Nếu không có direct Extension bridge (ví dụ trên điện thoại iPhone hoặc trình duyệt Web điều khiển từ xa):
+  // Lấy campaigns và dailyPostStats từ remoteController.activeTask
+  if (!hasExtState && typeof remoteController !== 'undefined' && remoteController.activeTask) {
+    const rProg = remoteController.activeTask.progress || {};
+    const rRes = remoteController.activeTask.result || {};
+    const rCamp = rProg.campaigns || rRes.campaigns;
+    const rStats = rProg.dailyPostStats || rRes.dailyPostStats;
+    const rCoord = rProg.coordinator || rRes.coordinator;
+
+    if (rCamp && Object.keys(rCamp).length > 0) {
+      hasExtState = true;
+      extCampaigns = rCamp;
+      extDailyStats = rStats || {};
+      extCoordinator = rCoord || null;
+    }
+  }
+
   const accs = await getCleanAccountsWithRateLimitCheck();
   const {campaigns, coordinator, dailyPostStats} = await chrome.storage.local.get(['campaigns', 'coordinator', 'dailyPostStats']);
   cachedAccounts = accs;
@@ -4583,6 +4656,17 @@ async function loadFreshCampaignsAndAccounts() {
       }
     } catch (_) {}
   }
+  if (!gotExtCampaigns && typeof remoteController !== 'undefined' && remoteController.activeTask) {
+    const rProg = remoteController.activeTask.progress || {};
+    const rRes = remoteController.activeTask.result || {};
+    const rCamp = rProg.campaigns || rRes.campaigns;
+    if (rCamp && Object.keys(rCamp).length > 0) {
+      cachedCampaigns = rCamp;
+      gotExtCampaigns = true;
+      if (rProg.dailyPostStats || rRes.dailyPostStats) cachedDailyPostStats = rProg.dailyPostStats || rRes.dailyPostStats;
+      if (rProg.coordinator || rRes.coordinator) cachedCoordinator = rProg.coordinator || rRes.coordinator;
+    }
+  }
   try {
     const { campaigns, accounts } = await chrome.storage.local.get(['campaigns', 'accounts']);
     if (!gotExtCampaigns && campaigns) cachedCampaigns = campaigns;
@@ -5125,8 +5209,13 @@ function initReportEvents() {
   // Clear Report
   $('clearReportBtn')?.addEventListener('click', async () => {
     if (!confirm('Bạn có chắc chắn muốn xóa toàn bộ lịch sử báo cáo hiện tại?')) return;
-    await chrome.storage.local.remove('campaigns');
-    await chrome.storage.local.remove('coordinator');
+    cachedCampaigns = {};
+    cachedCoordinator = null;
+    await chrome.storage.local.remove(['campaigns', 'coordinator']);
+    if (typeof remoteController !== 'undefined' && remoteController.activeTask) {
+      if (remoteController.activeTask.progress) remoteController.activeTask.progress.campaigns = null;
+      if (remoteController.activeTask.result) remoteController.activeTask.result.campaigns = null;
+    }
     msg('✅ Đã xóa toàn bộ báo cáo cũ.');
     render();
   });

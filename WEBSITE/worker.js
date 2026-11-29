@@ -20,7 +20,7 @@ import {
   TELEMETRY_LEDGER_KEY,
   DEFAULT_SHARED_CONTENT_LIBRARY
 } from './supabase.js';
-import { initRemoteWorker, logRemoteStep } from './remote_worker.js';
+import { initRemoteWorker, logRemoteStep, syncCampaignProgressToSupabase } from './remote_worker.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
 const WORKER_VERSION = '20261129_2115';
@@ -8748,6 +8748,9 @@ function handleRuntimeMessage(m, sender, reply) {
         }
         // Lưu c.active = null & kết quả bài đăng TRƯỚC khi đóng tab để chrome.tabs.onRemoved không thể ghi đè status = 'unknown'
         await saveCampaigns(campaigns);
+        if (typeof syncCampaignProgressToSupabase === 'function') {
+          syncCampaignProgressToSupabase().catch(() => {});
+        }
 
         if (c.mode === 'auto' && closeTabId) {
           await new Promise(r => setTimeout(r, 250));
