@@ -799,22 +799,15 @@
 
   window.chrome.tabs.sendMessage = async function (tabId, message) {
     console.log('[WebAdapter chrome.tabs.sendMessage]', tabId, message);
-    if (message?.type === 'RUN' && message.job) {
-      const j = message.job;
-      // Trong môi trường Web Platform, mở tab Facebook và sau 2s gửi kết quả RESULT về worker
-      setTimeout(() => {
-        window.chrome.runtime.sendMessage({
-          type: 'RESULT',
-          accountId: j.accountId,
-          token: j.token,
-          tabId: tabId,
-          status: j.mode === 'preview' ? 'preview' : 'submitted',
-          postUrl: j.url,
-          note: j.mode === 'preview'
-            ? 'Web Platform: Đã mở tab nhóm Facebook (Chế độ thử). Nhấn Ctrl + V để dán nhanh nội dung.'
-            : 'Web Platform: Đã mở nhóm Facebook. (💡 Để tự động điền bài và bấm Đăng 100%, hãy cài Tiện ích Chrome).'
-        }).catch(() => {});
-      }, 2000);
+    if (typeof window.chrome?.runtime?.sendToExtension === 'function') {
+      try {
+        const resp = await window.chrome.runtime.sendToExtension({
+          type: 'UNIVERSAL_TABS_SEND_MESSAGE',
+          tabId,
+          message
+        });
+        if (resp) return resp;
+      } catch (_) {}
     }
     return { ok: true, status: 'success' };
   };

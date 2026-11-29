@@ -32,6 +32,20 @@ let _isPolling = false;
 let _pollTimer = null;
 let _registeredDeviceId = null;
 let _registeredOwner = null;
+let _commandRunner = null;
+
+async function dispatchExtensionCommand(msg) {
+  if (typeof _commandRunner === 'function') {
+    return await _commandRunner(msg);
+  }
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(msg, (resp) => resolve(resp || { ok: true }));
+    } catch (e) {
+      resolve({ ok: false, error: e.message });
+    }
+  });
+}
 
 /**
  * Lấy thông tin thiết bị và phiên đăng nhập hiện tại
@@ -109,7 +123,17 @@ async function sendWorkerHeartbeat(status = 'idle') {
 /**
  * Khởi tạo Remote Worker Engine
  */
-export async function initRemoteWorker() {
+export async function initRemoteWorker(commandRunner = null) {
+  if (commandRunner) _commandRunner = commandRunner;
+
+  // BẢO VỆ CỐT LÕI: Remote Worker Engine CHỈ được phép chạy bên trong Chrome Extension Service Worker!
+  // Tuyệt đối KHÔNG chạy trong môi trường Web Platform (web tab / web_adapter) vì web tab không có quyền chrome.scripting/content script để tự động hóa Facebook.
+  const isWebEnvironment = typeof window !== 'undefined' || (typeof chrome !== 'undefined' && chrome.runtime?.id === 'ntd-agency-webapp');
+  if (isWebEnvironment) {
+    console.log('[RemoteWorker] Bỏ qua: Đang chạy trong Web Tab. Chỉ Extension Background Runner mới tiếp nhận và thực thi tác vụ.');
+    return;
+  }
+
   console.log('[RemoteWorker] Khởi tạo Remote Worker Engine...');
 
   // 1. Đăng ký Alarm định kỳ để Service Worker không bị ngủ quên khi có tác vụ
@@ -373,18 +397,10 @@ async function executePostCampaignTask(task, payload, identity) {
   });
 
   // Gọi trực tiếp trình thực thi START_ALL trong Chrome Extension
-  const res = await new Promise((resolve) => {
-    try {
-      chrome.runtime.sendMessage({
-        type: 'START_ALL',
-        data: data,
-        options: options
-      }, (resp) => {
-        resolve(resp || { ok: true });
-      });
-    } catch (e) {
-      resolve({ ok: false, error: e.message });
-    }
+  const res = await dispatchExtensionCommand({
+    type: 'START_ALL',
+    data: data,
+    options: options
   });
 
   if (!res.ok) {
@@ -419,16 +435,10 @@ async function executeWarmupTask(task, payload, identity) {
     logLevel: 'info'
   });
 
-  const res = await new Promise((resolve) => {
-    try {
-      chrome.runtime.sendMessage({
-        type: 'WARMUP_START',
-        accounts,
-        config
-      }, (resp) => resolve(resp || { ok: true }));
-    } catch (e) {
-      resolve({ ok: false, error: e.message });
-    }
+  const res = await dispatchExtensionCommand({
+    type: 'WARMUP_START',
+    accounts,
+    config
   });
 
   if (!res.ok) {
@@ -448,7 +458,7 @@ async function executeScanGroupsTask(task, payload, identity) {
     logLevel: 'info'
   });
 
-  chrome.runtime.sendMessage({
+  await dispatchExtensionCommand({
     type: 'FB_GROUP_START_SCAN',
     query: payload.query,
     options: payload.options
@@ -467,7 +477,7 @@ async function executeScanMapsTask(task, payload, identity) {
     logLevel: 'info'
   });
 
-  chrome.runtime.sendMessage({
+  await dispatchExtensionCommand({
     type: 'MAPS_START_SCAN',
     query: payload.query,
     options: payload.options
@@ -493,8 +503,8 @@ async function executeRemoteCommand(cmd) {
     switch (cmd.task_type) {
       case 'pause_task': {
         // Tạm dừng chiến dịch hoặc nuôi nick
-        chrome.runtime.sendMessage({ type: 'PAUSE_ALL' });
-        chrome.runtime.sendMessage({ type: 'WARMUP_STOP' });
+        await dispatchExtensionCommand({ type: 'PAUSE_ALL' });
+        await dispatchExtensionCommand({ type: 'WARMUP_STOP' });
         if (_activeTaskId) {
           await supabaseUpdateTaskProgress(_activeTaskId, {
             status: 'paused',
@@ -505,7 +515,7 @@ async function executeRemoteCommand(cmd) {
       }
       case 'resume_task': {
         // Tiếp tục chiến dịch
-        chrome.runtime.sendMessage({ type: 'RESUME_ALL' });
+        await dispatchExtensionCommand({ type: 'RESUME_ALL' });
         if (_activeTaskId) {
           await supabaseUpdateTaskProgress(_activeTaskId, {
             status: 'running',
@@ -517,10 +527,10 @@ async function executeRemoteCommand(cmd) {
       case 'stop_task':
       case 'stop_all': {
         // Dừng hẳn toàn bộ
-        chrome.runtime.sendMessage({ type: 'STOP_ALL' });
-        chrome.runtime.sendMessage({ type: 'WARMUP_STOP' });
-        chrome.runtime.sendMessage({ type: 'MAPS_STOP_SCAN' });
-        chrome.runtime.sendMessage({ type: 'FB_GROUP_STOP_SCAN' });
+        await dispatchExtensionCommand({ type: 'STOP_ALL' });
+        await dispatchExtensionCommand({ type: 'WARMUP_STOP' });
+        await dispatchExtensionCommand({ type: 'MAPS_STOP_SCAN' });
+        await dispatchExtensionCommand({ type: 'FB_GROUP_STOP_SCAN' });
 
         if (_activeTaskId) {
           await finishActiveTask('cancelled', { note: 'Người dùng dừng từ xa.' });

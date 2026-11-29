@@ -23,11 +23,31 @@ import {
 import { initRemoteWorker, logRemoteStep } from './remote_worker.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261128_2300';
+const WORKER_VERSION = '20261129_2115';
 
-// Khởi chạy Remote Worker Engine (Tiếp nhận tác vụ từ xa qua Supabase cho iPhone/Web)
-if (!isWebEmbeddedWorker) {
-  initRemoteWorker().catch(err => console.warn('[Worker] Init remote worker error:', err));
+export function executeExtensionCommand(m) {
+  return new Promise((resolve) => {
+    try {
+      const fakeSender = { id: chrome.runtime?.id, isExternal: false };
+      const res = handleRuntimeMessage(m, fakeSender, (resp) => {
+        resolve(resp || { ok: true });
+      });
+      if (res !== true) {
+        if (res && typeof res.then === 'function') {
+          res.then(r => resolve(r || { ok: true }), err => resolve({ ok: false, error: err.message }));
+        } else {
+          resolve(res || { ok: true });
+        }
+      }
+    } catch (e) {
+      resolve({ ok: false, error: e.message });
+    }
+  });
+}
+
+// Khởi chạy Remote Worker Engine (CHỈ trên Chrome Extension Background Service Worker thực thụ)
+if (!isWebEmbeddedWorker && typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.runtime.id !== 'ntd-agency-webapp') {
+  initRemoteWorker((cmd) => executeExtensionCommand(cmd)).catch(err => console.warn('[Worker] Init remote worker error:', err));
 }
 
 // Tập tabId đang được chủ động đóng bởi Worker để chrome.tabs.onRemoved không báo lỗi giả
