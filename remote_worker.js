@@ -184,6 +184,8 @@ function startPollingLoop() {
  * Lắng nghe thay đổi storage để cập nhật tiến độ chiến dịch về Supabase
  */
 let _progressSyncTimer = null;
+let _warmupSyncTimer = null;
+let _lastWarmupSyncTime = 0;
 function onStorageChanged(changes, areaName) {
   if (areaName !== 'local') return;
 
@@ -200,9 +202,22 @@ function onStorageChanged(changes, areaName) {
     }, 400);
   }
 
-  // Đồng bộ tiến độ Nuôi nick
+  // Đồng bộ tiến độ Nuôi nick (throttle 2s)
   if (_activeTaskId && _activeTaskType === 'warmup' && changes.warmupStatus) {
-    syncWarmupProgressToSupabase(changes.warmupStatus.newValue).catch(() => {});
+    const isEnded = !changes.warmupStatus.newValue?.running;
+    const now = Date.now();
+    if (isEnded || now - _lastWarmupSyncTime >= 2000) {
+      clearTimeout(_warmupSyncTimer);
+      _warmupSyncTimer = null;
+      _lastWarmupSyncTime = now;
+      syncWarmupProgressToSupabase(changes.warmupStatus.newValue).catch(() => {});
+    } else if (!_warmupSyncTimer) {
+      _warmupSyncTimer = setTimeout(() => {
+        _warmupSyncTimer = null;
+        _lastWarmupSyncTime = Date.now();
+        syncWarmupProgressToSupabase(changes.warmupStatus.newValue).catch(() => {});
+      }, 2000);
+    }
   }
 }
 
@@ -427,6 +442,9 @@ async function executePostCampaignTask(task, payload, identity) {
 async function executeWarmupTask(task, payload, identity) {
   const accounts = payload.accounts || [];
   const config = payload.config || {};
+  const accountIds = Array.isArray(payload.accountIds) && payload.accountIds.length > 0
+    ? payload.accountIds
+    : accounts.map(a => a.id);
 
   await supabaseAppendTaskLog({
     taskId: task.id,
@@ -438,6 +456,7 @@ async function executeWarmupTask(task, payload, identity) {
 
   const res = await dispatchExtensionCommand({
     type: 'WARMUP_START',
+    accountIds,
     accounts,
     config
   });
@@ -455,15 +474,24 @@ async function executeScanGroupsTask(task, payload, identity) {
     taskId: task.id,
     ownerUsername: identity.ownerUsername,
     deviceId: identity.deviceId,
-    message: `Bắt đầu quét nhóm Facebook từ khóa: "${payload.query || ''}"...`,
+    message: `Bắt đầu quét nhóm Facebook...`,
     logLevel: 'info'
   });
 
-  await dispatchExtensionCommand({
-    type: 'FB_GROUP_START_SCAN',
-    query: payload.query,
-    options: payload.options
-  });
+  if (payload.params || payload.keywords) {
+    await dispatchExtensionCommand({
+      type: 'GROUP_SEARCH_START',
+      params: payload.params || { keywords: payload.keywords, maxCountPerKeyword: payload.maxCountPerKeyword || 50 }
+    });
+  } else {
+    await dispatchExtensionCommand({
+      type: 'FB_GROUP_START_SCAN',
+      job: payload.job,
+      phoneTypes: payload.phoneTypes,
+      seenKeys: payload.seenKeys || {},
+      dedupePhones: payload.dedupePhones ?? true
+    });
+  }
 }
 
 /**
@@ -474,14 +502,16 @@ async function executeScanMapsTask(task, payload, identity) {
     taskId: task.id,
     ownerUsername: identity.ownerUsername,
     deviceId: identity.deviceId,
-    message: `Bắt đầu quét Google Maps từ khóa: "${payload.query || ''}"...`,
+    message: `Bắt đầu quét Google Maps...`,
     logLevel: 'info'
   });
 
   await dispatchExtensionCommand({
     type: 'MAPS_START_SCAN',
-    query: payload.query,
-    options: payload.options
+    job: payload.job,
+    phoneTypes: payload.phoneTypes,
+    seenKeys: payload.seenKeys || {},
+    dedupePhones: payload.dedupePhones ?? true
   });
 }
 
@@ -515,8 +545,19 @@ async function executeRemoteCommand(cmd) {
         break;
       }
       case 'resume_task': {
-        // Tiếp tục chiến dịch
+        // Tiếp tục chiến dịch hoặc nuôi nick
         await dispatchExtensionCommand({ type: 'RESUME_ALL' });
+        if (_activeTaskType === 'warmup') {
+          const { warmupStatus, accounts = [], warmupConfig = {} } = await chrome.storage.local.get(['warmupStatus', 'accounts', 'warmupConfig']);
+          const currentIdx = warmupStatus?.currentIndex || 0;
+          const targetAccs = accounts.slice(currentIdx);
+          await dispatchExtensionCommand({
+            type: 'WARMUP_START',
+            accountIds: targetAccs.map(a => a.id),
+            accounts: targetAccs,
+            config: warmupConfig
+          });
+        }
         if (_activeTaskId) {
           await supabaseUpdateTaskProgress(_activeTaskId, {
             status: 'running',
@@ -529,6 +570,7 @@ async function executeRemoteCommand(cmd) {
       case 'stop_all': {
         // Dừng hẳn toàn bộ
         await dispatchExtensionCommand({ type: 'STOP_ALL' });
+        await dispatchExtensionCommand({ type: 'WARMUP_CANCEL' });
         await dispatchExtensionCommand({ type: 'WARMUP_STOP' });
         await dispatchExtensionCommand({ type: 'MAPS_STOP_SCAN' });
         await dispatchExtensionCommand({ type: 'FB_GROUP_STOP_SCAN' });
@@ -628,18 +670,27 @@ async function syncWarmupProgressToSupabase(warmupStatus) {
 
   try {
     const isRunning = Boolean(warmupStatus.running);
-    const progressText = warmupStatus.note || warmupStatus.status || (isRunning ? 'Đang nuôi nick...' : 'Hoàn tất nuôi nick');
+    const remainingText = warmupStatus.remainingSec ? ` (còn ${warmupStatus.remainingSec}s)` : '';
+    const progressText = warmupStatus.note || warmupStatus.status || (isRunning ? `Đang nuôi ${warmupStatus.currentAccountName || 'tài khoản'}${remainingText}...` : 'Hoàn tất nuôi nick');
+    const { warmupReports = [], warmupAuditLogs = [] } = await chrome.storage.local.get(['warmupReports', 'warmupAuditLogs']);
 
     await supabaseUpdateTaskProgress(_activeTaskId, {
       status: isRunning ? 'running' : 'completed',
       progress: {
-        percent: isRunning ? 50 : 100,
-        status_text: progressText
+        percent: isRunning ? (Number(warmupStatus.progressPercent) || 50) : 100,
+        status_text: progressText,
+        warmupStatus,
+        warmupReports
       }
     });
 
+    const identity = await getCurrentWorkerIdentity();
+    if (identity.ownerUsername) {
+      pushLocalChangesToSupabase(identity.ownerUsername, ['warmupReports', 'warmupAuditLogs']).catch(() => {});
+    }
+
     if (!isRunning) {
-      await finishActiveTask('completed', { note: progressText });
+      await finishActiveTask('completed', { note: progressText, warmupStatus, warmupReports });
     }
   } catch (err) {
     console.warn('[RemoteWorker] Lỗi đồng bộ tiến độ nuôi nick:', err.message);

@@ -1,6 +1,7 @@
 // warmup.js – Quản lý giao diện và điều phối tiến trình nuôi tài khoản Facebook
 import { getTodayDateStr } from './core.js';
 import { checkCurrentLicense } from './license.js';
+import { remoteController } from './remote_controller.js';
 import {
   supabaseClearReportScope,
   resolveSpintax,
@@ -588,16 +589,63 @@ async function startWarmup() {
     }).catch(() => { });
   }
 
-  appendLog(`🚀 Bắt đầu chiến dịch nuôi tự động cho ${targetAccounts.length} tài khoản (Thời lượng: ${durationMin} phút/nick)...`, '🚀');
-
-  // Bắt đầu ngay đồng hồ đếm ngược nick 1 trên giao diện Web
-  startAccountWarmupUI(0);
-
   // Lấy kho nội dung để đính kèm vào lệnh WARMUP_START (đảm bảo worker có ngay dữ liệu ngay cả khi SYNC chưa xong)
   const { ntd_shared_content_library: _libForStart = [] } = await chrome.storage.local.get('ntd_shared_content_library');
   const contentLibForStart = Array.isArray(_libForStart) && _libForStart.length > 0
     ? _libForStart
     : DEFAULT_SHARED_CONTENT_LIBRARY;
+
+  // 0. Chế độ Điều khiển từ xa (Remote Mode) cho iPhone / Mobile hoặc khi không có Extension
+  if (remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension()) {
+    const targetAccountIds = targetAccounts.map(a => a.id);
+    const payload = {
+      accountIds: targetAccountIds,
+      accounts: targetAccounts,
+      config: {
+        ...cfg,
+        backgroundMode: false,
+        autoCloseTab: false,
+        ntd_shared_content_library: contentLibForStart,
+        warmupFixedFooterConfig: footerCfg,
+        warmupCustomPicture: customPic
+      }
+    };
+
+    appendLog(`📡 Đang gửi lệnh nuôi tự động ${targetAccounts.length} nick tới Máy tính từ xa...`, '📡');
+    const dispatchRes = await remoteController.dispatchTask('warmup', payload);
+    if (dispatchRes.ok) {
+      appendLog(`✅ ${dispatchRes.message || 'Đã gửi lệnh nuôi nick tới Máy tính thành công!'}`, '🚀');
+      warmupState.running = true;
+      warmupState.paused = false;
+      warmupState.targetAccounts = targetAccounts;
+      warmupState.currentIndex = 0;
+      warmupState.durationSec = durationMin * 60;
+      warmupState.breakDelaySec = breakDelaySec;
+
+      $('btnStartWarmup').disabled = true;
+      $('btnStopWarmup').disabled = false;
+      $('btnStopWarmup').querySelector('span').textContent = '⏸️ Tạm dừng';
+      $('btnCancelWarmup').disabled = false;
+      $('progressSection').style.display = 'block';
+
+      $('statWarmupStatus').textContent = `Đang kết nối tới máy tính...`;
+      $('statWarmupStatus').style.color = '#f59e0b';
+      $('countdownText').textContent = `📡 Đã chuyển lệnh tới Máy tính (Đang mở Facebook)...`;
+
+      updateAccountBadge(targetAccounts[0].id, 'waiting', 'Đang chuyển giao...');
+      updateProgressDisplay();
+      persistWarmupState();
+    } else {
+      alert('⚠️ ' + (dispatchRes.error || 'Không thể gửi lệnh tới máy tính.'));
+      $('btnStartWarmup').disabled = false;
+    }
+    return;
+  }
+
+  appendLog(`🚀 Bắt đầu chiến dịch nuôi tự động cho ${targetAccounts.length} tài khoản (Thời lượng: ${durationMin} phút/nick)...`, '🚀');
+
+  // Bắt đầu ngay đồng hồ đếm ngược nick 1 trên giao diện Web
+  startAccountWarmupUI(0);
 
   // Gửi lệnh kích hoạt tự động hóa nền (CHỈ GỬI 1 LẦN DUY NHẤT để tránh mở 2 tab Facebook)
   const targetAccountIds = targetAccounts.map(a => a.id);
@@ -835,6 +883,32 @@ function finishWarmupCampaign() {
 async function togglePauseWarmup() {
   if (!warmupState.running) return;
 
+  // Xử lý chế độ Điều khiển từ xa (Remote Mode)
+  if (remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension()) {
+    if (!warmupState.paused) {
+      appendLog('⏸️ Đang gửi lệnh tạm dừng tới máy tính từ xa...', '⏸️');
+      await remoteController.pauseActiveTask();
+      warmupState.paused = true;
+      persistWarmupState();
+      $('btnStopWarmup').querySelector('span').textContent = '▶️ Tiếp tục';
+      $('statWarmupStatus').textContent = 'Đã tạm dừng';
+      $('statWarmupStatus').style.color = '#f59e0b';
+      $('countdownText').textContent = 'Đã tạm dừng trên máy tính (Bấm "Tiếp tục" để chạy tiếp)';
+      appendLog('⏸️ Đã gửi lệnh tạm dừng tới máy tính.', '⏸️');
+    } else {
+      appendLog('▶️ Đang gửi lệnh tiếp tục tới máy tính từ xa...', '▶️');
+      await remoteController.resumeActiveTask();
+      warmupState.paused = false;
+      persistWarmupState();
+      $('btnStopWarmup').querySelector('span').textContent = '⏸️ Tạm dừng';
+      $('statWarmupStatus').textContent = 'Đang tiếp tục...';
+      $('statWarmupStatus').style.color = '#f59e0b';
+      $('countdownText').textContent = 'Máy tính đang tiếp tục nuôi nick...';
+      appendLog('▶️ Đã gửi lệnh tiếp tục tới máy tính.', '▶️');
+    }
+    return;
+  }
+
   if (!warmupState.paused) {
     appendLog('Đang tạm dừng chiến dịch nuôi tài khoản...', '⏸️');
     try {
@@ -892,6 +966,14 @@ async function cancelWarmup() {
   }
 
   appendLog('🛑 Đang tắt hẳn chiến dịch nuôi tài khoản...', '🛑');
+
+  if (remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension()) {
+    await remoteController.stopActiveTask();
+    resetWarmupUI();
+    appendLog('🛑 Đã tắt hẳn chiến dịch nuôi tài khoản trên máy tính.', '✅');
+    return;
+  }
+
   warmupState.running = false;
   warmupState.paused = false;
   clearInterval(warmupState.timerInterval);
@@ -3305,17 +3387,123 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }).catch(() => { });
 
-  // Kiểm tra trạng thái đã lưu trong localStorage của Web trước
-  const savedStr = localStorage.getItem('ntd_web_warmup_state');
-  if (savedStr) {
-    try {
-      const saved = JSON.parse(savedStr);
-      const elapsedSec = Math.floor((Date.now() - (saved.savedAt || Date.now())) / 1000);
-      if (saved.running && elapsedSec < 2 * 60 * 60) {
-        resumeWarmupFromSaved(saved, elapsedSec);
-        return;
+  // Khởi tạo Remote Controller nếu trên điện thoại hoặc Remote Mode
+  try {
+    const licenseInfo = await checkCurrentLicense();
+    if (licenseInfo?.username) {
+      await remoteController.init(licenseInfo.username).catch(() => {});
+    }
+
+    const isRemote = remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension();
+    if ($('warmupRemoteNotice')) $('warmupRemoteNotice').style.display = isRemote ? 'block' : 'none';
+
+    remoteController.on('modeChanged', (mode) => {
+      const isRem = mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension();
+      if ($('warmupRemoteNotice')) $('warmupRemoteNotice').style.display = isRem ? 'block' : 'none';
+    });
+
+    remoteController.on('taskProgress', (task, logs) => {
+      if (!task || task.task_type !== 'warmup') return;
+
+      const prog = task.progress || {};
+      const status = prog.warmupStatus || {};
+      const percent = Math.min(100, Math.max(0, Number(prog.percent) || 0));
+
+      $('progressSection').style.display = 'block';
+      $('progressFill').style.width = `${percent}%`;
+
+      if (task.status === 'running') {
+        warmupState.running = true;
+        warmupState.paused = false;
+        $('btnStartWarmup').disabled = true;
+        $('btnStopWarmup').disabled = false;
+        $('btnStopWarmup').querySelector('span').textContent = '⏸️ Tạm dừng';
+        $('btnCancelWarmup').disabled = false;
+
+        const accName = status.currentAccountName || 'Tài khoản';
+        const accIdx = typeof status.currentIndex === 'number' ? status.currentIndex : 0;
+        const total = status.totalAccounts || (task.payload?.accounts?.length || personalAccounts.length || 1);
+        const remSec = status.remainingSec ? ` (còn lại ${formatTime(status.remainingSec)})` : '';
+
+        $('progressText').textContent = `Tiến trình: Tài khoản ${accIdx + 1}/${total} (${percent}%)`;
+        $('statWarmupStatus').textContent = `Nuôi: ${accName}`;
+        $('statWarmupStatus').style.color = '#f59e0b';
+        $('countdownText').textContent = `⏳ Đang nuôi ${accName}${remSec}`;
+
+        // Cập nhật huy hiệu tài khoản
+        const currentAccId = status.currentAccountId;
+        personalAccounts.forEach((acc) => {
+          if (acc.id === currentAccId) {
+            updateAccountBadge(acc.id, 'running', `Đang nuôi${remSec}`);
+          } else if (task.payload?.accountIds) {
+            const pIdx = task.payload.accountIds.indexOf(acc.id);
+            if (pIdx !== -1 && pIdx < accIdx) {
+              updateAccountBadge(acc.id, 'done', 'Hoàn thành');
+            } else if (pIdx !== -1) {
+              updateAccountBadge(acc.id, 'waiting', 'Đang chờ...');
+            }
+          }
+        });
+      } else if (task.status === 'paused') {
+        warmupState.paused = true;
+        $('btnStopWarmup').querySelector('span').textContent = '▶️ Tiếp tục';
+        $('statWarmupStatus').textContent = 'Đã tạm dừng';
+        $('statWarmupStatus').style.color = '#f59e0b';
+        $('countdownText').textContent = 'Đã tạm dừng trên máy tính (Bấm "Tiếp tục" để chạy tiếp)';
+      } else if (task.status === 'completed') {
+        finishWarmupCampaign();
       }
-    } catch (_) { }
+
+      // Cập nhật báo cáo nuôi nếu có trong progress
+      if (Array.isArray(prog.warmupReports) && prog.warmupReports.length > 0) {
+        chrome.storage.local.set({ warmupReports: prog.warmupReports }).then(() => renderReportTable()).catch(() => {});
+      }
+
+      // Đổ log thời gian thực từ máy tính
+      if (Array.isArray(logs) && logs.length > 0) {
+        if (!window.__appendedLogIds) window.__appendedLogIds = new Set();
+        logs.slice(-15).forEach(l => {
+          if (!window.__appendedLogIds.has(l.id)) {
+            window.__appendedLogIds.add(l.id);
+            const icon = l.log_level === 'error' ? '❌' : (l.log_level === 'warning' ? '⚠️' : (l.log_level === 'success' ? '✅' : '🤖'));
+            appendLog(`[Máy tính] ${l.message}`, icon);
+          }
+        });
+      }
+    });
+
+    remoteController.on('taskFinished', (task) => {
+      if (!task || task.task_type !== 'warmup') return;
+      if (task.status === 'completed') {
+        finishWarmupCampaign();
+        appendLog('🏆 Máy tính đã hoàn tất toàn bộ đợt nuôi tài khoản thành công!', '🎉');
+      } else if (task.status === 'cancelled') {
+        resetWarmupUI();
+        appendLog('🛑 Tác vụ nuôi nick trên máy tính đã tắt.', '🛑');
+      }
+    });
+  } catch (err) {
+    console.warn('[Warmup] Lỗi cấu hình Remote Controller:', err);
+  }
+
+  const isRemoteMode = remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension();
+
+  // Chỉ khôi phục từ localStorage nếu ở chế độ Local Desktop Extension
+  if (!isRemoteMode) {
+    const savedStr = localStorage.getItem('ntd_web_warmup_state');
+    if (savedStr) {
+      try {
+        const saved = JSON.parse(savedStr);
+        const elapsedSec = Math.floor((Date.now() - (saved.savedAt || Date.now())) / 1000);
+        if (saved.running && elapsedSec < 2 * 60 * 60) {
+          resumeWarmupFromSaved(saved, elapsedSec);
+          return;
+        }
+      } catch (_) { }
+    }
+  } else {
+    // Trên điện thoại: xóa cache timer cục bộ cũ nếu có để không bị đếm ngược ảo
+    localStorage.removeItem('ntd_web_warmup_state');
   }
 
   // Nếu không có tiến trình chạy trước đó, đặt lại giao diện sẵn sàng

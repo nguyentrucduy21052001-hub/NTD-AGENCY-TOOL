@@ -5,7 +5,30 @@
 import { enforceLicenseGate } from './license.js';
 await enforceLicenseGate();
 
+import { remoteController } from './remote_controller.js';
 import { supabaseClearReportScope, recordLocalTelemetryIncrement, getVietnamDateStr } from './supabase.js?v=20261125_1700';
+
+const savedLicense = (await chrome.storage.local.get('license'))?.license;
+if (savedLicense?.username) {
+  remoteController.init(savedLicense.username).catch(() => {});
+  remoteController.on('taskProgress', (task, logs) => {
+    if (task?.task_type === 'scan_maps' || task?.task_type === 'scan_groups') {
+      const progress = task.progress;
+      if (progress?.status_text) {
+        log(`📡 [Máy tính]: ${progress.status_text}`);
+      }
+    }
+  });
+  remoteController.on('taskFinished', (task) => {
+    if (task?.task_type === 'scan_maps' || task?.task_type === 'scan_groups') {
+      const status = task.status;
+      log(`🏁 [Máy tính]: Tác vụ kết thúc (${status}).`);
+      running = false;
+      groupRunning = false;
+      renderUI();
+    }
+  });
+}
 
 import { mapsExtract } from './maps_extract.js';
 import { splitItems, buildQueries } from './maps_batch.js';
@@ -2611,6 +2634,25 @@ function setupEventListeners() {
       dedupePhones: isDedupePhonesEnabled()
     };
 
+    // 0. Chế độ Điều khiển từ xa (Remote Mode)
+    if (remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension()) {
+      log('📡 Đang gửi lệnh quét Google Maps tới Máy tính từ xa...');
+      const dispatchRes = await remoteController.dispatchTask('scan_maps', {
+        job: state.job,
+        phoneTypes,
+        seenKeys: state.seenKeys || {},
+        dedupePhones: isDedupePhonesEnabled()
+      });
+      if (dispatchRes.ok) {
+        log('🚀 Đã gửi tác vụ quét Maps thành công! Máy tính đang tiếp nhận...');
+        running = true;
+        renderUI();
+      } else {
+        log('⚠️ ' + (dispatchRes.error || 'Lỗi gửi tác vụ tới máy tính.'));
+      }
+      return;
+    }
+
     // Chỉ mở window.open ở click khi CHƯA có Extension Sync V2 (tránh mở 2 tab Google Maps trùng nhau!)
     let openedHere = false;
     if (!mapsExtSupportsSyncV2) {
@@ -2662,6 +2704,12 @@ function setupEventListeners() {
     running = false;
     state.isScanning = false;
     await saveState();
+    if (remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension()) {
+      await remoteController.stopActiveTask();
+      log('⏹️ Đã gửi lệnh dừng quét Maps tới máy tính.');
+      renderUI();
+      return;
+    }
     try {
       await chrome.runtime.sendMessage({ type: 'MAPS_STOP_SCAN' });
     } catch (_) {}
@@ -2824,6 +2872,27 @@ function setupEventListeners() {
     groupRunning = true;
     groupStop = false;
     renderUI();
+
+    // 0. Chế độ Điều khiển từ xa (Remote Mode)
+    if (remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension()) {
+      log('📡 Đang gửi lệnh quét số nhóm Facebook tới Máy tính từ xa...');
+      const dispatchRes = await remoteController.dispatchTask('scan_groups', {
+        action: 'scan_group_phones',
+        job: groupState.job,
+        phoneTypes,
+        dedupePhones: isDedupePhonesEnabled(),
+        seenKeys: groupState.seenKeys || {}
+      });
+      if (dispatchRes.ok) {
+        log('🚀 Đã gửi tác vụ quét số nhóm thành công! Máy tính đang tiếp nhận...');
+      } else {
+        log('⚠️ ' + (dispatchRes.error || 'Lỗi gửi tác vụ tới máy tính.'));
+        groupRunning = false;
+        renderUI();
+      }
+      return;
+    }
+
     let extensionOutdated = false;
     try {
       const res = await chrome.runtime.sendMessage({
@@ -2874,6 +2943,21 @@ function setupEventListeners() {
     groupRunning = true;
     groupStop = false;
     renderUI();
+
+    // 0. Chế độ Điều khiển từ xa (Remote Mode)
+    if (remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension()) {
+      log('📡 Đang gửi lệnh tiếp tục quét số nhóm tới Máy tính từ xa...');
+      const dispatchRes = await remoteController.resumeActiveTask();
+      if (dispatchRes.ok) {
+        log('🚀 Đã gửi lệnh tiếp tục quét nhóm thành công!');
+        groupRunning = true;
+        renderUI();
+      } else {
+        log('⚠️ ' + (dispatchRes.error || 'Lỗi gửi lệnh tiếp tục.'));
+      }
+      return;
+    }
+
     let extensionOutdated = false;
     try {
       const res = await chrome.runtime.sendMessage({
@@ -2898,6 +2982,12 @@ function setupEventListeners() {
     groupRunning = false;
     groupState.isScanning = false;
     await chrome.storage.local.set({ rinFbGroup: groupState });
+    if (remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension()) {
+      await remoteController.stopActiveTask();
+      log('⏹️ Đã gửi lệnh dừng quét số nhóm tới máy tính.');
+      renderUI();
+      return;
+    }
     try {
       await chrome.runtime.sendMessage({ type: 'FB_GROUP_STOP_SCAN' });
     } catch (_) {}

@@ -1,5 +1,6 @@
 // groups.js – Quản lý kho nhóm và phân loại danh mục nhóm
 import { enforceLicenseGate } from './license.js';
+import { remoteController } from './remote_controller.js';
 import { getGroupKey, getAllPostedGroupKeys } from './core.js';
 import { supabaseClearReportScope } from './supabase.js?v=20261125_1700';
 import {
@@ -10,6 +11,28 @@ import {
   filterAndPrepareImportedGroups
 } from './group_parser.js?v=20261110_1505';
 await enforceLicenseGate();
+
+const savedLicense = (await chrome.storage.local.get('license'))?.license;
+if (savedLicense?.username) {
+  remoteController.init(savedLicense.username).catch(() => {});
+  remoteController.on('taskProgress', (task, logs) => {
+    if (task?.task_type === 'scan_groups') {
+      const progress = task.progress;
+      if (progress?.status_text && $('scanStatusQuick')) {
+        $('scanStatusQuick').textContent = progress.status_text;
+      }
+      if (progress?.percent != null) {
+        updateProgressBar(progress.percent, progress.status_text || 'Đang quét nhóm...', '');
+      }
+    }
+  });
+  remoteController.on('taskFinished', (task) => {
+    if (task?.task_type === 'scan_groups') {
+      const status = task.status;
+      finishExtensionScanUI({ stopped: status !== 'completed' });
+    }
+  });
+}
 
 const $ = id => document.getElementById(id);
 
@@ -1672,6 +1695,37 @@ async function startScanningProcess() {
   renderResultsTable();
   updateScanStats();
 
+  // ── Chế độ Điều khiển từ xa (Remote Mode) ──
+  if (remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension()) {
+    updateProgressBar(10, 'Đang gửi lệnh quét nhóm tới Máy tính từ xa...', 'Kết nối Supabase Cloud...');
+    const dispatchRes = await remoteController.dispatchTask('scan_groups', {
+      params: {
+        keywords,
+        maxCountPerKeyword,
+        filterMode,
+        minMembers,
+        privacyMode,
+        dedupeHistory,
+        dedupeCategories,
+        dedupeName,
+        historyKeys: Array.from(historyKeySet),
+        categoryKeys: Array.from(categoryKeySet)
+      }
+    });
+    if (dispatchRes.ok) {
+      activeExtensionRun = true;
+      if ($('scanStatusQuick')) $('scanStatusQuick').textContent = 'Máy tính đang quét nhóm từ xa...';
+      updateProgressBar(15, 'Máy tính đã tiếp nhận lệnh quét nhóm!', 'Máy tính đang mở Facebook và tự động cào nhóm...');
+      return;
+    } else {
+      isScanning = false;
+      window.__ntdGroupScanning = false;
+      showToast('⚠️ ' + (dispatchRes.error || 'Lỗi gửi lệnh quét tới máy tính.'), 4000);
+      updateProgressBar(0, 'Lỗi gửi lệnh tới máy tính', dispatchRes.error || '');
+      return;
+    }
+  }
+
   // ── Thử khởi động bằng Background Runner qua Tiện ích mở rộng ──
   try {
     const res = await chrome.runtime.sendMessage({
@@ -2175,6 +2229,10 @@ async function stopScanningProcess(userCancelled = true) {
   activeExtensionRun = false;
   window.__ntdGroupScanning = false;
   webScanState.active = false;
+
+  if (remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension()) {
+    await remoteController.stopActiveTask().catch(() => {});
+  }
 
   if (!wasWebMode) {
     try {

@@ -3874,6 +3874,10 @@ function broadcastWarmupMessage(msg) {
 function broadcastWarmupLog(text, icon = 'ℹ️') {
   const time = new Date().toLocaleTimeString('vi-VN');
   broadcastWarmupMessage({ type: 'WARMUP_LOG_EVENT', text, icon, time });
+  if (typeof logRemoteStep === 'function') {
+    const level = (icon === '🛑' || icon === '⛔' || icon === '🚨' || icon === '⚠️') ? 'warning' : ((icon === '🎉' || icon === '✅') ? 'success' : 'info');
+    logRemoteStep(`${icon} ${text}`, level).catch(() => {});
+  }
 }
 
 function resolveWarmupSpintax(text) {
