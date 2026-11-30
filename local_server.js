@@ -9,7 +9,6 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import agentAi from './api/agent-ai.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,11 +34,6 @@ const MIME_TYPES = {
 };
 
 const server = http.createServer((req, res) => {
-  if (req.url?.split('?')[0] === '/api/agent-ai') {
-    void agentAi(req, res);
-    return;
-  }
-
   // CORS Headers cho mọi request
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');

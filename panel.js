@@ -17,7 +17,6 @@ import {
 } from './post_schedule_helper.js?v=20261112_1000';
 import { pushLocalChangesToSupabase, supabaseClearReportScope } from './supabase.js?v=20261125_1700';
 import { remoteController } from './remote_controller.js';
-import { mountAgentOffice } from './agent-office.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);
@@ -6222,12 +6221,3 @@ async function checkDueWebSchedules() {
   }, 10000);
 })();
 
-mountAgentOffice({
-  getSettings: draft,
-  checkLicense,
-  isAccountRateLimited,
-  async refreshSchedule() {
-    await loadAndRenderScheduledJobs(true);
-    renderScheduledJobsTable();
-  },
-});

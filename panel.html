@@ -12,7 +12,6 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icon.svg">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
-  <link rel="stylesheet" href="agent-office.css">
   <title>NTD Agency</title>
   <script src="web_adapter.js?v=20261127_1400"></script>
   <script>(function () { var t = localStorage.getItem('ntd_theme') || 'dark'; var isDark = t === 'dark' || (!localStorage.getItem('ntd_theme') && window.matchMedia('(prefers-color-scheme: dark)').matches); if (isDark) { document.documentElement.classList.add('ntd-dark-theme'); document.documentElement.style.backgroundColor = '#070b14'; document.documentElement.style.colorScheme = 'dark'; new MutationObserver(function (_, obs) { if (document.body) { document.body.classList.add('ntd-dark-theme'); document.body.style.backgroundColor = '#070b14'; obs.disconnect(); } }).observe(document.documentElement, { childList: true }); } else { document.documentElement.classList.remove('ntd-dark-theme'); document.documentElement.style.backgroundColor = '#f3f5fa'; document.documentElement.style.colorScheme = 'light'; new MutationObserver(function (_, obs) { if (document.body) { document.body.classList.remove('ntd-dark-theme'); obs.disconnect(); } }).observe(document.documentElement, { childList: true }); } })();</script>
@@ -3714,30 +3713,6 @@
       <h1>Đăng bài</h1>
     </header>
 
-    <details id="ntdAgentOffice" class="agent-office" hidden>
-      <summary><strong>Văn phòng AI Agent</strong><span>Từ khóa · Quét nhóm · Soạn bài · Đăng bài</span></summary>
-      <form class="agent-office-form">
-        <div class="agent-office-grid">
-          <label>Sản phẩm hoặc dịch vụ<input name="offer" required maxlength="500" placeholder="Ví dụ: Internet cho nhà trọ"></label>
-          <label>Khách hàng mục tiêu<input name="audience" maxlength="500" placeholder="Ví dụ: Sinh viên thuê trọ"></label>
-          <label>Khu vực<input name="region" maxlength="500" placeholder="Ví dụ: Đà Nẵng"></label>
-          <label>Mục tiêu bài viết<input name="goal" maxlength="500" placeholder="Ví dụ: Nhận yêu cầu tư vấn"></label>
-          <label>Tối đa nhóm mỗi từ khóa<select name="maxGroups"><option>15</option><option>30</option><option>50</option></select></label>
-          <label>Số thành viên tối thiểu<select name="minMembers"><option value="0">Mọi quy mô</option><option value="1000">1.000</option><option value="5000">5.000</option><option value="10000" selected>10.000</option></select></label>
-          <label>Chế độ chiến dịch<select name="runMode"><option value="prepare">Chuẩn bị bài và nhóm</option><option value="preview">Chạy thử trên Runner</option><option value="auto">Đăng tự động</option></select></label>
-          <label>Tài khoản dùng để đăng<select name="accountId" disabled><option value="">Chọn tài khoản hoặc Fanpage</option></select></label>
-          <label>API key OpenAI<input name="apiKey" type="password" autocomplete="off" spellcheck="false" maxlength="512" required></label>
-        </div>
-        <p class="agent-office-note" data-autorun hidden>Chế độ này sẽ đăng bài do AI soạn lên các nhóm công khai đủ điều kiện tìm được, bằng tài khoản đã chọn. NTD Agency áp dụng cấu hình đăng hiện tại.</p>
-        <div class="agent-office-actions"><button type="submit">Chuẩn bị chiến dịch</button><p role="status" aria-live="polite">Giữ tab này mở đến khi Runner nhận chiến dịch.</p></div>
-      </form>
-      <div class="agent-office-grid agent-office-outputs">
-        <label>Từ khóa của agent<textarea data-output="keywords" rows="5" readonly></textarea></label>
-        <label>Bài viết của agent<textarea data-output="content" rows="5" readonly></textarea></label>
-        <label>Link nhóm đủ điều kiện<textarea data-output="groups" rows="5" readonly></textarea></label>
-      </div>
-    </details>
-
     <!-- ========================================================================= -->
     <!-- MODULE QUẢN LÝ THIẾT BỊ & ĐIỀU KHIỂN TỪ XA (REMOTE CONTROL SYSTEM)       -->
     <!-- ========================================================================= -->
@@ -4855,7 +4830,7 @@
     </div>
 
   </main>
-  <script type="module" src="panel.js?v=20261130_agents1"></script>
+  <script type="module" src="panel.js?v=20261130_1435"></script>
   <script type="module" src="sidebar.js?v=20261125_1700"></script>
 </body>
 
