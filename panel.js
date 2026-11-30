@@ -50,7 +50,7 @@ let cachedCoordinator = null;
 let cachedDailyPostStats = {};
 let _renderQueued = false;
 let _renderInFlightPromise = null;
-const EXPECTED_WORKER_VERSION = '20261127_1400';
+const EXPECTED_WORKER_VERSION = '20261129_2115';
 let schedType = 'once';
 let schedDispatchMode = 'per_slot';
 let schedSlotPostChoiceMap = {};
@@ -5450,7 +5450,7 @@ if (continuePasteManualBtn) {
     const desc = $('webPlatformNoticeDesc');
 
     if (isConnected) {
-      const isUpToDate = workerVersion && workerVersion === EXPECTED_WORKER_VERSION;
+      const isUpToDate = workerVersion && (workerVersion >= EXPECTED_WORKER_VERSION || workerVersion === EXPECTED_WORKER_VERSION);
       if (isUpToDate) {
         noticeEl.style.background = 'rgba(16,185,129,0.12)';
         noticeEl.style.borderColor = 'rgba(16,185,129,0.4)';
@@ -5465,7 +5465,7 @@ if (continuePasteManualBtn) {
         if (icon) icon.textContent = '🔄';
         if (title) title.textContent = 'Tiện ích Chrome Extension đang chạy bản cũ — Hãy tải lại Extension để đồng bộ báo cáo mới nhất';
         if (desc) {
-          desc.innerHTML = `Extension trên Chrome đang ở bản <code>${workerVersion || 'cũ'}</code> (Web cần bản <code>${EXPECTED_WORKER_VERSION}</code>). Hãy bấm nút dưới đây để làm mới Extension ngay hoặc vào <code>chrome://extensions</code> bấm ↻ Load lại:<br>` +
+          desc.innerHTML = `Extension trên Chrome đang ở bản <code>${workerVersion || 'cũ'}</code> (Web cần tối thiểu bản <code>${EXPECTED_WORKER_VERSION}</code>). Hãy bấm nút dưới đây để làm mới Extension ngay hoặc vào <code>chrome://extensions</code> bấm ↻ Load lại:<br>` +
             '<button type="button" id="reloadExtBannerBtn" style="margin-top:8px;background:#f59e0b;color:#0f172a;border:none;border-radius:8px;padding:6px 14px;font-weight:800;font-size:12px;cursor:pointer">↻ Tự động tải lại Extension ngay</button>';
           const reloadBtn = $('reloadExtBannerBtn');
           if (reloadBtn) {
