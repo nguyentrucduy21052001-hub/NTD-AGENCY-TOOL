@@ -1,0 +1,20 @@
+.agent-office { margin: 16px 0; padding: 16px; border: 1px solid var(--border, #d8dee7); border-radius: 14px; background: var(--card, #fff); color: var(--text, #18223a); }
+.agent-office[hidden], .agent-office [hidden] { display: none; }
+.agent-office summary { cursor: pointer; font-size: 16px; }
+.agent-office summary span { display: inline-block; margin-left: 12px; color: var(--muted, #536174); font-weight: 500; font-size: 14px; }
+.agent-office-form { margin-top: 16px; }
+.agent-office-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.agent-office-grid label { display: grid; align-content: start; gap: 5px; min-width: 0; font-size: 14px; font-weight: 600; }
+.agent-office-grid input, .agent-office-grid select, .agent-office-grid textarea { box-sizing: border-box; width: 100%; padding: 8px 10px; background: var(--field, #f8fafc); color: inherit; border: 1px solid var(--border, #d8dee7); border-radius: 7px; font: inherit; font-weight: 400; }
+.agent-office-grid textarea { resize: vertical; }
+.agent-office-note { margin: 12px 0 0; max-width: 70ch; }
+.agent-office-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
+.agent-office-actions button { padding: 8px 14px; border: 0; border-radius: 7px; background: #b84616; color: #fff; font-size: 14px; font-weight: 700; cursor: pointer; }
+.agent-office-actions button:disabled { opacity: .55; cursor: wait; }
+.agent-office-actions p { font-size: 14px; margin: 0; }
+.agent-office-outputs { margin-top: 16px; }
+.ntd-dark-theme .agent-office { background: #101a2c; color: #e4eaf5; border-color: #31415a; }
+.ntd-dark-theme .agent-office summary span { color: #bdcbe1; }
+.ntd-dark-theme .agent-office-grid input, .ntd-dark-theme .agent-office-grid select, .ntd-dark-theme .agent-office-grid textarea { background: #0b1324; border-color: #3b4e6a; }
+@media (max-width: 780px) { .agent-office-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 510px) { .agent-office-grid { grid-template-columns: minmax(0, 1fr); } .agent-office summary span { display: block; margin: 4px 0 0 18px; } }
