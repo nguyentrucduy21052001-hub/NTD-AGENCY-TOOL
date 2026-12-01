@@ -194,19 +194,19 @@ function onStorageChanged(changes, areaName) {
     syncDeviceRegistration(true).catch(() => {});
   }
 
-  // Nếu đang có tác vụ chạy và có cập nhật chiến dịch đăng bài -> Đồng bộ tiến độ
+  // Nếu đang có tác vụ chạy và có cập nhật chiến dịch đăng bài -> Đồng bộ tiến độ (debounce 2s)
   if (_activeTaskId && (changes.campaigns || changes.dailyPostStats || changes.coordinator)) {
     clearTimeout(_progressSyncTimer);
     _progressSyncTimer = setTimeout(() => {
       syncCampaignProgressToSupabase().catch(() => {});
-    }, 400);
+    }, 2000);
   }
 
-  // Đồng bộ tiến độ Nuôi nick (throttle 2s)
+  // Đồng bộ tiến độ Nuôi nick (throttle 5s khi đang chạy, đồng bộ ngay khi kết thúc)
   if (_activeTaskId && _activeTaskType === 'warmup' && changes.warmupStatus) {
     const isEnded = !changes.warmupStatus.newValue?.running;
     const now = Date.now();
-    if (isEnded || now - _lastWarmupSyncTime >= 2000) {
+    if (isEnded || now - _lastWarmupSyncTime >= 5000) {
       clearTimeout(_warmupSyncTimer);
       _warmupSyncTimer = null;
       _lastWarmupSyncTime = now;
@@ -216,7 +216,7 @@ function onStorageChanged(changes, areaName) {
         _warmupSyncTimer = null;
         _lastWarmupSyncTime = Date.now();
         syncWarmupProgressToSupabase(changes.warmupStatus.newValue).catch(() => {});
-      }, 2000);
+      }, 5000);
     }
   }
 }
@@ -672,25 +672,30 @@ async function syncWarmupProgressToSupabase(warmupStatus) {
     const isRunning = Boolean(warmupStatus.running);
     const remainingText = warmupStatus.remainingSec ? ` (còn ${warmupStatus.remainingSec}s)` : '';
     const progressText = warmupStatus.note || warmupStatus.status || (isRunning ? `Đang nuôi ${warmupStatus.currentAccountName || 'tài khoản'}${remainingText}...` : 'Hoàn tất nuôi nick');
-    const { warmupReports = [], warmupAuditLogs = [] } = await chrome.storage.local.get(['warmupReports', 'warmupAuditLogs']);
+    const { warmupReports = [] } = !isRunning
+      ? await chrome.storage.local.get(['warmupReports'])
+      : { warmupReports: null };
+
+    const progressObj = {
+      percent: isRunning ? (Number(warmupStatus.progressPercent) || 50) : 100,
+      status_text: progressText,
+      warmupStatus
+    };
+    if (Array.isArray(warmupReports)) {
+      progressObj.warmupReports = warmupReports;
+    }
 
     await supabaseUpdateTaskProgress(_activeTaskId, {
       status: isRunning ? 'running' : 'completed',
-      progress: {
-        percent: isRunning ? (Number(warmupStatus.progressPercent) || 50) : 100,
-        status_text: progressText,
-        warmupStatus,
-        warmupReports
-      }
+      progress: progressObj
     });
 
-    const identity = await getCurrentWorkerIdentity();
-    if (identity.ownerUsername) {
-      pushLocalChangesToSupabase(identity.ownerUsername, ['warmupReports', 'warmupAuditLogs']).catch(() => {});
-    }
-
     if (!isRunning) {
-      await finishActiveTask('completed', { note: progressText, warmupStatus, warmupReports });
+      const identity = await getCurrentWorkerIdentity();
+      if (identity.ownerUsername) {
+        pushLocalChangesToSupabase(identity.ownerUsername, ['warmupReports', 'warmupAuditLogs']).catch(() => {});
+      }
+      await finishActiveTask('completed', { note: progressText, warmupStatus, warmupReports: warmupReports || [] });
     }
   } catch (err) {
     console.warn('[RemoteWorker] Lỗi đồng bộ tiến độ nuôi nick:', err.message);

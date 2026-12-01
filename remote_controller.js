@@ -231,6 +231,7 @@ class RemoteController {
     if (this.pollInterval) clearInterval(this.pollInterval);
 
     const pollTask = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const task = await supabaseGetRemoteTask(taskId);
         if (!task) return;
@@ -255,7 +256,7 @@ class RemoteController {
     };
 
     pollTask();
-    this.pollInterval = setInterval(pollTask, 2000);
+    this.pollInterval = setInterval(pollTask, 4000);
   }
 
   /**
