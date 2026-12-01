@@ -19,20 +19,39 @@ let pollTimer = null;
 const $ = id => document.getElementById(id);
 
 async function initPage() {
-  const lic = await checkCurrentLicense();
-  if (!lic || !lic.username) {
-    alert('Vui lòng đăng nhập để quản lý thiết bị.');
-    window.location.href = 'activate.html';
-    return;
+  try {
+    const lic = await checkCurrentLicense();
+    if (!lic || !lic.username) {
+      alert('Vui lòng đăng nhập để quản lý thiết bị.');
+      window.location.href = 'activate.html';
+      return;
+    }
+    currentUser = lic.username.trim().toLowerCase();
+
+    bindEvents();
+
+    // Khởi tạo remoteController nền (không chặn hiển thị bảng dữ liệu)
+    remoteController.init(currentUser).catch(err => {
+      console.warn('[Devices] Lỗi khởi tạo RemoteController:', err);
+    });
+
+    await refreshData();
+
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(refreshData, 5000);
+  } catch (err) {
+    console.error('[Devices] Lỗi khởi động trang thiết bị:', err);
+    const tbody = $('devicesTableBody');
+    if (tbody) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="8" style="text-align:center;padding:32px;color:#f87171">
+            ⚠️ Đang kết nối lại tới máy tính... Hãy bấm nút "🔄 Làm mới dữ liệu" ở góc trên.
+          </td>
+        </tr>
+      `;
+    }
   }
-  currentUser = lic.username.trim().toLowerCase();
-  await remoteController.init(currentUser);
-
-  bindEvents();
-  await refreshData();
-
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(refreshData, 6000);
 }
 
 function bindEvents() {
@@ -56,23 +75,28 @@ function bindEvents() {
 }
 
 async function refreshData() {
-  if (!currentUser) return;
+  if (!currentUser) {
+    const lic = await checkCurrentLicense().catch(() => null);
+    if (lic && lic.username) currentUser = lic.username.trim().toLowerCase();
+    if (!currentUser) return;
+  }
 
   try {
     const [devices, tasks] = await Promise.all([
-      supabaseListDevices(currentUser),
-      supabaseListRemoteTasks(currentUser, { limit: 20 })
+      supabaseListDevices(currentUser).catch(() => []),
+      supabaseListRemoteTasks(currentUser, { limit: 20 }).catch(() => [])
     ]);
 
-    renderKPIs(devices, tasks);
-    renderDevicesTable(devices);
-    renderTasksTable(tasks);
+    renderKPIs(devices || [], tasks || []);
+    renderDevicesTable(devices || []);
+    renderTasksTable(tasks || []);
 
     // Lấy log từ task đang chạy gần nhất nếu có (ưu tiên task đang running)
-    const runningTask = tasks.find(t => t.status === 'running') || tasks.find(t => t.status === 'pending') || tasks[0];
-    if (runningTask) {
-      const logs = await supabaseGetTaskLogs(runningTask.id, 25);
-      renderLiveLogs(logs, runningTask);
+    const list = Array.isArray(tasks) ? tasks : [];
+    const runningTask = list.find(t => t && t.status === 'running') || list.find(t => t && t.status === 'pending') || list[0];
+    if (runningTask && runningTask.id) {
+      const logs = await supabaseGetTaskLogs(runningTask.id, 25).catch(() => []);
+      renderLiveLogs(logs || [], runningTask);
     }
   } catch (err) {
     console.warn('[Devices] Lỗi làm mới dữ liệu:', err.message);
@@ -80,11 +104,13 @@ async function refreshData() {
 }
 
 function renderKPIs(devices, tasks) {
-  const onlineDevs = devices.filter(d => d.isOnline);
-  const runningDevs = devices.filter(d => d.isOnline && d.status === 'running');
-  const completedTasks = tasks.filter(t => t.status === 'completed');
+  const devs = Array.isArray(devices) ? devices : [];
+  const tks = Array.isArray(tasks) ? tasks : [];
+  const onlineDevs = devs.filter(d => d && d.isOnline);
+  const runningDevs = devs.filter(d => d && d.isOnline && d.status === 'running');
+  const completedTasks = tks.filter(t => t && t.status === 'completed');
 
-  if ($('kpiTotalDevices')) $('kpiTotalDevices').textContent = devices.length;
+  if ($('kpiTotalDevices')) $('kpiTotalDevices').textContent = devs.length;
   if ($('kpiOnlineDevices')) $('kpiOnlineDevices').textContent = onlineDevs.length;
   if ($('kpiRunningDevices')) $('kpiRunningDevices').textContent = runningDevs.length;
   if ($('kpiCompletedTasks')) $('kpiCompletedTasks').textContent = completedTasks.length;
@@ -94,7 +120,8 @@ function renderDevicesTable(devices) {
   const tbody = $('devicesTableBody');
   if (!tbody) return;
 
-  if (!devices || devices.length === 0) {
+  const list = Array.isArray(devices) ? devices : [];
+  if (list.length === 0) {
     tbody.innerHTML = `
       <tr>
         <td colspan="8" style="text-align:center;padding:32px;color:#94a3b8">
@@ -106,33 +133,37 @@ function renderDevicesTable(devices) {
     return;
   }
 
-  tbody.innerHTML = devices.map((dev, idx) => {
-    const isOnline = dev.isOnline;
+  tbody.innerHTML = list.map((dev, idx) => {
+    if (!dev) return '';
+    const isOnline = Boolean(dev.isOnline);
     const isRunning = dev.status === 'running';
     const statusPillClass = isOnline ? (isRunning ? 'running' : 'online') : 'offline';
     const statusText = isOnline ? (isRunning ? '🟡 Đang chạy tác vụ' : '🟢 Online / Rảnh') : '⚪ Offline';
 
-    const diffText = dev.secondsSinceHeartbeat < 60
+    const diffText = (dev.secondsSinceHeartbeat != null && dev.secondsSinceHeartbeat < 60)
       ? `${dev.secondsSinceHeartbeat} giây trước`
-      : `${Math.round(dev.secondsSinceHeartbeat / 60)} phút trước`;
+      : `${Math.round((dev.secondsSinceHeartbeat || 0) / 60)} phút trước`;
+
+    const devIdStr = String(dev.id || '');
+    const taskIdStr = dev.current_task_id ? String(dev.current_task_id) : '';
 
     return `
       <tr>
         <td style="color:#64748b;font-weight:700">${idx + 1}</td>
         <td>
           <div style="font-weight:800;color:#f8fafc;display:flex;align-items:center;gap:6px">
-            ${escapeHtml(dev.device_name)}
-            <button type="button" class="btn-act rename-dev-btn" data-id="${dev.id}" data-name="${escapeHtml(dev.device_name)}" style="padding:2px 6px;font-size:11px" title="Đổi tên máy tính">✏️</button>
+            ${escapeHtml(dev.device_name || 'Máy tính NTD')}
+            <button type="button" class="btn-act rename-dev-btn" data-id="${escapeHtml(devIdStr)}" data-name="${escapeHtml(dev.device_name || '')}" style="padding:2px 6px;font-size:11px" title="Đổi tên máy tính">✏️</button>
           </div>
         </td>
-        <td><code style="color:#38bdf8;font-size:12px">${dev.id.slice(0, 12)}...</code></td>
+        <td><code style="color:#38bdf8;font-size:12px">${escapeHtml(devIdStr.slice(0, 12))}...</code></td>
         <td><span style="color:#94a3b8;font-size:12px">v${escapeHtml(dev.ext_version || '0.4.4')}</span></td>
         <td><span class="status-pill ${statusPillClass}">${statusText}</span></td>
         <td><span style="color:#94a3b8;font-size:12px">${diffText}</span></td>
-        <td><span style="color:#cbd5e1;font-size:12px">${dev.current_task_id ? `Task #${dev.current_task_id.slice(0, 8)}` : 'Không có'}</span></td>
+        <td><span style="color:#cbd5e1;font-size:12px">${taskIdStr ? `Task #${escapeHtml(taskIdStr.slice(0, 8))}` : 'Không có'}</span></td>
         <td>
           <div style="display:flex;gap:6px">
-            <button type="button" class="btn-act danger stop-dev-btn" data-id="${dev.id}" style="font-size:11.5px;padding:4px 8px">⏹ Dừng máy</button>
+            <button type="button" class="btn-act danger stop-dev-btn" data-id="${escapeHtml(devIdStr)}" style="font-size:11.5px;padding:4px 8px">⏹ Dừng máy</button>
           </div>
         </td>
       </tr>
@@ -169,9 +200,10 @@ function renderTasksTable(tasks) {
   const countEl = $('activeTasksCount');
   if (!tbody) return;
 
-  if (countEl) countEl.textContent = `${tasks.length} tác vụ`;
+  const list = Array.isArray(tasks) ? tasks : [];
+  if (countEl) countEl.textContent = `${list.length} tác vụ`;
 
-  if (!tasks || tasks.length === 0) {
+  if (list.length === 0) {
     tbody.innerHTML = `
       <tr>
         <td colspan="7" style="text-align:center;padding:32px;color:#94a3b8">
@@ -182,17 +214,20 @@ function renderTasksTable(tasks) {
     return;
   }
 
-  tbody.innerHTML = tasks.map(t => {
+  tbody.innerHTML = list.map(t => {
+    if (!t) return '';
     const prog = t.progress || {};
     const percent = Math.min(100, Math.max(0, Number(prog.percent) || 0));
     const statusColor = t.status === 'running' ? '#38bdf8' : (t.status === 'completed' ? '#34d399' : (t.status === 'failed' ? '#f87171' : '#fbbf24'));
-    const timeStr = new Date(t.created_at).toLocaleString('vi-VN');
+    const timeStr = t.created_at ? new Date(t.created_at).toLocaleString('vi-VN') : '--';
+    const taskIdStr = String(t.id || '');
+    const devIdStr = t.device_id === 'auto' ? '⚡ Tự động' : (t.device_id ? String(t.device_id).slice(0, 8) : '--');
 
     return `
       <tr>
-        <td><code style="color:#94a3b8;font-size:12px">${t.id.slice(0, 8)}</code></td>
+        <td><code style="color:#94a3b8;font-size:12px">${escapeHtml(taskIdStr.slice(0, 8))}</code></td>
         <td style="font-weight:700;color:#f8fafc">${formatTaskType(t.task_type)}</td>
-        <td><span style="color:#cbd5e1;font-size:12px">${t.device_id === 'auto' ? '⚡ Tự động' : (t.device_id ? t.device_id.slice(0, 8) : '--')}</span></td>
+        <td><span style="color:#cbd5e1;font-size:12px">${escapeHtml(devIdStr)}</span></td>
         <td style="min-width:140px">
           <div style="font-size:11.5px;color:#94a3b8;margin-bottom:2px">${percent}% - ${escapeHtml(prog.status_text || '')}</div>
           <div style="width:100%;height:6px;background:#1e293b;border-radius:3px;overflow:hidden">
@@ -204,11 +239,11 @@ function renderTasksTable(tasks) {
         <td>
           <div style="display:flex;gap:4px">
             ${t.status === 'running' ? `
-              <button type="button" class="btn-act pause-task-btn" data-id="${t.id}" data-dev="${t.device_id}" style="padding:3px 7px;font-size:11px">⏸ Tạm dừng</button>
-              <button type="button" class="btn-act danger cancel-task-btn" data-id="${t.id}" data-dev="${t.device_id}" style="padding:3px 7px;font-size:11px">⏹ Hủy</button>
+              <button type="button" class="btn-act pause-task-btn" data-id="${escapeHtml(taskIdStr)}" data-dev="${escapeHtml(String(t.device_id || ''))}" style="padding:3px 7px;font-size:11px">⏸ Tạm dừng</button>
+              <button type="button" class="btn-act danger cancel-task-btn" data-id="${escapeHtml(taskIdStr)}" data-dev="${escapeHtml(String(t.device_id || ''))}" style="padding:3px 7px;font-size:11px">⏹ Hủy</button>
             ` : (t.status === 'paused' ? `
-              <button type="button" class="btn-act resume-task-btn" data-id="${t.id}" data-dev="${t.device_id}" style="padding:3px 7px;font-size:11px;background:#065f46;color:#34d399;border-color:#059669">▶ Tiếp tục</button>
-              <button type="button" class="btn-act danger cancel-task-btn" data-id="${t.id}" data-dev="${t.device_id}" style="padding:3px 7px;font-size:11px">⏹ Hủy</button>
+              <button type="button" class="btn-act resume-task-btn" data-id="${escapeHtml(taskIdStr)}" data-dev="${escapeHtml(String(t.device_id || ''))}" style="padding:3px 7px;font-size:11px;background:#065f46;color:#34d399;border-color:#059669">▶ Tiếp tục</button>
+              <button type="button" class="btn-act danger cancel-task-btn" data-id="${escapeHtml(taskIdStr)}" data-dev="${escapeHtml(String(t.device_id || ''))}" style="padding:3px 7px;font-size:11px">⏹ Hủy</button>
             ` : `
               <span style="color:#64748b;font-size:11.5px">Đã kết thúc</span>
             `)}
@@ -253,15 +288,19 @@ function renderLiveLogs(logs, task) {
   const box = $('liveLogsContainer');
   if (!box) return;
 
-  if (!logs || logs.length === 0) {
-    box.innerHTML = `<div style="color:#64748b;font-style:italic">Đang chờ bản ghi nhật ký đầu tiên từ tác vụ #${task.id.slice(0, 8)}...</div>`;
+  const logList = Array.isArray(logs) ? logs : [];
+  const taskIdStr = String(task?.id || '');
+
+  if (logList.length === 0) {
+    box.innerHTML = `<div style="color:#64748b;font-style:italic">Đang chờ bản ghi nhật ký đầu tiên từ tác vụ #${escapeHtml(taskIdStr.slice(0, 8))}...</div>`;
     return;
   }
 
-  box.innerHTML = logs.map(l => {
-    const time = new Date(l.created_at).toLocaleTimeString('vi-VN');
+  box.innerHTML = logList.map(l => {
+    if (!l) return '';
+    const time = l.created_at ? new Date(l.created_at).toLocaleTimeString('vi-VN') : '--:--:--';
     const color = l.log_level === 'error' ? '#f87171' : (l.log_level === 'warning' ? '#fbbf24' : (l.log_level === 'success' ? '#34d399' : '#10b981'));
-    return `<div style="margin-bottom:4px;color:${color}"><span style="color:#64748b">[${time}]</span> ${escapeHtml(l.message)}</div>`;
+    return `<div style="margin-bottom:4px;color:${color}"><span style="color:#64748b">[${time}]</span> ${escapeHtml(l.message || '')}</div>`;
   }).join('');
   box.scrollTop = box.scrollHeight;
 }
@@ -284,4 +323,9 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-document.addEventListener('DOMContentLoaded', initPage);
+// Khởi chạy ngay lập tức nếu DOM đã sẵn sàng, hoặc lắng nghe DOMContentLoaded
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initPage);
+} else {
+  initPage();
+}

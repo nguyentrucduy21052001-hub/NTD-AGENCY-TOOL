@@ -718,6 +718,26 @@ async function verifyActiveTaskLocalState() {
         dailyPostStats
       });
     }
+  } else if (_activeTaskType === 'warmup') {
+    const { warmupStatus } = await chrome.storage.local.get('warmupStatus');
+    if (warmupStatus && !warmupStatus.running) {
+      const { warmupReports = [] } = await chrome.storage.local.get('warmupReports');
+      await finishActiveTask('completed', {
+        note: warmupStatus.note || 'Nuôi tài khoản đã kết thúc trên máy tính.',
+        warmupStatus,
+        warmupReports
+      });
+    }
+  } else if (_activeTaskType === 'scan_groups') {
+    const { rinFbGroup, isGroupScanning } = await chrome.storage.local.get(['rinFbGroup', 'isGroupScanning']);
+    if (!rinFbGroup?.isScanning && !isGroupScanning) {
+      await finishActiveTask('completed', { summary: 'Quét nhóm đã kết thúc.' });
+    }
+  } else if (_activeTaskType === 'scan_maps') {
+    const { rinMaps } = await chrome.storage.local.get('rinMaps');
+    if (!rinMaps?.isScanning) {
+      await finishActiveTask('completed', { summary: 'Quét Google Maps đã kết thúc.' });
+    }
   }
 }
 
