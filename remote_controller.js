@@ -137,8 +137,9 @@ class RemoteController {
   startDevicePolling() {
     if (this.devicePollInterval) clearInterval(this.devicePollInterval);
     this.devicePollInterval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       await this.refreshDevices().catch(() => {});
-    }, 12000);
+    }, 15000);
   }
 
   /**

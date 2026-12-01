@@ -486,8 +486,8 @@ export async function supabaseResetAllDailyStats(onlyStale = true) {
  */
 export async function supabaseListUsers() {
   const [users, workspaces] = await Promise.all([
-    supabaseRequest(`ntd_users?select=*&order=created_at.desc`),
-    supabaseRequest(`ntd_workspaces?data_key=eq.accounts&select=owner_username,item_count,payload`).catch(() => [])
+    supabaseRequest(`ntd_users?select=*&order=created_at.desc`, { timeout: 12000 }),
+    supabaseRequest(`ntd_workspaces?data_key=eq.accounts&select=owner_username,item_count,payload`, { timeout: 6000 }).catch(() => [])
   ]);
   const now = new Date();
   const staleUsernames = [];
@@ -2621,7 +2621,7 @@ export async function supabaseListDevices(ownerUsername) {
     return list.map(dev => {
       const hbTime = dev.last_heartbeat ? new Date(dev.last_heartbeat).getTime() : 0;
       const diffSec = Math.round((now - hbTime) / 1000);
-      const isOnline = diffSec <= 60; // Dưới 60 giây là Online
+      const isOnline = diffSec <= 80; // Dưới 80 giây là Online
       return {
         ...dev,
         isOnline,

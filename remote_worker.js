@@ -23,7 +23,7 @@ import {
 } from './supabase.js';
 
 const REMOTE_WORKER_ALARM = 'ntd_remote_worker_tick';
-const POLL_INTERVAL_MS = 10000; // 10 giây khi Service Worker đang active
+const POLL_INTERVAL_MS = 15000; // 15 giây khi Service Worker đang active
 const HEARTBEAT_INTERVAL_MS = 25000; // 25 giây gửi nhịp tim
 
 let _activeTaskId = null;
@@ -111,7 +111,7 @@ export async function syncDeviceRegistration(force = false) {
  */
 async function sendWorkerHeartbeat(status = 'idle') {
   const now = Date.now();
-  if (now - _lastHeartbeat < 15000) return; // Tránh gửi quá dồn dập
+  if (now - _lastHeartbeat < HEARTBEAT_INTERVAL_MS) return; // Tránh gửi quá dồn dập
   const identity = await getCurrentWorkerIdentity();
   if (!identity.deviceId || !identity.ownerUsername) return;
 

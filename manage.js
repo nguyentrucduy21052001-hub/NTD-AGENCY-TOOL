@@ -33,10 +33,49 @@ import {
 
 const $ = id => document.getElementById(id);
 const DEFAULT_PASS = 'DuyAdmin@2025';
+const MANAGE_USERS_CACHE_KEY = 'ntd_manage_users_cache_v1';
 
 let currentRoleFilter = 'all';
 let cachedUsers = [];
 const MAX_VISIBLE_MEMBER_ROWS = 8;
+
+function saveManageUsersCache(users) {
+  try {
+    if (!Array.isArray(users) || users.length === 0) return;
+    localStorage.setItem(MANAGE_USERS_CACHE_KEY, JSON.stringify({
+      savedAt: Date.now(),
+      users
+    }));
+  } catch (_) {}
+}
+
+function readManageUsersCache() {
+  try {
+    const raw = localStorage.getItem(MANAGE_USERS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.users) && parsed.users.length > 0) {
+      return parsed;
+    }
+  } catch (_) {}
+  return null;
+}
+
+function setDashStatusBanner(type, htmlContent) {
+  const el = $('dashStatusBanner');
+  if (!el) return;
+  if (!htmlContent) {
+    el.style.display = 'none';
+    el.innerHTML = '';
+    return;
+  }
+  const styles = type === 'error'
+    ? 'background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.4);color:#fca5a5;'
+    : 'background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);color:#fcd34d;';
+  el.setAttribute('style', `display:block;margin-bottom:14px;padding:12px 16px;border-radius:10px;font-size:13px;line-height:1.5;${styles}`);
+  el.innerHTML = htmlContent;
+  el.querySelector('#retryDashLoadBtn')?.addEventListener('click', () => loadUserList());
+}
 
 function fitMemberTableToMaxRows(wrapEl, maxRows = MAX_VISIBLE_MEMBER_ROWS) {
   if (!wrapEl) return;
@@ -68,6 +107,29 @@ function refitAllMemberTables() {
 
 // ── 1. KIỂM TRA PHÂN QUYỀN (ACCESS GUARD) ────────────────────────────────────
 async function enforceAdminRole() {
+  // Kiểm tra nhanh phiên Admin đang lưu cục bộ để không bị treo 15s khi Supabase phản hồi chậm
+  try {
+    const stored = await chrome.storage.local.get('license');
+    const localLic = stored?.license;
+    const uLower = (localLic?.username || '').toLowerCase();
+    const isKnownAdm = ['admin', 'admin_test'].includes(uLower) || uLower.startsWith('nguyentrucduy');
+    const localRole = (localLic?.role || (isKnownAdm ? 'admin' : 'member')).toLowerCase();
+    const expDate = localLic?.expiry ? new Date(localLic.expiry) : null;
+    if (localLic && localLic.username && localRole === 'admin' && expDate && !isNaN(expDate.getTime()) && expDate > new Date()) {
+      // Kiểm tra ngầm với server (nếu bị khóa từ xa mới điều hướng ra)
+      checkCurrentLicense(false).then(fresh => {
+        if (!fresh || (fresh.role || '').toLowerCase() !== 'admin') {
+          const alertBox = $('unauthorizedAlert');
+          const mainBox = $('adminMainContent');
+          if (alertBox) alertBox.style.display = 'block';
+          if (mainBox) mainBox.style.display = 'none';
+          setTimeout(() => { window.location.replace('panel.html'); }, 2000);
+        }
+      }).catch(() => {});
+      return true;
+    }
+  } catch (_) {}
+
   const license = await checkCurrentLicense(false);
   const isAdmin = (license?.role || '').toLowerCase() === 'admin';
 
@@ -438,8 +500,31 @@ $('createUserBtn')?.addEventListener('click', async () => {
 async function loadUserList() {
   const container = $('userListContainer');
   const badge = $('dbSourceBadge');
+  const dashBadge = $('dashSourceBadge');
+  const dashTbody = $('dashActivityTbody');
   if (!container) return;
 
+  // Nạp bản lưu tạm gần nhất lên giao diện ngay để tránh hiện số 0 / kẹt "Đang nạp..."
+  const cachedSnap = readManageUsersCache();
+  if (cachedSnap && cachedUsers.length === 0) {
+    cachedUsers = cachedSnap.users;
+    renderUserTable();
+    renderKpiCards(cachedUsers);
+    renderDashboardTable();
+  }
+
+  if (dashBadge) {
+    dashBadge.innerHTML = '<span style="color:#60a5fa">⏳ Đang đồng bộ số liệu mới nhất từ Supabase...</span>';
+  }
+  if (!cachedSnap && dashTbody) {
+    dashTbody.innerHTML = `
+      <tr>
+        <td colspan="11" style="text-align:center;padding:24px;color:var(--text-sub)">
+          ⏳ Đang nạp dữ liệu hoạt động từ Supabase...
+        </td>
+      </tr>
+    `;
+  }
   container.innerHTML = '<p style="padding:20px;text-align:center;color:#60a5fa">Đang tải danh sách tài khoản…</p>';
 
   try {
@@ -452,6 +537,9 @@ async function loadUserList() {
       const scriptUrl = await getGoogleScriptUrl();
       if (!scriptUrl) {
         container.innerHTML = '<p style="padding:20px;text-align:center;color:#f87171">Chưa cấu hình Supabase hoặc Google Sheets. Vui lòng chuyển qua tab cấu hình.</p>';
+        if (dashTbody) {
+          dashTbody.innerHTML = '<tr><td colspan="11" style="text-align:center;padding:28px;color:#f87171">Chưa cấu hình Supabase hoặc Google Sheets.</td></tr>';
+        }
         return;
       }
 
@@ -481,11 +569,64 @@ async function loadUserList() {
       }
     }
 
+    saveManageUsersCache(cachedUsers);
+    setDashStatusBanner(null, '');
+    if (dashBadge) {
+      const timeNow = new Date().toLocaleTimeString('vi-VN');
+      dashBadge.innerHTML = `<span style="color:#34d399">✅ Đã đồng bộ từ Supabase lúc ${timeNow}</span>`;
+    }
+
     renderUserTable();
     renderKpiCards(cachedUsers);
     renderDashboardTable();
   } catch (err) {
-    container.innerHTML = `<p style="padding:20px;text-align:center;color:#f87171">Lỗi tải dữ liệu: ${err.message}</p>`;
+    const errText = escapeHtml(err?.message || 'Không thể kết nối tới Supabase.');
+    const fallbackSnap = readManageUsersCache();
+
+    if (fallbackSnap && fallbackSnap.users.length > 0) {
+      cachedUsers = fallbackSnap.users;
+      const savedTimeStr = new Date(fallbackSnap.savedAt || Date.now()).toLocaleString('vi-VN');
+      renderUserTable();
+      renderKpiCards(cachedUsers);
+      renderDashboardTable();
+
+      if (dashBadge) {
+        dashBadge.innerHTML = `<span style="color:#fbbf24">⚠️ Đang hiển thị bản lưu tạm (${savedTimeStr})</span>`;
+      }
+      setDashStatusBanner('warn', `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+          <div>
+            <b>⚠️ Không thể kết nối cơ sở dữ liệu Supabase:</b> ${errText}<br>
+            <span style="font-size:12px;opacity:0.9">Hệ thống đang tạm hiển thị số liệu đã lưu lúc <b>${savedTimeStr}</b>. Nếu dự án Supabase Free đang bị tạm dừng (Pause) hoặc quá tải, hãy mở Supabase Dashboard kiểm tra rồi bấm Thử lại.</span>
+          </div>
+          <button type="button" id="retryDashLoadBtn" class="btn-secondary" style="padding:6px 12px;font-size:12px;border-color:#f59e0b;color:#fcd34d;white-space:nowrap">🔄 Thử kết nối lại</button>
+        </div>
+      `);
+    } else {
+      if (dashBadge) {
+        dashBadge.innerHTML = `<span style="color:#f87171">❌ Mất kết nối Supabase</span>`;
+      }
+      setDashStatusBanner('error', `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+          <div>
+            <b>❌ Không tải được dữ liệu từ Supabase:</b> ${errText}<br>
+            <span style="font-size:12px;opacity:0.9">Máy chủ cơ sở dữ liệu Supabase hiện không phản hồi (Timeout / quá tải / đang bị Pause trên gói Free). Dữ liệu của bạn vẫn an toàn trên Cloud — vui lòng kiểm tra trạng thái Project trên supabase.com và thử lại.</span>
+          </div>
+          <button type="button" id="retryDashLoadBtn" class="btn-secondary" style="padding:6px 12px;font-size:12px;border-color:#ef4444;color:#fca5a5;white-space:nowrap">🔄 Thử kết nối lại</button>
+        </div>
+      `);
+      if (dashTbody) {
+        dashTbody.innerHTML = `
+          <tr>
+            <td colspan="11" style="text-align:center;padding:32px;color:#fca5a5">
+              ⚠️ Không thể nạp dữ liệu từ Supabase (${errText}).<br>
+              <span style="font-size:12px;color:var(--text-sub)">Hãy kiểm tra trạng thái dự án trên Supabase Dashboard hoặc bấm "Làm mới".</span>
+            </td>
+          </tr>
+        `;
+      }
+      container.innerHTML = `<p style="padding:20px;text-align:center;color:#f87171">Lỗi tải dữ liệu: ${errText}</p>`;
+    }
   }
 }
 

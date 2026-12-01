@@ -38,7 +38,10 @@ async function initPage() {
     await refreshData();
 
     if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(refreshData, 5000);
+    pollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      refreshData();
+    }, 6000);
   } catch (err) {
     console.error('[Devices] Lỗi khởi động trang thiết bị:', err);
     const tbody = $('devicesTableBody');

@@ -7,6 +7,7 @@ import { checkCurrentLicense } from './license.js';
 import { supabaseListUsers } from './supabase.js?v=20261125_1700';
 
 const $ = id => document.getElementById(id);
+const MANAGE_USERS_CACHE_KEY = 'ntd_manage_users_cache_v1';
 
 let cachedUsers = [];
 let activeFilter = 'all';
@@ -14,6 +15,21 @@ let searchQuery = '';
 
 // ── 1. ACCESS GUARD (CHỈ DÀNH CHO ADMIN) ─────────────────────────────────────
 async function enforceAdminAccess() {
+  try {
+    const stored = await chrome.storage.local.get('license');
+    const localLic = stored?.license;
+    const uLower = (localLic?.username || '').toLowerCase();
+    const isKnownAdm = ['admin', 'admin_test'].includes(uLower) || uLower.startsWith('nguyentrucduy');
+    const localRole = (localLic?.role || (isKnownAdm ? 'admin' : 'member')).toLowerCase();
+    const expDate = localLic?.expiry ? new Date(localLic.expiry) : null;
+    if (localLic && localLic.username && localRole === 'admin' && expDate && !isNaN(expDate.getTime()) && expDate > new Date()) {
+      const mainBox = $('dashboardMainContent');
+      if (mainBox) mainBox.style.display = 'block';
+      checkCurrentLicense(false).catch(() => {});
+      return true;
+    }
+  } catch (_) {}
+
   const license = await checkCurrentLicense(false);
   const isAdmin = (license?.role || '').toLowerCase() === 'admin';
 
@@ -246,7 +262,19 @@ function escapeHtml(text) {
 // ── 5. TẢI DỮ LIỆU TỪ SUPABASE ───────────────────────────────────────────────
 async function loadDashboardData() {
   const tbody = $('activityTableBody');
-  if (tbody) {
+  let hasCache = false;
+  try {
+    const raw = localStorage.getItem(MANAGE_USERS_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(parsed?.users) && parsed.users.length > 0 && cachedUsers.length === 0) {
+      cachedUsers = parsed.users;
+      hasCache = true;
+      renderKpiCards(cachedUsers);
+      renderTable();
+    }
+  } catch (_) {}
+
+  if (tbody && !hasCache) {
     tbody.innerHTML = `
       <tr>
         <td colspan="10" class="table-loading">
@@ -260,11 +288,16 @@ async function loadDashboardData() {
   try {
     const users = await supabaseListUsers();
     cachedUsers = users || [];
+    try {
+      if (cachedUsers.length > 0) {
+        localStorage.setItem(MANAGE_USERS_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), users: cachedUsers }));
+      }
+    } catch (_) {}
     renderKpiCards(cachedUsers);
     renderTable();
   } catch (err) {
     console.error('Lỗi nạp dashboard:', err);
-    if (tbody) {
+    if (tbody && cachedUsers.length === 0) {
       tbody.innerHTML = `
         <tr>
           <td colspan="10" style="text-align:center;padding:36px;color:#ef4444">
