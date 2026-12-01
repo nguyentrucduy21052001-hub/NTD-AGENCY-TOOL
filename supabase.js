@@ -2756,10 +2756,13 @@ export async function supabaseClaimRemoteTask(deviceId, taskId = null, ownerUser
 /**
  * Lấy chi tiết tác vụ từ xa theo Task ID
  */
-export async function supabaseGetRemoteTask(taskId) {
+export async function supabaseGetRemoteTask(taskId, includePayload = false) {
   if (!taskId) return null;
+  const cols = includePayload
+    ? '*'
+    : 'id,owner_username,device_id,task_type,status,progress,result,error_message,scheduled_at,started_at,finished_at,created_at,updated_at';
   try {
-    const res = await supabaseRequest(`ntd_remote_tasks?id=eq.${encodeURIComponent(taskId)}&select=*`);
+    const res = await supabaseRequest(`ntd_remote_tasks?id=eq.${encodeURIComponent(taskId)}&select=${cols}`);
     return Array.isArray(res) && res.length > 0 ? res[0] : null;
   } catch (_) {
     return null;
@@ -2773,7 +2776,10 @@ export async function supabaseListRemoteTasks(ownerUsername, options = {}) {
   if (!ownerUsername) return [];
   const cleanOwner = String(ownerUsername).trim().toLowerCase();
   const limit = options.limit || 20;
-  let query = `ntd_remote_tasks?owner_username=eq.${encodeURIComponent(cleanOwner)}&order=created_at.desc&limit=${limit}`;
+  const cols = options.includePayload
+    ? '*'
+    : 'id,owner_username,device_id,task_type,status,progress,error_message,scheduled_at,started_at,finished_at,created_at,updated_at';
+  let query = `ntd_remote_tasks?owner_username=eq.${encodeURIComponent(cleanOwner)}&select=${cols}&order=created_at.desc&limit=${limit}`;
   if (options.deviceId) {
     query += `&device_id=eq.${encodeURIComponent(options.deviceId)}`;
   }

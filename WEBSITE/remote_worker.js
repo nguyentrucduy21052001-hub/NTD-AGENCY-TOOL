@@ -441,10 +441,23 @@ async function executePostCampaignTask(task, payload, identity) {
  */
 async function executeWarmupTask(task, payload, identity) {
   const accounts = payload.accounts || [];
-  const config = payload.config || {};
+  const config = { ...(payload.config || {}) };
   const accountIds = Array.isArray(payload.accountIds) && payload.accountIds.length > 0
     ? payload.accountIds
     : accounts.map(a => a.id);
+
+  // Nạp kho nội dung dùng chung & ảnh tùy chỉnh từ bộ nhớ cục bộ trên máy tính nếu payload điều khiển từ xa đã tối giản
+  if (!Array.isArray(config.ntd_shared_content_library) || config.ntd_shared_content_library.length === 0) {
+    try {
+      const localCfg = await chrome.storage.local.get(['ntd_shared_content_library', 'warmupCustomPicture']);
+      if (Array.isArray(localCfg.ntd_shared_content_library) && localCfg.ntd_shared_content_library.length > 0) {
+        config.ntd_shared_content_library = localCfg.ntd_shared_content_library;
+      }
+      if (!config.warmupCustomPicture && localCfg.warmupCustomPicture) {
+        config.warmupCustomPicture = localCfg.warmupCustomPicture;
+      }
+    } catch (_) {}
+  }
 
   await supabaseAppendTaskLog({
     taskId: task.id,

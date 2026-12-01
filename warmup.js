@@ -598,6 +598,8 @@ async function startWarmup() {
   // 0. Chế độ Điều khiển từ xa (Remote Mode) cho iPhone / Mobile hoặc khi không có Extension
   if (remoteController.mode === 'remote' || remoteController.isMobileDevice() || !remoteController.hasLocalExtension()) {
     const targetAccountIds = targetAccounts.map(a => a.id);
+    // Không nhúng ntd_shared_content_library (~2.2MB) vào payload task để tránh tràn Egress Supabase; máy tính sẽ tự đọc kho nội dung từ bộ nhớ/Cloud
+    const slimCustomPic = (typeof customPic === 'string' && customPic.length <= 200000) ? customPic : '';
     const payload = {
       accountIds: targetAccountIds,
       accounts: targetAccounts,
@@ -605,9 +607,8 @@ async function startWarmup() {
         ...cfg,
         backgroundMode: false,
         autoCloseTab: false,
-        ntd_shared_content_library: contentLibForStart,
         warmupFixedFooterConfig: footerCfg,
-        warmupCustomPicture: customPic
+        warmupCustomPicture: slimCustomPic
       }
     };
 
@@ -3422,7 +3423,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const accName = status.currentAccountName || 'Tài khoản';
         const accIdx = typeof status.currentIndex === 'number' ? status.currentIndex : 0;
-        const total = status.totalAccounts || (task.payload?.accounts?.length || personalAccounts.length || 1);
+        const trackedIds = status.accountIds || task.payload?.accountIds || (warmupState.targetAccounts || []).map(a => a.id);
+        const total = status.totalAccounts || (trackedIds.length || personalAccounts.length || 1);
         const remSec = status.remainingSec ? ` (còn lại ${formatTime(status.remainingSec)})` : '';
 
         $('progressText').textContent = `Tiến trình: Tài khoản ${accIdx + 1}/${total} (${percent}%)`;
@@ -3435,8 +3437,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         personalAccounts.forEach((acc) => {
           if (acc.id === currentAccId) {
             updateAccountBadge(acc.id, 'running', `Đang nuôi${remSec}`);
-          } else if (task.payload?.accountIds) {
-            const pIdx = task.payload.accountIds.indexOf(acc.id);
+          } else if (trackedIds.length > 0) {
+            const pIdx = trackedIds.indexOf(acc.id);
             if (pIdx !== -1 && pIdx < accIdx) {
               updateAccountBadge(acc.id, 'done', 'Hoàn thành');
             } else if (pIdx !== -1) {

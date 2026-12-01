@@ -893,6 +893,15 @@ if (!activeLicense) {
   async function runInitialCloudWorkspaceSync() {
     const username = getActiveUsernameForSync();
     if (!username) return;
+    // Giảm băng thông Egress trên Supabase: không tải lại toàn bộ workspace/nhóm/SĐT nếu đã đồng bộ trong vòng 90 giây ở tab hiện tại
+    const hydrateTsKey = `ntd_sb_last_hydrate_${username}`;
+    try {
+      const lastHydrate = Number(sessionStorage.getItem(hydrateTsKey) || 0);
+      if (lastHydrate && (Date.now() - lastHydrate) < 90000) {
+        return;
+      }
+    } catch (_) {}
+
     try {
       const sb = await import('./supabase.js?v=20261126_1635');
       if (typeof sb.hydrateLocalFromSupabase !== 'function') return;
@@ -901,6 +910,9 @@ if (!activeLicense) {
       let hydrateRes = null;
       try {
         hydrateRes = await sb.hydrateLocalFromSupabase(username, { force: false });
+        if (hydrateRes && hydrateRes.ok) {
+          try { sessionStorage.setItem(hydrateTsKey, String(Date.now())); } catch (_) {}
+        }
       } finally {
         setTimeout(() => { _applyingRemoteSupabaseSync = false; }, 400);
       }
