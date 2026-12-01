@@ -2213,7 +2213,8 @@ async function syncAccountsToCloudImmediately(remainingAccs) {
       await sb.supabaseUpdateUserStats(username, {
         fb_count: fbCount,
         acc_nuoi_count: accNuoiCount,
-        fanpage_count: fanpageCount
+        fanpage_count: fanpageCount,
+        forceZeroAccountCounts: true
       });
     }
 

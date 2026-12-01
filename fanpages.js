@@ -664,9 +664,9 @@ async function syncAccountsToCloudImmediately(remainingAccs) {
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261125_1700');
+    const sb = await import('./supabase.js?v=20261126_1635');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
-      await sb.pushLocalChangesToSupabase(username, ['accounts'], { allowReduce: true });
+      await sb.pushLocalChangesToSupabase(username, ['accounts'], { allowReduce: true, accounts: remainingAccs });
     }
 
     const all = Array.isArray(remainingAccs) ? remainingAccs : [];
@@ -676,7 +676,8 @@ async function syncAccountsToCloudImmediately(remainingAccs) {
     if (typeof sb.supabaseUpdateUserStats === 'function') {
       await sb.supabaseUpdateUserStats(username, {
         fb_count: fbCount,
-        fanpage_count: fanpageCount
+        fanpage_count: fanpageCount,
+        forceZeroAccountCounts: true
       });
     }
 

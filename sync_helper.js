@@ -168,7 +168,7 @@ export async function applyRestoredData(data) {
         await pushLocalChangesToSupabase(u, ['accounts'], { allowReduce: true, accounts: toSet.accounts });
         const fbCount = toSet.accounts.filter(a => a?.type !== 'fanpage').length;
         const fanpageCount = toSet.accounts.filter(a => a?.type === 'fanpage').length;
-        await supabaseUpdateUserStats(u, { fb_count: fbCount, fanpage_count: fanpageCount });
+        await supabaseUpdateUserStats(u, { fb_count: fbCount, fanpage_count: fanpageCount, forceZeroAccountCounts: true });
       }
     } catch (_) {}
   }
