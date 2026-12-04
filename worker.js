@@ -46,7 +46,7 @@ export function executeExtensionCommand(m) {
 }
 
 // Khởi chạy Remote Worker Engine (CHỈ trên Chrome Extension Background Service Worker thực thụ)
-if (!isWebEmbeddedWorker && typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.runtime.id !== 'ntd-agency-webapp') {
+if (!isWebEmbeddedWorker && !globalThis.__NTD_TEST_ENV__ && typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.runtime.id !== 'ntd-agency-webapp') {
   initRemoteWorker((cmd) => executeExtensionCommand(cmd)).catch(err => console.warn('[Worker] Init remote worker error:', err));
 }
 
@@ -633,8 +633,8 @@ async function incrementDailyCount(accountId) {
       count,
       lastPostAt: Date.now()
     };
-    await saveDailyStats(stats);
     await recordLocalTelemetryIncrement({ posts: 1 }, { preExistingPostsSum }).catch(() => {});
+    await saveDailyStats(stats);
     return count;
   });
 }
@@ -1212,7 +1212,7 @@ if (chrome.cookies?.onChanged?.addListener) {
 autoSyncFacebookCookies().catch(() => {});
 
 // Đặt lịch kiểm tra và đồng bộ định kỳ mỗi 10 phút
-chrome.alarms.create('auto_cookie_sync', { periodInMinutes: 10 });
+chrome.alarms?.create?.('auto_cookie_sync', { periodInMinutes: 10 });
 
 // ── Profile Switcher Engine for Fanpage (Profile Pro5) ────────────────────────
 let currentActiveFacebookProfileId = null;
@@ -2321,17 +2321,20 @@ async function tick(accountId) {
       onLoginTab: (tid) => { reusableLoginTabId = tid; }
     });
 
+    const { warmupConfig: bgCfg = {} } = await chrome.storage.local.get('warmupConfig');
+    const isBgPosting = bgCfg.backgroundMode !== false;
+
     // Tái sử dụng tab vừa đăng nhập (nếu có) hoặc mở tab Facebook chạy ngầm (active: false)
     let tab = null;
     if (reusableLoginTabId) {
       const existingLoginTab = await chrome.tabs.get(reusableLoginTabId).catch(() => null);
       if (existingLoginTab) {
-        tab = await chrome.tabs.update(reusableLoginTabId, { url: j.url, active: false }).catch(() => null);
+        tab = await chrome.tabs.update(reusableLoginTabId, { url: j.url, active: !isBgPosting }).catch(() => null);
       }
     }
     if (!tab) {
       const { panelWindowId } = await chrome.storage.local.get('panelWindowId');
-      const tabOpts = { url: j.url, active: true };
+      const tabOpts = { url: j.url, active: !isBgPosting };
       if (panelWindowId) {
         try {
           const win = await chrome.windows.get(panelWindowId);
@@ -2339,7 +2342,7 @@ async function tick(accountId) {
         } catch (_) {}
       }
       tab = await chrome.tabs.create(tabOpts);
-      if (tab?.windowId) {
+      if (!isBgPosting && tab?.windowId) {
         chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
       }
     }
@@ -4399,6 +4402,8 @@ async function runWarmupLoop(accountIds, config, directAccounts = []) {
               if (warmupAuditLogs.length > 300) warmupAuditLogs.length = 300;
               await chrome.storage.local.set({ warmupAuditLogs });
             } catch (_) {}
+            await recordLocalTelemetryIncrement({ posts: 1 }).catch(() => {});
+            triggerWorkerTelemetryDebounced(1200);
           }
         } else {
           broadcastWarmupLog(`Tài khoản "${acc.name}" kết thúc: ${statusText}`, '⚠️');
@@ -5427,15 +5432,17 @@ async function maybeStopGlobalAlarm() {
 }
 
 // ── Keep-Alive Port Connection từ panel.html (Giữ tiến trình Service Worker luôn chạy) ──
-chrome.runtime.onConnect.addListener(port => {
-  if (port.name === 'keepAliveWorker') {
-    port.onMessage.addListener(msg => {
-      if (msg?.type === 'PING') {
-        try { port.postMessage({ type: 'PONG' }); } catch (_) {}
-      }
-    });
-  }
-});
+if (chrome.runtime?.onConnect?.addListener) {
+  chrome.runtime.onConnect.addListener(port => {
+    if (port.name === 'keepAliveWorker') {
+      port.onMessage.addListener(msg => {
+        if (msg?.type === 'PING') {
+          try { port.postMessage({ type: 'PONG' }); } catch (_) {}
+        }
+      });
+    }
+  });
+}
 
 // ── Tab events ────────────────────────────────────────────────────────────────
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
@@ -6176,7 +6183,9 @@ async function performFacebookLogin(m) {
         if (!notified2FA) {
           notified2FA = true;
           endWait = Date.now() + 120000;
-          await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+          if (!m.isBackground || !m.twoFactor) {
+            await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+          }
         }
 
         if (m.twoFactor && !submitted2FASucceeded && twoFaAttempts < 4 && (Date.now() - last2FaAttemptAt > 2500)) {
@@ -6338,9 +6347,33 @@ async function performFacebookLogin(m) {
   }
 }
 
+function isAuthorizedControlSender(sender) {
+  if (!sender) return false;
+  if (sender.isExternal) return true;
+  if (!chrome.runtime?.id || sender.id !== chrome.runtime.id) return false;
+  if (sender.frameId !== undefined && sender.frameId !== 0) return false;
+  if (!sender.tab && !sender.url) return true;
+  if (!sender.url) return false;
+  try {
+    const u = new URL(sender.url);
+    const extOrigin = new URL(chrome.runtime.getURL('')).origin;
+    if (u.origin === extOrigin) {
+      return /\.html$/i.test(u.pathname);
+    }
+    return (
+      u.hostname === 'nguyentrucduy21052001-hub.github.io' ||
+      u.hostname.endsWith('.vercel.app') ||
+      u.hostname === 'localhost' ||
+      u.hostname === '127.0.0.1'
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
 // ── Message handler ───────────────────────────────────────────────────────────
 function handleRuntimeMessage(m, sender, reply) {
-  const fromPanel = sender.id === chrome.runtime.id || !!sender.isExternal;
+  const fromPanel = isAuthorizedControlSender(sender);
 
   if (sender.id !== chrome.runtime.id && !sender.isExternal) return;
 

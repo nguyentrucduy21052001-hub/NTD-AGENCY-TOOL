@@ -258,7 +258,7 @@
           const requestId = 'req_' + Math.random().toString(36).slice(2);
           const isFastProbe = Boolean(message?.probe) && document.documentElement.dataset.ntdExtensionConnected !== 'true';
           const isLongCommand = message?.type === 'DO_LOGIN' || message?.type === 'ACTIVATE_ACCOUNT_SESSION';
-          const timeoutMs = Number(message?.timeoutMs) || (isFastProbe ? 450 : (isLongCommand ? 180000 : 15000));
+          const timeoutMs = Number(message?.timeoutMs) || (isFastProbe ? 1500 : (isLongCommand ? 180000 : 15000));
           const timer = setTimeout(() => {
             window.removeEventListener('message', handler);
             done({ ok: false, extensionUnavailable: document.documentElement.dataset.ntdExtensionConnected !== 'true', error: 'Extension Runner timeout' });

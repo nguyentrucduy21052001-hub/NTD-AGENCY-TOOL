@@ -1,0 +1,208 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+let store = {};
+const calls = [];
+let mockHandler = null;
+
+globalThis.chrome = {
+  storage: {
+    local: {
+      async get(keys) {
+        if (keys == null) return structuredClone(store);
+        const list = Array.isArray(keys) ? keys : [keys];
+        const out = {};
+        for (const k of list) {
+          if (store[k] !== undefined) out[k] = structuredClone(store[k]);
+        }
+        return out;
+      },
+      async set(obj) {
+        Object.assign(store, structuredClone(obj));
+      },
+      async remove(keys) {
+        for (const k of Array.isArray(keys) ? keys : [keys]) delete store[k];
+      }
+    }
+  }
+};
+
+globalThis.fetch = async (url, opts = {}) => {
+  calls.push({ url: String(url), method: opts.method || 'GET', body: opts.body || null, headers: opts.headers || {} });
+  return await mockHandler(String(url), opts);
+};
+
+const {
+  fetchSharedContentLibrary,
+  supabaseUpdateUserStats,
+  supabaseListUsers
+} = await import('../supabase.js');
+
+test('fetchSharedContentLibrary uses metadata check and avoids re-downloading payload when unchanged', async () => {
+  store = {};
+  calls.length = 0;
+
+  mockHandler = async (url) => {
+    if (url.includes('select=payload')) {
+      return new Response(JSON.stringify([{
+        payload: [{ id: 'p1', content: 'Hello world sample post' }],
+        item_count: 1,
+        updated_at: '2026-12-04T01:00:00.000Z'
+      }]), { status: 200 });
+    }
+    return new Response(JSON.stringify([{
+      item_count: 1,
+      updated_at: '2026-12-04T01:00:00.000Z'
+    }]), { status: 200 });
+  };
+
+  // First call: downloads payload once and stores metadata
+  const first = await fetchSharedContentLibrary();
+  assert.equal(first.length, 1);
+  assert.equal(calls.some(c => c.url.includes('select=payload')), true);
+
+  // Second call: checks metadata only, does NOT download payload again
+  calls.length = 0;
+  const second = await fetchSharedContentLibrary();
+  assert.equal(second.length, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url.includes('select=updated_at,item_count'), true);
+  assert.equal(calls[0].url.includes('select=payload'), false);
+});
+
+test('supabaseUpdateUserStats stops sending acc_nuoi_count after first 42703 missing column error', async () => {
+  store = {};
+  calls.length = 0;
+
+  mockHandler = async (url, opts) => {
+    if ((opts.method || 'GET') === 'PATCH') {
+      const parsed = JSON.parse(opts.body || '{}');
+      if ('acc_nuoi_count' in parsed) {
+        return new Response(JSON.stringify({ code: '42703', message: 'column ntd_users.acc_nuoi_count does not exist' }), { status: 400 });
+      }
+      return new Response(JSON.stringify([]), { status: 204 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  const r1 = await supabaseUpdateUserStats('demo_user', {
+    forceOverwrite: true,
+    fb_count: 5,
+    acc_nuoi_count: 2,
+    fanpage_count: 1
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(calls.length, 2); // 1st fails 42703, 2nd retries without acc_nuoi_count
+
+  // Next call should send ONLY 1 PATCH without acc_nuoi_count
+  calls.length = 0;
+  const r2 = await supabaseUpdateUserStats('demo_user', {
+    forceOverwrite: true,
+    fb_count: 6,
+    acc_nuoi_count: 3,
+    fanpage_count: 1
+  });
+  assert.equal(r2.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal('acc_nuoi_count' in JSON.parse(calls[0].body), false);
+});
+
+test('supabaseListUsers resolves dng_ alias dailyTelemetry when exact key is absent', async () => {
+  store = {};
+  const todayIso = new Date().toISOString();
+  const vnToday = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+
+  mockHandler = async (url) => {
+    if (url.includes('ntd_users?select=')) {
+      return new Response(JSON.stringify([{
+        username: 'dng_tulva4',
+        password: 'x',
+        role: 'member',
+        expiry_date: '2030-01-01',
+        status: 'active',
+        last_login: todayIso,
+        today_posts: 0,
+        today_group_scans: 0,
+        today_maps_scans: 0
+      }]), { status: 200 });
+    }
+    if (url.includes('ntd_workspaces?')) {
+      return new Response(JSON.stringify([{
+        owner_username: 'tulva4',
+        data_key: 'dailyTelemetry',
+        payload: {
+          date: vnToday,
+          devices: {
+            ext_abc: { posts: 4, groupScans: 2, mapsScans: 15 }
+          }
+        }
+      }]), { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  const list = await supabaseListUsers();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].todayPosts, 4);
+  assert.equal(list[0].todayGroupScans, 2);
+  assert.equal(list[0].todayMapsScans, 15);
+});
+
+test('supabaseListUsers falls back to dailyPostStats and today_posts when dailyTelemetry is zero without adminOverride', async () => {
+  store = {};
+  const todayIso = new Date().toISOString();
+  const vnToday = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+
+  mockHandler = async (url) => {
+    if (url.includes('ntd_users?select=')) {
+      return new Response(JSON.stringify([{
+        username: 'dng_user_a',
+        password: 'x',
+        role: 'member',
+        expiry_date: '2030-01-01',
+        status: 'active',
+        last_login: todayIso,
+        today_posts: 18,
+        today_group_scans: 3,
+        today_maps_scans: 9
+      }]), { status: 200 });
+    }
+    if (url.includes('ntd_workspaces?')) {
+      return new Response(JSON.stringify([
+        {
+          owner_username: 'dng_user_a',
+          data_key: 'dailyTelemetry',
+          payload: {
+            date: vnToday,
+            devices: { web_1: { posts: 0, groupScans: 0, mapsScans: 0 } }
+          }
+        },
+        {
+          owner_username: 'dng_user_a',
+          data_key: 'dailyPostStats',
+          payload: {
+            acc_1: { date: vnToday, count: 25 },
+            acc_2: { date: '2026-01-01', count: 99 }
+          }
+        }
+      ]), { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  const list = await supabaseListUsers();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].todayPosts, 25);
+  assert.equal(list[0].todayGroupScans, 3);
+  assert.equal(list[0].todayMapsScans, 9);
+});

@@ -460,6 +460,49 @@ export function isTodayVietnamTime(dateStr) {
   }
 }
 
+let _ntdUsersSupportsAccNuoiCol = null;
+let _ntdUsersAccNuoiCheckedAt = 0;
+const ACC_NUOI_SCHEMA_TTL_MS = 30 * 60 * 1000;
+
+function isAccNuoiSchemaMissingError(err) {
+  const msg = String(err?.message || err || '');
+  return err?.code === '42703' || err?.code === 'PGRST204' || msg.includes('acc_nuoi_count');
+}
+
+async function patchNtdUserWithSchemaFallback(queryEndpoint, payloadObj, extraHeaders = {}) {
+  const bodyObj = { ...payloadObj };
+  const now = Date.now();
+  if (_ntdUsersSupportsAccNuoiCol === false && (now - _ntdUsersAccNuoiCheckedAt) < ACC_NUOI_SCHEMA_TTL_MS) {
+    delete bodyObj.acc_nuoi_count;
+  }
+  const hasAccNuoi = 'acc_nuoi_count' in bodyObj;
+  try {
+    const res = await supabaseRequest(queryEndpoint, {
+      method: 'PATCH',
+      headers: extraHeaders,
+      body: JSON.stringify(bodyObj)
+    });
+    if (hasAccNuoi) {
+      _ntdUsersSupportsAccNuoiCol = true;
+      _ntdUsersAccNuoiCheckedAt = now;
+    }
+    return res;
+  } catch (err) {
+    if (hasAccNuoi && isAccNuoiSchemaMissingError(err)) {
+      _ntdUsersSupportsAccNuoiCol = false;
+      _ntdUsersAccNuoiCheckedAt = now;
+      delete bodyObj.acc_nuoi_count;
+      if (Object.keys(bodyObj).length === 0) return [];
+      return await supabaseRequest(queryEndpoint, {
+        method: 'PATCH',
+        headers: extraHeaders,
+        body: JSON.stringify(bodyObj)
+      });
+    }
+    throw err;
+  }
+}
+
 /**
  * Tự động làm sạch các dòng đã qua ngày hôm trước trên cơ sở dữ liệu Supabase (chạy ngầm)
  */
@@ -470,6 +513,7 @@ async function autoResetStaleDailyStats(usernames) {
     const list = usernames.map(u => `"${String(u || '').replace(/"/g, '')}"`).join(',');
     await supabaseRequest(`ntd_users?username=in.(${list})&or=(last_login.is.null,last_login.lt.${encodeURIComponent(startIso)})`, {
       method: 'PATCH',
+      headers: { 'Prefer': 'return=minimal' },
       body: JSON.stringify({
         today_posts: 0,
         today_group_scans: 0,
@@ -493,6 +537,7 @@ export async function supabaseResetAllDailyStats(onlyStale = true) {
     }
     await supabaseRequest(endpoint, {
       method: 'PATCH',
+      headers: { 'Prefer': 'return=minimal' },
       body: JSON.stringify({
         today_posts: 0,
         today_group_scans: 0,
@@ -511,17 +556,20 @@ export async function supabaseResetAllDailyStats(onlyStale = true) {
 export async function supabaseListUsers() {
   const [users, workspaces] = await Promise.all([
     supabaseRequest(`ntd_users?select=*&order=created_at.desc`, { timeout: 12000 }),
-    supabaseRequest(`ntd_workspaces?data_key=in.(accounts,dailyTelemetry)&select=owner_username,data_key,item_count,payload`, { timeout: 7000 }).catch(() => [])
+    supabaseRequest(`ntd_workspaces?data_key=in.(accounts,dailyTelemetry,dailyPostStats)&select=owner_username,data_key,item_count,payload`, { timeout: 7000 }).catch(() => [])
   ]);
   const now = new Date();
   const todayVn = getVietnamDateStr();
   const staleUsernames = [];
   const autoHealUsers = [];
 
-  // Tạo map tra cứu accounts & dailyTelemetry từ ntd_workspaces để luôn đối chiếu số liệu thực tế
+  // Tạo map tra cứu accounts, dailyTelemetry & dailyPostStats từ ntd_workspaces để luôn đối chiếu số liệu thực tế
   const exactAccountsMap = new Map();
   const aliasAccountsMap = new Map();
   const wsTelemetryMap = new Map();
+  const aliasTelemetryMap = new Map();
+  const wsDailyPostStatsMap = new Map();
+  const aliasDailyPostStatsMap = new Map();
   if (Array.isArray(workspaces)) {
     workspaces.forEach(ws => {
       const o = (ws.owner_username || '').trim().toLowerCase();
@@ -529,6 +577,17 @@ export async function supabaseListUsers() {
       if (ws.data_key === 'dailyTelemetry') {
         if (ws.payload && typeof ws.payload === 'object') {
           wsTelemetryMap.set(o, ws.payload);
+          if (o.startsWith('dng_')) aliasTelemetryMap.set(o.slice(4), ws.payload);
+          else aliasTelemetryMap.set('dng_' + o, ws.payload);
+        }
+        return;
+      }
+      if (ws.data_key === 'dailyPostStats') {
+        const postSum = sumTodayPostsFromMap(ws.payload, todayVn);
+        if (postSum > 0) {
+          wsDailyPostStatsMap.set(o, Math.max(wsDailyPostStatsMap.get(o) || 0, postSum));
+          if (o.startsWith('dng_')) aliasDailyPostStatsMap.set(o.slice(4), Math.max(aliasDailyPostStatsMap.get(o.slice(4)) || 0, postSum));
+          else aliasDailyPostStatsMap.set('dng_' + o, Math.max(aliasDailyPostStatsMap.get('dng_' + o) || 0, postSum));
         }
         return;
       }
@@ -589,47 +648,49 @@ export async function supabaseListUsers() {
     const uKey = (u.username || '').trim().toLowerCase();
 
     // Kiểm tra xem khách hàng có đăng nhập / hoạt động trong ngày hôm nay (giờ VN) không
-    const activeToday = isTodayVietnamTime(u.last_login);
+    const rawActiveToday = isTodayVietnamTime(u.last_login);
     const rawPosts = Number(u.today_posts) || 0;
     const rawGroups = Number(u.today_group_scans) || 0;
     const rawMaps = Number(u.today_maps_scans) || 0;
 
     // Sau 0h mỗi ngày: Nếu khách chưa đăng nhập / hoạt động hôm nay, tất cả số liệu BÀI HÔM NAY, QUÉT NHÓM, QUÉT MAPS tự động quay về 0
-    let todayPosts = activeToday ? rawPosts : 0;
-    let todayGroupScans = activeToday ? rawGroups : 0;
-    let todayMapsScans = activeToday ? rawMaps : 0;
+    let todayPosts = rawActiveToday ? rawPosts : 0;
+    let todayGroupScans = rawActiveToday ? rawGroups : 0;
+    let todayMapsScans = rawActiveToday ? rawMaps : 0;
 
-    if (!activeToday && (rawPosts > 0 || rawGroups > 0 || rawMaps > 0) && u.username) {
+    if (!rawActiveToday && (rawPosts > 0 || rawGroups > 0 || rawMaps > 0) && u.username) {
       staleUsernames.push(u.username);
     }
 
-    // Nếu có dailyTelemetry chuẩn theo ngày VN -> ưu tiên dùng nguồn này để chống cộng dồn qua ngày / nhân đôi
-    const wsTel = wsTelemetryMap.get(uKey);
-    if (wsTel && typeof wsTel === 'object') {
-      if (wsTel.date === todayVn) {
-        if (wsTel.adminOverride && wsTel.adminOverride.date === todayVn) {
-          todayPosts = Math.max(0, Number(wsTel.adminOverride.posts) || 0);
-          todayGroupScans = Math.max(0, Number(wsTel.adminOverride.groupScans) || 0);
-          todayMapsScans = Math.max(0, Number(wsTel.adminOverride.mapsScans) || 0);
-        } else if (wsTel.devices && typeof wsTel.devices === 'object') {
-          let sumP = 0, sumG = 0, sumM = 0;
-          for (const d of Object.values(wsTel.devices)) {
-            if (!d || typeof d !== 'object') continue;
-            sumP += Math.max(0, Number(d.posts) || 0);
-            sumG += Math.max(0, Number(d.groupScans) || 0);
-            sumM += Math.max(0, Number(d.mapsScans) || 0);
-          }
-          todayPosts = sumP;
-          todayGroupScans = sumG;
-          todayMapsScans = sumM;
+    const wsPostSum = Math.max(wsDailyPostStatsMap.get(uKey) || 0, aliasDailyPostStatsMap.get(uKey) || 0);
+
+    // Nếu có dailyTelemetry chuẩn theo ngày VN -> đối chiếu cùng dailyPostStats & today_posts để không bao giờ rớt bài hoặc bị ghi đè về 0
+    const exactTel = wsTelemetryMap.get(uKey);
+    const aliasTel = aliasTelemetryMap.get(uKey);
+    const wsTel = (exactTel?.date === todayVn) ? exactTel : ((aliasTel?.date === todayVn) ? aliasTel : (exactTel || aliasTel));
+    let sumP = 0, sumG = 0, sumM = 0;
+    let hasAdminOverride = false;
+    if (wsTel && typeof wsTel === 'object' && wsTel.date === todayVn) {
+      if (wsTel.adminOverride && wsTel.adminOverride.date === todayVn) {
+        hasAdminOverride = true;
+        todayPosts = Math.max(0, Number(wsTel.adminOverride.posts) || 0);
+        todayGroupScans = Math.max(0, Number(wsTel.adminOverride.groupScans) || 0);
+        todayMapsScans = Math.max(0, Number(wsTel.adminOverride.mapsScans) || 0);
+      } else if (wsTel.devices && typeof wsTel.devices === 'object') {
+        for (const d of Object.values(wsTel.devices)) {
+          if (!d || typeof d !== 'object') continue;
+          sumP += Math.max(0, Number(d.posts) || 0);
+          sumG += Math.max(0, Number(d.groupScans) || 0);
+          sumM += Math.max(0, Number(d.mapsScans) || 0);
         }
-      } else {
-        // Dữ liệu trong dailyTelemetry là của ngày hôm qua -> tự động hiển thị 0 hôm nay
-        todayPosts = 0;
-        todayGroupScans = 0;
-        todayMapsScans = 0;
       }
     }
+    if (!hasAdminOverride) {
+      todayPosts = Math.max(todayPosts, sumP, wsPostSum);
+      todayGroupScans = Math.max(todayGroupScans, sumG);
+      todayMapsScans = Math.max(todayMapsScans, sumM);
+    }
+    const activeToday = rawActiveToday || todayPosts > 0 || todayGroupScans > 0 || todayMapsScans > 0;
 
     // Tự động đối chiếu với ntd_workspaces để lấy số lượng Nick FB, Acc nuôi, Fanpage thực tế hiện có (cả tăng lẫn giảm)
     const wsData = exactAccountsMap.get(uKey) || aliasAccountsMap.get(uKey);
@@ -690,6 +751,7 @@ export async function supabaseListUsers() {
     Promise.allSettled(autoHealUsers.map(h =>
       supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(h.username)}`, {
         method: 'PATCH',
+        headers: { 'Prefer': 'return=minimal' },
         body: JSON.stringify({
           fb_count: h.fb_count,
           fanpage_count: h.fanpage_count
@@ -903,18 +965,11 @@ export async function supabaseAddUserDailyTelemetry(username, {
 
       if (!postsChanged && !groupsChanged && !mapsChanged && dPosts === 0 && dGroups === 0 && dMaps === 0) {
         if (Object.keys(payload).length > 0) {
-          await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-            method: 'PATCH',
-            body: JSON.stringify(payload)
-          }).catch(async err => {
-            if (String(err?.message || err).includes('acc_nuoi_count')) {
-              delete payload.acc_nuoi_count;
-              await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-                method: 'PATCH',
-                body: JSON.stringify(payload)
-              }).catch(() => {});
-            }
-          });
+          await patchNtdUserWithSchemaFallback(
+            `ntd_users?username=eq.${encodeURIComponent(u)}`,
+            payload,
+            { 'Prefer': 'return=minimal' }
+          ).catch(() => {});
         }
         return { ok: true, row, applied: { posts: 0, groupScans: 0, mapsScans: 0 } };
       }
@@ -931,21 +986,10 @@ export async function supabaseAddUserDailyTelemetry(username, {
       if (payload.today_group_scans !== undefined) addEqOrNullFilter('today_group_scans', row.today_group_scans);
       if (payload.today_maps_scans !== undefined) addEqOrNullFilter('today_maps_scans', row.today_maps_scans);
 
-      let updated = null;
-      try {
-        updated = await supabaseRequest(`ntd_users?${filters.join('&')}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload)
-        });
-      } catch (err) {
-        if (String(err?.message || err).includes('acc_nuoi_count')) {
-          delete payload.acc_nuoi_count;
-          updated = await supabaseRequest(`ntd_users?${filters.join('&')}`, {
-            method: 'PATCH',
-            body: JSON.stringify(payload)
-          }).catch(() => null);
-        }
-      }
+      const updated = await patchNtdUserWithSchemaFallback(
+        `ntd_users?${filters.join('&')}`,
+        payload
+      ).catch(() => null);
 
       if (Array.isArray(updated) && updated.length > 0) {
         return {
@@ -982,18 +1026,11 @@ export async function supabaseAddUserDailyTelemetry(username, {
     if (fp2 !== null && hasAny2) fallbackPayload.fanpage_count = fp2;
     if (!skipLastLogin) fallbackPayload.last_login = new Date().toISOString();
 
-    await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(fallbackPayload)
-    }).catch(async err => {
-      if (String(err?.message || err).includes('acc_nuoi_count')) {
-        delete fallbackPayload.acc_nuoi_count;
-        await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-          method: 'PATCH',
-          body: JSON.stringify(fallbackPayload)
-        }).catch(() => {});
-      }
-    });
+    await patchNtdUserWithSchemaFallback(
+      `ntd_users?username=eq.${encodeURIComponent(u)}`,
+      fallbackPayload,
+      { 'Prefer': 'return=minimal' }
+    ).catch(() => {});
     return { ok: true, applied: { posts: dPosts, groupScans: dGroups, mapsScans: dMaps } };
   } catch (err) {
     console.warn('Không thể gửi telemetry cộng dồn Supabase:', err.message);
@@ -1196,18 +1233,11 @@ export async function supabaseUpdateUserStats(username, stats = {}) {
       if (stats.today_maps_scans !== undefined) payload.today_maps_scans = Math.max(0, Number(stats.today_maps_scans) || 0);
       if (!stats.skipLastLogin) payload.last_login = new Date().toISOString();
 
-      await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(payload)
-      }).catch(async err => {
-        if (String(err?.message || err).includes('acc_nuoi_count')) {
-          delete payload.acc_nuoi_count;
-          await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-            method: 'PATCH',
-            body: JSON.stringify(payload)
-          }).catch(() => {});
-        }
-      });
+      await patchNtdUserWithSchemaFallback(
+        `ntd_users?username=eq.${encodeURIComponent(u)}`,
+        payload,
+        { 'Prefer': 'return=minimal' }
+      ).catch(() => {});
       return { ok: true };
     } catch (err) {
       console.warn('Không thể gửi telemetry Supabase:', err.message);
@@ -1258,23 +1288,17 @@ export async function supabaseResetUserAccountCounts(username, fbCount = 0, fanp
     payload.last_login = new Date().toISOString();
   }
 
-  await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(payload)
-  }).catch(async err => {
-    if (String(err?.message || err).includes('acc_nuoi_count')) {
-      delete payload.acc_nuoi_count;
-      await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(payload)
-      }).catch(() => {});
-    }
-  });
+  await patchNtdUserWithSchemaFallback(
+    `ntd_users?username=eq.${encodeURIComponent(u)}`,
+    payload,
+    { 'Prefer': 'return=minimal' }
+  ).catch(() => {});
 
   if (clearWorkspace && payload.fb_count === 0 && payload.fanpage_count === 0) {
     // Dọn dẹp cả bản sao workspace trên đám mây để không bị kéo về lại
     await supabaseRequest(`ntd_workspaces?owner_username=eq.${encodeURIComponent(u)}&data_key=eq.accounts`, {
       method: 'PATCH',
+      headers: { 'Prefer': 'return=minimal' },
       body: JSON.stringify({
         payload: [],
         item_count: 0,
@@ -2158,18 +2182,11 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
             acc_nuoi_count: accNuoiCount,
             fanpage_count: fanpageCount
           };
-          await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-            method: 'PATCH',
-            body: JSON.stringify(patchBody)
-          }).catch(async err => {
-            if (String(err?.message || err).includes('acc_nuoi_count')) {
-              delete patchBody.acc_nuoi_count;
-              await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-                method: 'PATCH',
-                body: JSON.stringify(patchBody)
-              }).catch(() => {});
-            }
-          });
+          await patchNtdUserWithSchemaFallback(
+            `ntd_users?username=eq.${encodeURIComponent(u)}`,
+            patchBody,
+            { 'Prefer': 'return=minimal' }
+          ).catch(() => {});
         }
       }
     }
@@ -2568,28 +2585,54 @@ export const DEFAULT_SHARED_CONTENT_LIBRARY = [];
  * Tải Kho nội dung dùng chung từ Cloud Supabase hoặc fallback bộ đệm
  * Đồng bộ toàn bộ danh mục bài viết cho tất cả khách hàng
  */
-export async function fetchSharedContentLibrary() {
+export async function fetchSharedContentLibrary(options = {}) {
+  const force = Boolean(options?.force);
+  const META_KEY = 'ntd_shared_content_library_meta';
   try {
-    // 1. Thử kéo bản cập nhật mới nhất từ Cloud Supabase (owner_username = shared_system, data_key = shared_content_library)
+    let localLib = [];
+    let localMeta = null;
     try {
-      const res = await supabaseRequest(`ntd_workspaces?data_key=eq.shared_content_library&select=*`);
+      const resLocal = await chrome.storage.local.get(['ntd_shared_content_library', META_KEY]);
+      if (Array.isArray(resLocal.ntd_shared_content_library)) {
+        localLib = resLocal.ntd_shared_content_library;
+      }
+      if (resLocal[META_KEY] && typeof resLocal[META_KEY] === 'object') {
+        localMeta = resLocal[META_KEY];
+      }
+    } catch (_) {}
+
+    // 1. Kiểm tra metadata nhẹ (updated_at, item_count) trước để tránh kéo payload ~3MB lặp lại
+    try {
+      if (!force && localLib.length > 0 && localMeta?.updated_at) {
+        const metaRows = await supabaseRequest(
+          `ntd_workspaces?data_key=eq.shared_content_library&select=updated_at,item_count&order=updated_at.desc&limit=1`,
+          { timeout: 6000 }
+        );
+        const cloudMeta = Array.isArray(metaRows) ? metaRows[0] : null;
+        if (
+          cloudMeta &&
+          cloudMeta.updated_at === localMeta.updated_at &&
+          Number(cloudMeta.item_count) === localLib.length
+        ) {
+          return localLib;
+        }
+      }
+
+      const res = await supabaseRequest(`ntd_workspaces?data_key=eq.shared_content_library&select=payload,updated_at,item_count&order=updated_at.desc&limit=1`);
       if (Array.isArray(res) && res.length > 0 && Array.isArray(res[0]?.payload)) {
         const cloudLib = res[0].payload;
-        await chrome.storage.local.set({ ntd_shared_content_library: cloudLib });
+        await chrome.storage.local.set({
+          ntd_shared_content_library: cloudLib,
+          [META_KEY]: {
+            updated_at: res[0].updated_at || new Date().toISOString(),
+            item_count: cloudLib.length
+          }
+        });
         return cloudLib;
       }
     } catch (netErr) {
       console.warn('[Supabase] Không thể kết nối Cloud để tải Kho nội dung, dùng bộ đệm:', netErr.message);
     }
-
-    // 2. Nếu không có kết nối mạng, đọc từ bộ đệm máy người dùng
-    let localLib = [];
-    try {
-      const resLocal = await chrome.storage.local.get('ntd_shared_content_library');
-      if (Array.isArray(resLocal.ntd_shared_content_library)) {
-        localLib = resLocal.ntd_shared_content_library;
-      }
-    } catch (_) {}
 
     return localLib;
   } catch (err) {
@@ -2674,7 +2717,11 @@ export async function pushSharedContentLibrary(library, options = {}) {
   }
 
   // 3. Lưu bản hoàn chỉnh vào bộ nhớ máy người dùng
-  await chrome.storage.local.set({ ntd_shared_content_library: finalLib });
+  const updatedIso = new Date().toISOString();
+  await chrome.storage.local.set({
+    ntd_shared_content_library: finalLib,
+    ntd_shared_content_library_meta: { updated_at: updatedIso, item_count: finalLib.length }
+  });
 
   // 4. Đẩy lên Supabase ntd_workspaces để toàn bộ khách hàng đều thấy
   try {
@@ -2683,7 +2730,7 @@ export async function pushSharedContentLibrary(library, options = {}) {
       data_key: 'shared_content_library',
       payload: finalLib,
       item_count: finalLib.length,
-      updated_at: new Date().toISOString()
+      updated_at: updatedIso
     };
 
     await upsertBatches('ntd_workspaces', 'owner_username,data_key', [row], r => `${r.owner_username}|${r.data_key}`, 10);
@@ -2770,6 +2817,7 @@ export async function supabaseSendHeartbeat(deviceId, status = 'idle', currentTa
   try {
     await supabaseRequest(`ntd_devices?id=eq.${encodeURIComponent(cleanDid)}`, {
       method: 'PATCH',
+      headers: { 'Prefer': 'return=minimal' },
       body: JSON.stringify(payload)
     });
   } catch (err) {
@@ -2784,8 +2832,13 @@ export async function supabaseSendHeartbeat(deviceId, status = 'idle', currentTa
 export async function supabaseListDevices(ownerUsername) {
   if (!ownerUsername) return [];
   const cleanOwner = String(ownerUsername).trim().toLowerCase();
+  const altOwner = cleanOwner.startsWith('dng_') ? cleanOwner.slice(4) : ('dng_' + cleanOwner);
+  const owners = Array.from(new Set([cleanOwner, altOwner].filter(Boolean)));
+  const ownerFilter = owners.length > 1
+    ? `owner_username=in.(${owners.map(o => `"${o.replace(/"/g, '')}"`).join(',')})`
+    : `owner_username=eq.${encodeURIComponent(cleanOwner)}`;
   try {
-    const list = await supabaseRequest(`ntd_devices?owner_username=eq.${encodeURIComponent(cleanOwner)}&order=last_heartbeat.desc`);
+    const list = await supabaseRequest(`ntd_devices?${ownerFilter}&order=last_heartbeat.desc`);
     if (!Array.isArray(list)) return [];
 
     const now = Date.now();
@@ -2815,6 +2868,7 @@ export async function supabaseUpdateDevice(deviceId, updates = {}) {
   try {
     await supabaseRequest(`ntd_devices?id=eq.${encodeURIComponent(cleanDid)}`, {
       method: 'PATCH',
+      headers: { 'Prefer': 'return=minimal' },
       body: JSON.stringify({ ...updates, updated_at: new Date().toISOString() })
     });
     return true;
@@ -2992,6 +3046,7 @@ export async function supabaseUpdateTaskProgress(taskId, {
   try {
     await supabaseRequest(`ntd_remote_tasks?id=eq.${encodeURIComponent(taskId)}`, {
       method: 'PATCH',
+      headers: { 'Prefer': 'return=minimal' },
       body: JSON.stringify(patchData)
     });
     return true;
@@ -3063,6 +3118,7 @@ export async function supabaseAppendTaskLog({
   try {
     await supabaseRequest(`ntd_task_logs`, {
       method: 'POST',
+      headers: { 'Prefer': 'return=minimal' },
       body: JSON.stringify({
         task_id: taskId,
         owner_username: String(ownerUsername || '').trim().toLowerCase(),

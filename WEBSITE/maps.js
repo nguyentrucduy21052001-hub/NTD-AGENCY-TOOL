@@ -2653,9 +2653,10 @@ function setupEventListeners() {
       return;
     }
 
-    // Chỉ mở window.open ở click khi CHƯA có Extension Sync V2 (tránh mở 2 tab Google Maps trùng nhau!)
+    // Chỉ mở window.open ở click khi CHƯA có Extension Sync V2 & Bridge (tránh nhảy màn hình và tránh mở 2 tab Google Maps trùng nhau!)
+    const hasExtBridgeMaps = typeof document !== 'undefined' && document.documentElement?.dataset?.ntdExtensionConnected === 'true';
     let openedHere = false;
-    if (!mapsExtSupportsSyncV2) {
+    if (!mapsExtSupportsSyncV2 && !hasExtBridgeMaps) {
       const firstQ = queries[0] || 'Google Maps';
       const firstUrl = 'https://www.google.com/maps/search/' + encodeURIComponent(firstQ) + '?hl=vi';
       try {
@@ -2823,9 +2824,10 @@ function setupEventListeners() {
       initialFbUrl += (initialFbUrl.includes('?') ? '&' : '?') + 'sorting_setting=CHRONOLOGICAL';
     }
 
-    // Chỉ mở window.open ở click khi CHƯA có Extension Sync V2 (tránh mở 2 tab Facebook trùng nhau)
+    // Chỉ mở window.open ở click khi CHƯA có Extension Sync V2 & Bridge (tránh nhảy màn hình và tránh mở 2 tab Facebook trùng nhau)
+    const hasExtBridgeGroup = typeof document !== 'undefined' && document.documentElement?.dataset?.ntdExtensionConnected === 'true';
     let openedHere = false;
-    if (!mapsExtSupportsSyncV2) {
+    if (!mapsExtSupportsSyncV2 && !hasExtBridgeGroup) {
       try {
         if (!fbGroupTabWindow || fbGroupTabWindow.closed) {
           fbGroupTabWindow = window.open(initialFbUrl, 'ntd_fb_group_tab');
@@ -2925,8 +2927,9 @@ function setupEventListeners() {
     let resumeFbUrl = currentRawUrl.trim();
     if (!resumeFbUrl.startsWith('http')) resumeFbUrl = 'https://' + resumeFbUrl;
 
+    const hasExtBridgeResume = typeof document !== 'undefined' && document.documentElement?.dataset?.ntdExtensionConnected === 'true';
     let openedHere = false;
-    if (!mapsExtSupportsSyncV2) {
+    if (!mapsExtSupportsSyncV2 && !hasExtBridgeResume) {
       try {
         if (!fbGroupTabWindow || fbGroupTabWindow.closed) {
           fbGroupTabWindow = window.open(resumeFbUrl, 'ntd_fb_group_tab');

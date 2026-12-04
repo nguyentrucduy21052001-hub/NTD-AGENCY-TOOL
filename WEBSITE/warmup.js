@@ -580,7 +580,7 @@ async function startWarmup() {
       type: 'SYNC_DATA_TO_EXTENSION',
       data: {
         accounts,
-        warmupConfig: { ...cfg, backgroundMode: false },
+        warmupConfig: { ...cfg, backgroundMode: cfg.backgroundMode !== false },
         ntd_shared_content_library: sharedLib,
         warmupContentSchedules,
         warmupFixedFooterConfig: footerCfg,
@@ -605,7 +605,7 @@ async function startWarmup() {
       accounts: targetAccounts,
       config: {
         ...cfg,
-        backgroundMode: false,
+        backgroundMode: cfg.backgroundMode !== false,
         autoCloseTab: false,
         warmupFixedFooterConfig: footerCfg,
         warmupCustomPicture: slimCustomPic
@@ -656,7 +656,7 @@ async function startWarmup() {
     accounts: targetAccounts,
     config: {
       ...cfg,
-      backgroundMode: false,
+      backgroundMode: cfg.backgroundMode !== false,
       autoCloseTab: false,
       ntd_shared_content_library: contentLibForStart,
       warmupFixedFooterConfig: footerCfg,
@@ -947,7 +947,7 @@ async function togglePauseWarmup() {
         type: 'WARMUP_START',
         accountIds: targetIds,
         accounts: uncompletedAccs,
-        config: { ...cfg, backgroundMode: false, autoCloseTab: false, ntd_shared_content_library: contentLibResume }
+        config: { ...cfg, backgroundMode: cfg.backgroundMode !== false, autoCloseTab: false, ntd_shared_content_library: contentLibResume }
       };
       if (window.chrome?.runtime?.sendToExtension) {
         await window.chrome.runtime.sendToExtension(resumeMsg).catch(() => { });
@@ -1074,7 +1074,7 @@ function resumeWarmupFromSaved(saved, elapsedSec) {
           type: 'WARMUP_START',
           accountIds: remainingIds,
           accounts: remainingAccs,
-          config: { ...cfg, backgroundMode: false, autoCloseTab: false, ntd_shared_content_library: lib }
+          config: { ...cfg, backgroundMode: cfg.backgroundMode !== false, autoCloseTab: false, ntd_shared_content_library: lib }
         };
         if (window.chrome?.runtime?.sendToExtension) {
           window.chrome.runtime.sendToExtension(msg).catch(() => {});

@@ -3020,7 +3020,8 @@ if (startAllEl) {
           accounts: (await chrome.storage.local.get('accounts')).accounts || [],
           groupCategories: (await chrome.storage.local.get('groupCategories')).groupCategories || [],
           draft: curDraft,
-          license: (await chrome.storage.local.get('license')).license || null
+          license: (await chrome.storage.local.get('license')).license || null,
+          warmupConfig: (await chrome.storage.local.get('warmupConfig')).warmupConfig || { backgroundMode: true }
         };
         await window.chrome.runtime.sendToExtension({
           type: 'SYNC_DATA_TO_EXTENSION',
@@ -3064,7 +3065,7 @@ if (startAllEl) {
         }
       }
 
-      if (isWebPlatform) {
+      if (isWebPlatform && !window.__ntdExtensionActive && document.documentElement?.dataset?.ntdExtensionConnected !== 'true') {
         try {
           if (navigator.clipboard && curDraft?.text) {
             navigator.clipboard.writeText(curDraft.text).catch(() => {});
@@ -4095,7 +4096,8 @@ async function _renderImpl() {
             accounts: (await chrome.storage.local.get('accounts')).accounts || [],
             groupCategories: (await chrome.storage.local.get('groupCategories')).groupCategories || [],
             draft: curDraft,
-            license: (await chrome.storage.local.get('license')).license || null
+            license: (await chrome.storage.local.get('license')).license || null,
+            warmupConfig: (await chrome.storage.local.get('warmupConfig')).warmupConfig || { backgroundMode: true }
           };
           await window.chrome.runtime.sendToExtension({
             type: 'SYNC_DATA_TO_EXTENSION',
@@ -4138,7 +4140,7 @@ async function _renderImpl() {
           }
         }
 
-        if (isWebPlatform) {
+        if (isWebPlatform && !window.__ntdExtensionActive && document.documentElement?.dataset?.ntdExtensionConnected !== 'true') {
           try {
             if (navigator.clipboard && p?.text) {
               navigator.clipboard.writeText(p.text).catch(() => {});
@@ -5820,16 +5822,32 @@ async function executeWebScheduleJobForeground(job, { manual = false } = {}) {
   payload.at = nowMs;
   payload.when = '';
 
-  const { accounts = [] } = await chrome.storage.local.get('accounts');
+  const { accounts = [], warmupConfig = null, license: storedLicense = null } = await chrome.storage.local.get(['accounts', 'warmupConfig', 'license']);
   const activeAccs = accounts.filter(a => (payload.targetAccountIds || []).includes(a.id));
   const firstUrl = getFirstTargetGroupUrl(payload, activeAccs.length ? activeAccs : accounts);
-  try {
-    if (navigator.clipboard && payload.text) {
-      navigator.clipboard.writeText(payload.text).catch(() => {});
-    }
-    const postTab = window.open(firstUrl, 'ntd_fb_posting_tab');
-    if (postTab && window.setWebPostingTab) window.setWebPostingTab(postTab);
-  } catch (_) {}
+  const hasExtension = Boolean(
+    window.__ntdExtensionActive ||
+    document.documentElement?.dataset?.ntdExtensionConnected === 'true' ||
+    (window.chrome?.runtime?.id && window.chrome.runtime.id !== 'ntd-agency-webapp')
+  );
+  if (hasExtension && window.chrome?.runtime?.sendToExtension) {
+    await window.chrome.runtime.sendToExtension({
+      type: 'SYNC_DATA_TO_EXTENSION',
+      data: {
+        accounts,
+        ...(storedLicense ? { license: storedLicense } : {}),
+        warmupConfig: warmupConfig || { backgroundMode: true }
+      }
+    }).catch(() => {});
+  } else if (!hasExtension) {
+    try {
+      if (navigator.clipboard && payload.text) {
+        navigator.clipboard.writeText(payload.text).catch(() => {});
+      }
+      const postTab = window.open(firstUrl, 'ntd_fb_posting_tab');
+      if (postTab && window.setWebPostingTab) window.setWebPostingTab(postTab);
+    } catch (_) {}
+  }
 
   await sendDirect('START_ALL', { data: payload });
 

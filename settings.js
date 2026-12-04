@@ -186,6 +186,12 @@ function setupZaloAndPowerEvents() {
     const { warmupConfig = {} } = await chrome.storage.local.get('warmupConfig');
     warmupConfig.backgroundMode = isBg;
     await chrome.storage.local.set({ warmupConfig });
+    if (window.chrome?.runtime?.sendToExtension) {
+      window.chrome.runtime.sendToExtension({
+        type: 'SYNC_DATA_TO_EXTENSION',
+        data: { warmupConfig }
+      }).catch(() => {});
+    }
   });
 
   // Tự động đóng tab khi xong

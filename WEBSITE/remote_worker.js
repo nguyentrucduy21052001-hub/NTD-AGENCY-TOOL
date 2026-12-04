@@ -15,6 +15,7 @@ import {
   supabaseSendHeartbeat,
   supabaseClaimRemoteTask,
   supabaseGetRemoteTask,
+  supabaseListRemoteTasks,
   supabaseUpdateTaskProgress,
   supabaseFetchPendingCommands,
   supabaseAppendTaskLog,
@@ -248,6 +249,25 @@ async function recoverWorkerStateOnStartup() {
         await chrome.storage.local.remove('remoteActiveTaskId');
         _activeTaskId = null;
         _activeTaskType = null;
+      }
+    }
+
+    if (identity.deviceId && identity.ownerUsername) {
+      const runningOnDevice = await supabaseListRemoteTasks(identity.ownerUsername, {
+        deviceId: identity.deviceId,
+        status: 'running',
+        limit: 10
+      }).catch(() => []);
+      const staleThresholdMs = Date.now() - 5 * 60 * 1000;
+      for (const staleTask of runningOnDevice) {
+        if (!staleTask?.id || staleTask.id === _activeTaskId) continue;
+        const lastUpdate = staleTask.updated_at ? new Date(staleTask.updated_at).getTime() : 0;
+        if (!lastUpdate || lastUpdate < staleThresholdMs) {
+          await supabaseUpdateTaskProgress(staleTask.id, {
+            status: 'cancelled',
+            errorMessage: 'Tự động đóng tác vụ tồn đọng khi thiết bị khởi động lại.'
+          }).catch(() => {});
+        }
       }
     }
   } catch (err) {

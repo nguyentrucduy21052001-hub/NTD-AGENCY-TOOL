@@ -1,11 +1,303 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';
-const events=()=>({addListener(fn){this.fn=fn;}});let data={},tabId=0;const alarms=new Map();
-globalThis.chrome={storage:{local:{async get(k){return {[k]:structuredClone(data[k])};},async set(x){Object.assign(data,structuredClone(x));}}},action:{onClicked:events()},runtime:{id:'test',onStartup:events(),onMessage:events(),getURL:x=>'chrome-extension://test/'+x},tabs:{onUpdated:events(),onRemoved:events(),async create(){return {id:++tabId};},async get(){return {status:'loading'};},async sendMessage(){}},scripting:{async executeScript(){}},alarms:{onAlarm:events(),async create(k,v){alarms.set(k,v);},async clear(k){alarms.delete(k);}}};
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const events = () => ({
+  listeners: [],
+  addListener(fn) {
+    this.fn = fn;
+    this.listeners.push(fn);
+  },
+  removeListener(fn) {
+    this.listeners = this.listeners.filter(l => l !== fn);
+    this.fn = this.listeners[this.listeners.length - 1];
+  }
+});
+
+let data = {};
+let tabId = 0;
+const alarms = new Map();
+let tabCreateCalls = [];
+let windowUpdateCalls = [];
+
+globalThis.__NTD_TEST_ENV__ = true;
+
+const clone = v => (v === undefined ? undefined : structuredClone(v));
+
+const storageGet = async keys => {
+  if (keys == null) return clone(data);
+  if (typeof keys === 'string') return { [keys]: clone(data[keys]) };
+  if (Array.isArray(keys)) {
+    const out = {};
+    for (const k of keys) out[k] = clone(data[k]);
+    return out;
+  }
+  const out = {};
+  for (const [k, def] of Object.entries(keys)) {
+    out[k] = data[k] !== undefined ? clone(data[k]) : def;
+  }
+  return out;
+};
+
+globalThis.chrome = {
+  storage: {
+    local: {
+      get: storageGet,
+      async set(x) {
+        Object.assign(data, structuredClone(x));
+      },
+      async remove(keys) {
+        for (const k of Array.isArray(keys) ? keys : [keys]) {
+          delete data[k];
+        }
+      }
+    },
+    onChanged: events()
+  },
+  action: { onClicked: events() },
+  cookies: {
+    async getAll() {
+      return [
+        { name: 'c_user', value: '1000123456', domain: '.facebook.com' },
+        { name: 'xs', value: 'valid_xs_cookie_value_123456', domain: '.facebook.com' }
+      ];
+    },
+    async getAllCookieStores() {
+      return [{ id: '0' }];
+    },
+    async set() {
+      return {};
+    },
+    async remove() {
+      return {};
+    },
+    onChanged: events()
+  },
+  runtime: {
+    id: 'test',
+    onInstalled: events(),
+    onStartup: events(),
+    onConnect: events(),
+    onMessage: events(),
+    onMessageExternal: events(),
+    getURL: x => 'chrome-extension://test/' + x,
+    async sendMessage() {
+      return { ok: true };
+    }
+  },
+  tabs: {
+    onUpdated: events(),
+    onRemoved: events(),
+    query(_q, cb) {
+      if (typeof cb === 'function') cb([]);
+      return Promise.resolve([]);
+    },
+    async create(props = {}) {
+      tabCreateCalls.push(structuredClone(props));
+      return { id: ++tabId, windowId: 1, url: props.url || 'https://facebook.com/groups/a', status: 'loading' };
+    },
+    async get(id) {
+      return { id, status: 'complete', url: 'https://facebook.com/groups/a' };
+    },
+    async update(id, props = {}) {
+      return { id, ...props };
+    },
+    async remove() {},
+    async sendMessage() {
+      return { ok: true, started: true };
+    }
+  },
+  scripting: { async executeScript() { return [{ result: null }]; } },
+  alarms: {
+    onAlarm: events(),
+    create(k, v) {
+      alarms.set(k, v);
+    },
+    async clear(k) {
+      alarms.delete(k);
+    },
+    async getAll() {
+      return [...alarms.entries()].map(([name, info]) => ({ name, ...info }));
+    }
+  },
+  windows: {
+    async get() { return null; },
+    async update(id, props = {}) {
+      windowUpdateCalls.push({ id, ...structuredClone(props) });
+    }
+  },
+  power: {
+    requestKeepAwake() {},
+    releaseKeepAwake() {}
+  },
+  proxy: {
+    settings: {
+      set(_cfg, cb) {
+        if (typeof cb === 'function') cb();
+        return Promise.resolve();
+      },
+      clear(_cfg, cb) {
+        if (typeof cb === 'function') cb();
+        return Promise.resolve();
+      }
+    }
+  },
+  webRequest: {
+    onAuthRequired: events()
+  }
+};
+
 await import('../worker.js');
-const send=(type,extra={},sender={id:'test',url:'chrome-extension://test/panel.html',frameId:0,tab:{id:100}})=>new Promise(resolve=>chrome.runtime.onMessage.fn({type,...extra},sender,resolve));
-const config={text:'Test',links:'https://facebook.com/groups/a\nhttps://facebook.com/groups/b',gap:60,mode:'auto',at:Date.now()};
-test('queue ownership, unknown result pauses, skip avoids repost, stop cancels',async()=>{assert.equal((await send('START',{data:config})).ok,true);assert.equal(data.campaign.index,0);const active=structuredClone(data.campaign.active);assert.equal((await send('START',{data:config})).ok,false);await send('RESULT',{token:active.token,status:'submitted'},{id:'test',tab:{id:999}});assert.equal(data.campaign.index,0);await send('RESULT',{token:active.token,status:'unknown'},{id:'test',tab:{id:active.tabId}});assert.equal(data.campaign.state,'paused');assert.equal((await send('CHECK',{token:active.token},{id:'test',tab:{id:active.tabId}})).ok,false);await send('NEXT');assert.equal(data.campaign.index,1);assert.equal(data.campaign.jobs[0].status,'skipped');assert.equal(data.campaign.active,null);await send('STOP');assert.equal(data.campaign.state,'stopped');assert.equal(alarms.has('queue'),false);});
-test('restart before due time resumes without skipping first group',async()=>{await send('START',{data:{...config,at:Date.now()+3600000}});assert.equal(data.campaign.active,null);chrome.runtime.onStartup.fn();await new Promise(r=>setTimeout(r,5));assert.equal(data.campaign.state,'paused');await send('NEXT');assert.equal(data.campaign.index,0);await send('STOP');});
-test('content script cannot start a campaign',async()=>{assert.equal((await send('START',{data:config},{id:'test',tab:{id:1}})).ok,false);});
-test('unverified sent post advances once and next group opens after delay',async()=>{await send('START',{data:config});const a=structuredClone(data.campaign.active);const result={token:a.token,status:'sent_unverified'};await send('RESULT',result,{id:'test',tab:{id:a.tabId}});assert.equal(data.campaign.state,'running');assert.equal(data.campaign.index,1);assert.equal(data.campaign.jobs[0].status,'sent_unverified');assert.equal(data.campaign.active,null);await send('RESULT',result,{id:'test',tab:{id:a.tabId}});assert.equal(data.campaign.index,1);data.campaign.nextAt=0;chrome.alarms.onAlarm.fn({name:'queue'});await new Promise(r=>setTimeout(r,5));assert.equal(data.campaign.jobs[1].status,'working');assert.notEqual(data.campaign.active.tabId,a.tabId);await send('STOP');});
-test('only the real top-level panel may send control commands',async()=>{for(const sender of [{id:'test',url:'https://www.facebook.com/groups/a/',frameId:0,tab:{id:100}},{id:'test',url:'chrome-extension://test/panel.html.evil',frameId:0},{id:'test',url:'chrome-extension://test/panel.html',frameId:2}]){for(const type of ['START','STOP','NEXT'])assert.equal((await send(type,{data:config},sender)).ok,false);}});
+
+const send = (type, extra = {}, sender = { id: 'test', url: 'chrome-extension://test/panel.html', frameId: 0, tab: { id: 100 } }) =>
+  new Promise(resolve => chrome.runtime.onMessage.fn({ type, ...extra }, sender, resolve));
+
+const baseConfig = {
+  text: 'Nội dung test chuẩn không vi phạm',
+  links: 'https://facebook.com/groups/a\nhttps://facebook.com/groups/b',
+  gap: 60,
+  gapMin: 60,
+  gapMax: 60,
+  mode: 'auto',
+  randomTag: false,
+  humanBehavior: false,
+  enableDailyLimit: false,
+  autoSkipOnError: false,
+  at: Date.now()
+};
+
+function resetMockState() {
+  data = {
+    accounts: [
+      {
+        id: 'acc1',
+        name: 'Nick Test 1',
+        type: 'personal',
+        fbId: '1000123456',
+        cookies: 'c_user=1000123456; xs=valid_xs_cookie_value_123456',
+        groups: 'https://facebook.com/groups/a\nhttps://facebook.com/groups/b'
+      }
+    ]
+  };
+  alarms.clear();
+}
+
+test('queue ownership, unknown result pauses, skip avoids repost, stop cancels', async () => {
+  resetMockState();
+  const startRes = await send('START_ONE', { accountId: 'acc1', data: baseConfig });
+  assert.equal(startRes.ok, true);
+  assert.equal(data.campaigns.acc1.index, 0);
+
+  await chrome.alarms.onAlarm.fn({ name: 'tick_acc1' });
+  await new Promise(r => setTimeout(r, 20));
+
+  const active = structuredClone(data.campaigns.acc1.active);
+  assert.ok(active && active.token && active.tabId);
+
+  // Wrong tab RESULT must be ignored
+  await send('RESULT', { accountId: 'acc1', token: active.token, status: 'submitted' }, { id: 'test', tab: { id: 999 } });
+  assert.equal(data.campaigns.acc1.index, 0);
+
+  // Valid tab RESULT with status 'unknown' pauses when autoSkipOnError === false
+  await send('RESULT', { accountId: 'acc1', token: active.token, status: 'unknown' }, { id: 'test', tab: { id: active.tabId } });
+  assert.equal(data.campaigns.acc1.state, 'paused');
+  assert.equal((await send('CHECK', { accountId: 'acc1', token: active.token }, { id: 'test', tab: { id: active.tabId } })).ok, false);
+
+  // NEXT skips group 0 and advances index to 1
+  await send('NEXT', { accountId: 'acc1' });
+  assert.equal(data.campaigns.acc1.index, 1);
+  assert.equal(data.campaigns.acc1.jobs[0].status, 'skipped');
+  assert.equal(data.campaigns.acc1.active, null);
+
+  // STOP_ALL cancels campaigns and clears queue/tick alarms
+  await send('STOP_ALL');
+  assert.equal(data.campaigns, undefined);
+  assert.equal(alarms.has('queue'), false);
+  assert.equal(alarms.has('tick_acc1'), false);
+});
+
+test('restart before due time resumes without skipping first group', async () => {
+  resetMockState();
+  const startRes = await send('START_ONE', { accountId: 'acc1', data: { ...baseConfig, at: Date.now() + 3600000 } });
+  assert.equal(startRes.ok, true);
+  assert.equal(data.campaigns.acc1.active, null);
+  assert.equal(data.campaigns.acc1.state, 'running');
+
+  chrome.runtime.onStartup.fn();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(data.campaigns.acc1.state, 'paused');
+
+  await send('RESUME_ALL');
+  assert.equal(data.campaigns.acc1.state, 'running');
+  assert.equal(data.campaigns.acc1.index, 0);
+
+  await send('STOP_ALL');
+});
+
+test('content script cannot start a campaign', async () => {
+  resetMockState();
+  const res = await send('START_ONE', { accountId: 'acc1', data: baseConfig }, { id: 'test', tab: { id: 1 } });
+  assert.equal(res.ok, false);
+});
+
+test('submitted post advances once and next group opens after delay', async () => {
+  resetMockState();
+  await send('START_ONE', { accountId: 'acc1', data: baseConfig });
+  await chrome.alarms.onAlarm.fn({ name: 'tick_acc1' });
+  await new Promise(r => setTimeout(r, 20));
+
+  const a = structuredClone(data.campaigns.acc1.active);
+  assert.ok(a && a.token && a.tabId);
+
+  const result = { accountId: 'acc1', token: a.token, status: 'sent_unverified' };
+  await send('RESULT', result, { id: 'test', tab: { id: a.tabId } });
+  assert.equal(data.campaigns.acc1.state, 'running');
+  assert.equal(data.campaigns.acc1.index, 1);
+  assert.equal(data.campaigns.acc1.jobs[0].status, 'sent_unverified');
+  assert.equal(data.campaigns.acc1.active, null);
+
+  // Duplicate RESULT must be ignored
+  await send('RESULT', result, { id: 'test', tab: { id: a.tabId } });
+  assert.equal(data.campaigns.acc1.index, 1);
+
+  data.campaigns.acc1.nextAt = 0;
+  await chrome.alarms.onAlarm.fn({ name: 'tick_acc1' });
+  await new Promise(r => setTimeout(r, 20));
+
+  assert.equal(data.campaigns.acc1.jobs[1].status, 'working');
+  assert.notEqual(data.campaigns.acc1.active.tabId, a.tabId);
+
+  await send('STOP_ALL');
+});
+
+test('only the real top-level panel may send control commands', async () => {
+  resetMockState();
+  const badSenders = [
+    { id: 'test', url: 'https://www.facebook.com/groups/a/', frameId: 0, tab: { id: 100 } },
+    { id: 'test', url: 'chrome-extension://test/panel.html.evil', frameId: 0 },
+    { id: 'test', url: 'chrome-extension://test/panel.html', frameId: 2 }
+  ];
+  for (const sender of badSenders) {
+    for (const type of ['START_ONE', 'START_ALL', 'STOP_ONE', 'STOP_ALL', 'NEXT']) {
+      const res = await send(type, { accountId: 'acc1', data: baseConfig }, sender);
+      assert.equal(res.ok, false, `Expected ${type} from ${sender.url} (frameId=${sender.frameId}) to be rejected`);
+    }
+  }
+});
+
+test('background posting opens tabs with active=false and does not focus window', async () => {
+  resetMockState();
+  tabCreateCalls = [];
+  windowUpdateCalls = [];
+
+  await send('START_ONE', { accountId: 'acc1', data: baseConfig });
+  await chrome.alarms.onAlarm.fn({ name: 'tick_acc1' });
+  for (let i = 0; i < 200 && tabCreateCalls.length === 0; i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+
+  assert.equal(tabCreateCalls.length, 1);
+  assert.equal(tabCreateCalls[0].active, false);
+  assert.equal(windowUpdateCalls.some(w => w.focused === true), false);
+
+  await send('STOP_ALL');
+});
