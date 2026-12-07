@@ -264,6 +264,7 @@ function harness(initial = '', mutate = false, notice = 'post published', media 
   return {
     send,
     editor,
+    dialog,
     results,
     get insertions() { return insertions; },
     get clicks() { return clicks; },
@@ -372,4 +373,90 @@ test('long multilingual post is pasted in one transaction, including hashtags', 
   assert.equal(h.editor.innerText, text);
   assert.equal(h.insertions, 1);
   assert.equal(h.clicks, 0);
+});
+
+test('verified c_user UID does not false-trigger accountMismatch when accountName differs from Facebook display name', async () => {
+  const h = harness();
+  const badgeNode = {
+    isConnected: true,
+    hidden: false,
+    tagName: 'SPAN',
+    children: [],
+    innerText: 'Nguyễn Văn A',
+    textContent: 'Nguyễn Văn A',
+    closest: () => null,
+    getAttribute: () => null,
+    contains: () => false,
+    compareDocumentPosition: () => 0,
+    getClientRects: () => [{ top: 80, left: 100, width: 120, height: 20 }],
+    getBoundingClientRect: () => ({ top: 80, left: 100, width: 120, height: 20 }),
+    offsetWidth: 120,
+    offsetHeight: 20,
+    offsetParent: {}
+  };
+  const origQueryAll = h.dialog.querySelectorAll.bind(h.dialog);
+  h.dialog.querySelectorAll = (s) => {
+    if (s.includes('a, strong')) return [badgeNode];
+    return origQueryAll(s);
+  };
+  const r = await h.send({
+    accountName: 'Nick Sale 01',
+    accountType: 'personal',
+    accountFbId: '1000123456',
+    mode: 'auto'
+  });
+  assert.equal(r.accountMismatch, undefined);
+  assert.equal(r.status, 'submitted');
+});
+
+test('explicit c_user UID mismatch still blocks with accountMismatch', async () => {
+  const h = harness();
+  const badgeNode = {
+    isConnected: true,
+    hidden: false,
+    tagName: 'SPAN',
+    children: [],
+    innerText: 'Người Khác',
+    textContent: 'Người Khác',
+    closest: () => null,
+    getAttribute: () => null,
+    contains: () => false,
+    compareDocumentPosition: () => 0,
+    getClientRects: () => [{ top: 80, left: 100, width: 120, height: 20 }],
+    getBoundingClientRect: () => ({ top: 80, left: 100, width: 120, height: 20 }),
+    offsetWidth: 120,
+    offsetHeight: 20,
+    offsetParent: {}
+  };
+  const origQueryAll = h.dialog.querySelectorAll.bind(h.dialog);
+  h.dialog.querySelectorAll = (s) => {
+    if (s.includes('a, strong')) return [badgeNode];
+    return origQueryAll(s);
+  };
+  const r = await h.send({
+    accountName: 'Nick Sale 01',
+    accountType: 'personal',
+    accountFbId: '999888777',
+    mode: 'auto'
+  });
+  assert.equal(r.accountMismatch, true);
+  assert.equal(r.status, 'error');
+  assert.equal(h.clicks, 0);
+});
+
+test('composer dialog mentioning community standards in post text does not false-trigger spam block', async () => {
+  const h = harness('', false, 'post published');
+  const text = 'Chia sẻ căn hộ đẹp tuân thủ Tiêu chuẩn cộng đồng và Community Standards, không violation.';
+  h.dialog.innerText = 'Create post\n' + text;
+  const r = await h.send({ text, mode: 'auto' });
+  assert.equal(r.status, 'submitted');
+  assert.notEqual(r.rateLimited, true);
+  assert.equal(h.clicks, 1);
+});
+
+test('genuine Facebook spam rate-limit alert still stops as blocked', async () => {
+  const h = harness('', false, 'We limit how often you can post to protect the community from spam.');
+  const r = await h.send({ mode: 'auto' });
+  assert.equal(r.status, 'blocked');
+  assert.equal(r.rateLimited, true);
 });

@@ -17,6 +17,8 @@ let data = {};
 let tabId = 0;
 const alarms = new Map();
 let tabCreateCalls = [];
+let tabRemoveCalls = [];
+let tabSendCalls = [];
 let windowUpdateCalls = [];
 
 globalThis.__NTD_TEST_ENV__ = true;
@@ -101,8 +103,11 @@ globalThis.chrome = {
     async update(id, props = {}) {
       return { id, ...props };
     },
-    async remove() {},
-    async sendMessage() {
+    async remove(id) {
+      tabRemoveCalls.push(id);
+    },
+    async sendMessage(id, msg) {
+      tabSendCalls.push({ id, msg: structuredClone(msg) });
       return { ok: true, started: true };
     }
   },
@@ -300,4 +305,60 @@ test('background posting opens tabs with active=false and does not focus window'
   assert.equal(windowUpdateCalls.some(w => w.focused === true), false);
 
   await send('STOP_ALL');
+});
+
+test('preview mode pause preserves Facebook tab while deriving accountFbId from cookies', async () => {
+  resetMockState();
+  data.accounts = [
+    {
+      id: 'acc_cookie_only',
+      name: 'Nick Alias',
+      type: 'personal',
+      cookies: 'c_user=1000999888; xs=valid_xs_cookie_value_123456',
+      groups: 'https://facebook.com/groups/a'
+    }
+  ];
+  const origGetAllCookies = chrome.cookies.getAll;
+  chrome.cookies.getAll = async () => [
+    { name: 'c_user', value: '1000999888', domain: '.facebook.com' },
+    { name: 'xs', value: 'valid_xs_cookie_value_123456', domain: '.facebook.com' }
+  ];
+  tabRemoveCalls = [];
+  tabSendCalls = [];
+
+  try {
+    await send('START_ONE', { accountId: 'acc_cookie_only', data: { ...baseConfig, mode: 'preview' } });
+    await chrome.alarms.onAlarm.fn({ name: 'tick_acc_cookie_only' });
+    const getRunMsg = () => tabSendCalls.find(call => call.msg?.type === 'RUN' && call.msg?.job?.accountId === 'acc_cookie_only');
+    for (let i = 0; i < 250 && !getRunMsg(); i++) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+
+    const runCall = getRunMsg();
+    assert.ok(runCall);
+    assert.equal(runCall.msg.job.accountFbId, '1000999888');
+
+    const active = structuredClone(data.campaigns.acc_cookie_only.active);
+    const removesBeforePause = tabRemoveCalls.length;
+    await send(
+      'RESULT',
+      { accountId: 'acc_cookie_only', token: active.token, status: 'error', accountMismatch: true, note: 'Test mismatch' },
+      { id: 'test', tab: { id: active.tabId } }
+    );
+    assert.equal(data.campaigns.acc_cookie_only.state, 'paused');
+    assert.equal(tabRemoveCalls.length, removesBeforePause);
+
+    await send('STOP_ALL');
+  } finally {
+    chrome.cookies.getAll = origGetAllCookies;
+  }
+});
+
+test('UNIVERSAL_TABS_SEND_MESSAGE is accepted by worker message router', async () => {
+  resetMockState();
+  tabSendCalls = [];
+  const res = await send('UNIVERSAL_TABS_SEND_MESSAGE', { tabId: 42, message: { type: 'PING' } });
+  assert.equal(res.ok, true);
+  assert.equal(tabSendCalls.length, 1);
+  assert.equal(tabSendCalls[0].id, 42);
 });

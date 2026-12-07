@@ -2142,11 +2142,11 @@ async function pauseCampaignAndWakeNext(accountId, campaigns, {
   groupUrl,
   postedCount,
   totalJobs,
-  tabIdToClose = null
+  tabIdToClose
 } = {}) {
   const c = campaigns?.[accountId];
   if (!c) return;
-  const closeId = tabIdToClose || c.active?.tabId || null;
+  const closeId = tabIdToClose !== undefined ? tabIdToClose : (c.active?.tabId || null);
   if (closeId) closingTabIds.add(closeId);
   c.state = 'paused';
   c.active = null;
@@ -2326,10 +2326,12 @@ async function tick(accountId) {
 
     // Tái sử dụng tab vừa đăng nhập (nếu có) hoặc mở tab Facebook chạy ngầm (active: false)
     let tab = null;
+    let reusedExistingTab = false;
     if (reusableLoginTabId) {
       const existingLoginTab = await chrome.tabs.get(reusableLoginTabId).catch(() => null);
       if (existingLoginTab) {
         tab = await chrome.tabs.update(reusableLoginTabId, { url: j.url, active: !isBgPosting }).catch(() => null);
+        if (tab) reusedExistingTab = true;
       }
     }
     if (!tab) {
@@ -2361,7 +2363,8 @@ async function tick(accountId) {
 
     // If already loaded, dispatch immediately; otherwise arm a 25s fallback timer if tab load stalls
     const loaded = await chrome.tabs.get(tab.id).catch(() => null);
-    if (loaded?.status === 'complete') {
+    const isReusedStillOnOldUrl = Boolean(reusedExistingTab && loaded?.url && loaded.url.includes('?_r='));
+    if (loaded?.status === 'complete' && !isReusedStillOnOldUrl) {
       await dispatch(accountId, tab.id);
     } else {
       setTimeout(async () => {
@@ -2566,6 +2569,12 @@ async function dispatch(accountId, tabId) {
     // 2. Chờ 1200ms để Facebook SPA ổn định routing / redirects
     await new Promise(r => setTimeout(r, 1200));
 
+    // Xác minh chiến dịch vẫn đang chạy và đúng token sau khi chờ 1.2s
+    const freshCamp = (await readCampaigns())[accountId];
+    if (!freshCamp || freshCamp.state !== 'running' || freshCamp.active?.token !== c.active.token) {
+      return;
+    }
+
     // Đảm bảo tab vẫn còn tồn tại trước khi tiêm script
     const currentTab = await chrome.tabs.get(tabId).catch(() => null);
     if (!currentTab || !currentTab.url) {
@@ -2597,6 +2606,9 @@ async function dispatch(accountId, tabId) {
       }
     }
 
+    const parsedAccCookies = acc?.cookies ? sanitizeFacebookCookieObj(parseUniversalCookies(acc.cookies)) : {};
+    const resolvedAccountFbId = acc?.fbId || parsedAccCookies['c_user'] || null;
+
     const jobPayload = {
       type: 'RUN',
       job: {
@@ -2605,7 +2617,7 @@ async function dispatch(accountId, tabId) {
         accountName: acc?.name || '',
         accountType: acc?.type || 'personal',
         pageId: acc?.pageId || null,
-        accountFbId: acc?.fbId || null,
+        accountFbId: resolvedAccountFbId,
         accountEmail: acc?.email || acc?.fbId || parentAcc?.email || parentAcc?.fbId || '',
         accountPassword: acc?.password || parentAcc?.password || '',
         twoFactor: acc?.twoFactor || parentAcc?.twoFactor || null,
@@ -7697,6 +7709,17 @@ function handleRuntimeMessage(m, sender, reply) {
     })();
     return true;
   }
+  if (m.type === 'UNIVERSAL_TABS_SEND_MESSAGE') {
+    (async () => {
+      try {
+        const res = await chrome.tabs.sendMessage(m.tabId, m.message);
+        reply(res || { ok: true });
+      } catch (e) {
+        reply({ ok: false, error: e.message });
+      }
+    })();
+    return true;
+  }
   if (m.type === 'UNIVERSAL_SCRIPTING_EXECUTE') {
     (async () => {
       try {
@@ -8541,7 +8564,7 @@ function handleRuntimeMessage(m, sender, reply) {
 
         const allowed = ['preview', 'submitted', 'pending', 'sent_unverified', 'unknown', 'blocked', 'error', 'skipped'];
         let status = allowed.includes(m.status) ? m.status : 'unknown';
-        if (m.rateLimited || ((status === 'error' || status === 'unknown') && /limit how often|protect the community from spam|giới hạn tần suất|bảo vệ cộng đồng khỏi thư rác|tạm thời bị chặn|tạm thời bị hạn chế|spam rate limit|rate limit|thao tác quá nhanh|going too fast|bị hạn chế|hạn chế tính năng/i.test(m.note || ''))) {
+        if (m.rateLimited || ((status === 'error' || status === 'unknown') && /limit how often|protect the community from spam|giới hạn tần suất|bảo vệ cộng đồng khỏi thư rác|tạm thời bị chặn|tạm thời bị hạn chế|spam rate limit|rate limit|thao tác quá nhanh|going too fast|tính năng này tạm thời bị khóa|hạn chế tính năng|tài khoản bị hạn chế/i.test(m.note || ''))) {
           status = 'blocked';
         }
 

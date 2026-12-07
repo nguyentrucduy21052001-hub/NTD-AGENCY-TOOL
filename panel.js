@@ -3014,6 +3014,15 @@ if (startAllEl) {
       const firstTargetUrl = getFirstTargetGroupUrl(curDraft, activePostingAccs);
       const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
 
+      if (isWebPlatform && !window.__ntdExtensionActive && window.chrome?.runtime?.sendToExtension) {
+        try {
+          const pingResp = await window.chrome.runtime.sendToExtension({ type: 'PING', probe: true, timeoutMs: 1200 });
+          if (pingResp && pingResp.ok) {
+            window.__ntdExtensionActive = true;
+          }
+        } catch (_) {}
+      }
+
       // 1. Nếu đang trên Web Platform và đã kết nối với Tiện ích Extension Runner -> Chạy tự động 100%
       if (isWebPlatform && window.__ntdExtensionActive && window.chrome?.runtime?.sendToExtension) {
         const allStorage = {
@@ -4089,6 +4098,15 @@ async function _renderImpl() {
         // Mở ngay tab Facebook trong cử chỉ click của người dùng
         const firstTargetUrl = getFirstTargetGroupUrl(curDraft, [acc]);
         const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
+
+        if (isWebPlatform && !window.__ntdExtensionActive && window.chrome?.runtime?.sendToExtension) {
+          try {
+            const pingResp = await window.chrome.runtime.sendToExtension({ type: 'PING', probe: true, timeoutMs: 1200 });
+            if (pingResp && pingResp.ok) {
+              window.__ntdExtensionActive = true;
+            }
+          } catch (_) {}
+        }
 
         // 1. Chạy qua Extension Runner nếu đã kết nối
         if (isWebPlatform && window.__ntdExtensionActive && window.chrome?.runtime?.sendToExtension) {
@@ -5825,11 +5843,20 @@ async function executeWebScheduleJobForeground(job, { manual = false } = {}) {
   const { accounts = [], warmupConfig = null, license: storedLicense = null } = await chrome.storage.local.get(['accounts', 'warmupConfig', 'license']);
   const activeAccs = accounts.filter(a => (payload.targetAccountIds || []).includes(a.id));
   const firstUrl = getFirstTargetGroupUrl(payload, activeAccs.length ? activeAccs : accounts);
-  const hasExtension = Boolean(
+  let hasExtension = Boolean(
     window.__ntdExtensionActive ||
     document.documentElement?.dataset?.ntdExtensionConnected === 'true' ||
     (window.chrome?.runtime?.id && window.chrome.runtime.id !== 'ntd-agency-webapp')
   );
+  if (!hasExtension && window.chrome?.runtime?.sendToExtension) {
+    try {
+      const pingResp = await window.chrome.runtime.sendToExtension({ type: 'PING', probe: true, timeoutMs: 1200 });
+      if (pingResp && pingResp.ok) {
+        window.__ntdExtensionActive = true;
+        hasExtension = true;
+      }
+    } catch (_) {}
+  }
   if (hasExtension && window.chrome?.runtime?.sendToExtension) {
     await window.chrome.runtime.sendToExtension({
       type: 'SYNC_DATA_TO_EXTENSION',

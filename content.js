@@ -549,7 +549,10 @@
     }
     throw Error('Trang không còn đúng nhóm đã chọn.');
   }
-  const alerts = [...document.querySelectorAll('[role="alert"],[role="dialog"]')].filter(visible).map(x => x.innerText || x.textContent || '').join(' ');
+  const alerts = [
+   ...document.querySelectorAll('[role="alert"]'),
+   ...[...document.querySelectorAll('[role="dialog"]')].filter(d => !d.querySelector?.('[contenteditable="true"]'))
+  ].filter(visible).map(x => x.innerText || x.textContent || '').join(' ');
   if (/temporarily blocked|tạm thời bị chặn|tạm thời bị hạn chế|bạn đang thao tác quá nhanh|going too fast|you.re temporarily restricted|captcha/i.test(alerts)) {
    throw Error('Facebook cảnh báo spam hoặc tạm thời hạn chế tài khoản.');
   }
@@ -679,9 +682,11 @@
  function detectLoggedOutFacebookState() {
   const isLoginUrl = /\/login|\/checkpoint|login\.php|\/auth/i.test(location.pathname || '');
   const { emailInput, passInput } = findLoginInputs();
-  const hasVisibleAuthInputs = Boolean((emailInput && visible(emailInput)) || (passInput && visible(passInput)));
-  const loginDialog = findVisibleLoginDialog();
   const hasCUser = hasCUserCookie();
+  const hasVisiblePass = Boolean(passInput && visible(passInput));
+  const hasVisibleEmail = Boolean(emailInput && visible(emailInput));
+  const hasVisibleAuthInputs = hasCUser ? hasVisiblePass : Boolean(hasVisibleEmail || hasVisiblePass);
+  const loginDialog = findVisibleLoginDialog();
   const pageText = (document.body ? document.body.innerText : '') || '';
   const hasLoginBanner = !hasCUser && (
    hasVisibleAuthInputs ||
@@ -703,18 +708,44 @@
   };
  }
 
+ function collectNonEditorDialogText(dialogEl) {
+  if (!dialogEl) return '';
+  const alertsInside = [...(dialogEl.querySelectorAll?.('[role="alert"], [role="status"]') || [])].filter(visible);
+  if (alertsInside.length > 0) {
+   return alertsInside.map(e => e.innerText || e.textContent || '').join(' \n ');
+  }
+  const hasEditor = Boolean(dialogEl.querySelector?.('[contenteditable="true"]'));
+  if (hasEditor) {
+   const editorEls = [...(dialogEl.querySelectorAll?.('[contenteditable="true"]') || [])];
+   const blocks = [...(dialogEl.querySelectorAll?.('div, span, p, h1, h2, h3') || [])].filter(el => {
+    if (!visible(el)) return false;
+    if (editorEls.some(ed => ed === el || ed.contains(el) || el.contains(ed))) return false;
+    return (el.children?.length || 0) === 0;
+   });
+   return blocks.map(el => el.innerText || el.textContent || '').join(' \n ');
+  }
+  return dialogEl.innerText || dialogEl.textContent || '';
+ }
+
  function detectFacebookSpamRateLimit(dialogEl) {
   const textsToCheck = [];
-  if (dialogEl && dialogEl.innerText) {
-   textsToCheck.push(dialogEl.innerText);
+  if (dialogEl) {
+   const dialogText = collectNonEditorDialogText(dialogEl);
+   if (dialogText) textsToCheck.push(dialogText);
   }
   const alerts = document.querySelectorAll('[role="alert"], [role="status"], [role="dialog"], div[data-pagelet*="Toast"], div[aria-live="polite"]');
   for (const a of alerts) {
-   if (visible(a)) textsToCheck.push(a.innerText || a.textContent || '');
+   if (!visible(a) || a === dialogEl) continue;
+   if (a.getAttribute?.('role') === 'dialog') {
+    const txt = collectNonEditorDialogText(a);
+    if (txt) textsToCheck.push(txt);
+   } else {
+    textsToCheck.push(a.innerText || a.textContent || '');
+   }
   }
   const fullText = textsToCheck.join(' \n ');
 
-  const spamRegex = /(we limit how often you can post|protect the community from spam|try again later|giới hạn tần suất bạn có thể đăng|giới hạn tần suất bạn có thể|bảo vệ cộng đồng khỏi thư rác|bạn có thể thử lại sau|community standards|tiêu chuẩn cộng đồng|temporarily blocked|tạm thời bị chặn|tạm thời bị hạn chế|bạn đang thao tác quá nhanh|going too fast|you.re temporarily restricted|misuse|violation|tính năng này tạm thời bị khóa|this feature is temporarily blocked|hạn chế tính năng)/i;
+  const spamRegex = /(we limit how often you can post|protect the community from spam|giới hạn tần suất bạn có thể đăng|bảo vệ cộng đồng khỏi thư rác|temporarily blocked|tạm thời bị chặn|tạm thời bị hạn chế|bạn đang thao tác quá nhanh|going too fast|you.?re temporarily restricted|temporarily restricted|tính năng này tạm thời bị khóa|this feature is temporarily blocked|hạn chế tính năng|bạn tạm thời không thể đăng bài)/i;
 
   if (spamRegex.test(fullText)) {
    return {
@@ -1142,10 +1173,10 @@
   }
 
   // ── KIỂM TRA KHỚP DANH TÍNH TÀI KHOẢN CÁ NHÂN (CHỐNG ĐĂNG NHẦM NICK KHI LỆCH PHIÊN) ──
-  if (job.accountType !== 'fanpage' && dialog && job.accountName) {
+  if (job.accountType !== 'fanpage' && dialog && (job.accountName || job.accountFbId)) {
     const authorText = getDialogAuthorText();
     const cleanJobName = norm(job.accountName);
-    const isUiChrome = s => /^(tạo bài viết|create post|đăng ẩn danh|post anonymously|đăng với tư cách|posting as|nhóm công khai|public group|nhóm riêng tư|private group|công khai|public|bạn bè|friends|bạn của bạn bè|friends of friends|chỉ mình tôi|only me|đóng|close|✕|×|quản trị viên|người kiểm duyệt|người đóng góp|người đóng góp nổi bật|người đóng góp hàng đầu|top contributor|active member|thành viên hoạt động|admin|moderator|contributor|huy hiệu)$/i.test(String(s || '').trim());
+    const isUiChrome = s => /^(tạo bài viết|tạo bài viết công khai|create post|create public post|đăng ẩn danh|bài viết ẩn danh|post anonymously|anonymous post|đăng với tư cách|posting as|nhóm công khai|public group|nhóm riêng tư|private group|công khai|public|bạn bè|friends|bạn của bạn bè|friends of friends|chỉ mình tôi|only me|đóng|close|✕|×|quản trị viên|người kiểm duyệt|người đóng góp|người đóng góp nổi bật|người đóng góp hàng đầu|thành viên mới|new member|top contributor|active member|thành viên hoạt động|admin|moderator|contributor|huy hiệu|đang tải|loading|bạn viết gì đi|write something)$/i.test(String(s || '').trim());
     const topAuthorNodes = [...dialog.querySelectorAll('a, strong, span[dir="auto"], span')].filter(el => {
       if (!visible(el)) return false;
       if (el.tagName === 'H2' || el.closest('h2')) return false;
@@ -1170,10 +1201,12 @@
 
     const cUserMatch = (document.cookie || '').match(/(?:^|;\s*)c_user=(\d+)/);
     const currentCUser = cUserMatch ? cUserMatch[1] : '';
-    const fbIdMatches = Boolean(job.accountFbId && currentCUser && String(job.accountFbId).trim() === currentCUser);
+    const expectedFbId = String(job.accountFbId || '').trim();
+    const fbIdMatches = Boolean(expectedFbId && currentCUser && expectedFbId === currentCUser);
+    const hasExplicitFbIdMismatch = Boolean(expectedFbId && currentCUser && expectedFbId !== currentCUser);
 
-    // Chặn ngay nếu tên tác giả hiển thị rõ ràng bị lệch HOẶC cả tên lẫn UID đều không khớp
-    if (!authorMatches && (hasExplicitAuthorMismatch || (!fbIdMatches && (authorText || currentCUser)))) {
+    // Chặn khi UID trình duyệt (c_user) khác với UID tài khoản, hoặc (chưa có UID xác minh) tên tác giả lệch hẳn
+    if (hasExplicitFbIdMismatch || (!fbIdMatches && !currentCUser && !authorMatches && hasExplicitAuthorMismatch)) {
       const closeBtn = dialog.querySelector('[aria-label="Đóng"], [aria-label="Close"]') ||
                        [...dialog.querySelectorAll('[role="button"], button')].find(b => /^(Đóng|Close|✕|×)$/i.test(label(b)));
       if (closeBtn) {
@@ -1184,12 +1217,12 @@
         const t = (el.innerText || el.textContent || '').trim();
         return t && t.length >= 3 && t.length <= 40 && !isUiChrome(t) && !/^(Đăng|Thêm vào)/i.test(t);
       });
-      const detectedName = detectedAuthorRaw || (fallbackAuthor ? (fallbackAuthor.innerText || fallbackAuthor.textContent || '').trim() : '') || (currentCUser ? `UID ${currentCUser}` : 'nick khác');
+      const detectedName = (hasExplicitFbIdMismatch && currentCUser ? `UID ${currentCUser}` : '') || detectedAuthorRaw || (fallbackAuthor ? (fallbackAuthor.innerText || fallbackAuthor.textContent || '').trim() : '') || (currentCUser ? `UID ${currentCUser}` : 'nick khác');
       return {
         status: 'error',
         authExpired: true,
         accountMismatch: true,
-        note: `⚠️ Lệch tài khoản Facebook: Trình duyệt đang đăng nhập "${detectedName}", trong khi lượt đăng này là của "${job.accountName}". Đã tự động dừng nick này và chuyển lượt.`
+        note: `⚠️ Lệch tài khoản Facebook: Trình duyệt đang đăng nhập "${detectedName}", trong khi lượt đăng này là của "${job.accountName || expectedFbId}". Đã tự động dừng nick này và chuyển lượt.`
       };
     }
   }

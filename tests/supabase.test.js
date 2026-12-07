@@ -206,3 +206,65 @@ test('supabaseListUsers falls back to dailyPostStats and today_posts when dailyT
   assert.equal(list[0].todayGroupScans, 3);
   assert.equal(list[0].todayMapsScans, 9);
 });
+
+test('select=* schema detection avoids any 400 PATCH for acc_nuoi_count and re-enables once column exists', async () => {
+  store = {};
+  calls.length = 0;
+  let hasColOnServer = false;
+
+  mockHandler = async (url, opts) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    if (method === 'GET' && url.includes('ntd_users?select=')) {
+      const row = {
+        username: 'dng_user_b',
+        password: 'x',
+        role: 'member',
+        expiry_date: '2030-01-01',
+        status: 'active',
+        last_login: new Date().toISOString(),
+        today_posts: 0,
+        today_group_scans: 0,
+        today_maps_scans: 0
+      };
+      if (hasColOnServer) row.acc_nuoi_count = 0;
+      return new Response(JSON.stringify([row]), { status: 200 });
+    }
+    if (method === 'GET' && url.includes('ntd_workspaces?')) {
+      return new Response('[]', { status: 200 });
+    }
+    if (method === 'PATCH') {
+      const parsed = JSON.parse(opts.body || '{}');
+      if (!hasColOnServer && 'acc_nuoi_count' in parsed) {
+        return new Response(JSON.stringify({ code: '42703', message: 'column ntd_users.acc_nuoi_count does not exist' }), { status: 400 });
+      }
+      return new Response(JSON.stringify([]), { status: 204 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  await supabaseListUsers();
+  calls.length = 0;
+  const rNoCol = await supabaseUpdateUserStats('dng_user_b', {
+    forceOverwrite: true,
+    fb_count: 5,
+    acc_nuoi_count: 2,
+    fanpage_count: 1
+  });
+  assert.equal(rNoCol.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal('acc_nuoi_count' in JSON.parse(calls[0].body), false);
+
+  // Simulate admin running ALTER TABLE to add acc_nuoi_count
+  hasColOnServer = true;
+  await supabaseListUsers();
+  calls.length = 0;
+  const rWithCol = await supabaseUpdateUserStats('dng_user_b', {
+    forceOverwrite: true,
+    fb_count: 6,
+    acc_nuoi_count: 3,
+    fanpage_count: 1
+  });
+  assert.equal(rWithCol.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(JSON.parse(calls[0].body).acc_nuoi_count, 3);
+});

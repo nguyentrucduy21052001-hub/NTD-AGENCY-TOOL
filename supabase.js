@@ -124,6 +124,20 @@ async function supabaseRequest(endpoint, options = {}) {
       throw err;
     }
 
+    const methodUpper = String(options.method || 'GET').toUpperCase();
+    if (
+      methodUpper === 'GET' &&
+      endpoint.startsWith('ntd_users') &&
+      endpoint.includes('select=*') &&
+      Array.isArray(data) &&
+      data.length > 0 &&
+      data[0] &&
+      typeof data[0] === 'object'
+    ) {
+      const hasAccNuoiCol = Object.prototype.hasOwnProperty.call(data[0], 'acc_nuoi_count');
+      setAccNuoiSchemaSupport(hasAccNuoiCol).catch(() => {});
+    }
+
     return data;
   } catch (err) {
     clearTimeout(timeoutId);
@@ -463,6 +477,54 @@ export function isTodayVietnamTime(dateStr) {
 let _ntdUsersSupportsAccNuoiCol = null;
 let _ntdUsersAccNuoiCheckedAt = 0;
 const ACC_NUOI_SCHEMA_TTL_MS = 30 * 60 * 1000;
+const ACC_NUOI_SCHEMA_CACHE_KEY = 'ntd_users_acc_nuoi_schema_cache';
+
+async function setAccNuoiSchemaSupport(supported) {
+  const checkedAt = Date.now();
+  _ntdUsersSupportsAccNuoiCol = Boolean(supported);
+  _ntdUsersAccNuoiCheckedAt = checkedAt;
+  const payload = { supported: _ntdUsersSupportsAccNuoiCol, checkedAt };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ACC_NUOI_SCHEMA_CACHE_KEY, JSON.stringify(payload));
+    }
+  } catch (_) {}
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+      await chrome.storage.local.set({ [ACC_NUOI_SCHEMA_CACHE_KEY]: payload });
+    }
+  } catch (_) {}
+}
+
+async function getAccNuoiSchemaSupport() {
+  const now = Date.now();
+  if (_ntdUsersSupportsAccNuoiCol !== null && (now - _ntdUsersAccNuoiCheckedAt) < ACC_NUOI_SCHEMA_TTL_MS) {
+    return _ntdUsersSupportsAccNuoiCol;
+  }
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
+      const res = await chrome.storage.local.get(ACC_NUOI_SCHEMA_CACHE_KEY);
+      const cached = res?.[ACC_NUOI_SCHEMA_CACHE_KEY];
+      if (cached && typeof cached.supported === 'boolean' && (now - (Number(cached.checkedAt) || 0)) < ACC_NUOI_SCHEMA_TTL_MS) {
+        _ntdUsersSupportsAccNuoiCol = cached.supported;
+        _ntdUsersAccNuoiCheckedAt = Number(cached.checkedAt) || now;
+        return _ntdUsersSupportsAccNuoiCol;
+      }
+    }
+  } catch (_) {}
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(ACC_NUOI_SCHEMA_CACHE_KEY);
+      const cached = raw ? JSON.parse(raw) : null;
+      if (cached && typeof cached.supported === 'boolean' && (now - (Number(cached.checkedAt) || 0)) < ACC_NUOI_SCHEMA_TTL_MS) {
+        _ntdUsersSupportsAccNuoiCol = cached.supported;
+        _ntdUsersAccNuoiCheckedAt = Number(cached.checkedAt) || now;
+        return _ntdUsersSupportsAccNuoiCol;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
 
 function isAccNuoiSchemaMissingError(err) {
   const msg = String(err?.message || err || '');
@@ -471,8 +533,8 @@ function isAccNuoiSchemaMissingError(err) {
 
 async function patchNtdUserWithSchemaFallback(queryEndpoint, payloadObj, extraHeaders = {}) {
   const bodyObj = { ...payloadObj };
-  const now = Date.now();
-  if (_ntdUsersSupportsAccNuoiCol === false && (now - _ntdUsersAccNuoiCheckedAt) < ACC_NUOI_SCHEMA_TTL_MS) {
+  const supported = await getAccNuoiSchemaSupport();
+  if (supported === false) {
     delete bodyObj.acc_nuoi_count;
   }
   const hasAccNuoi = 'acc_nuoi_count' in bodyObj;
@@ -483,14 +545,12 @@ async function patchNtdUserWithSchemaFallback(queryEndpoint, payloadObj, extraHe
       body: JSON.stringify(bodyObj)
     });
     if (hasAccNuoi) {
-      _ntdUsersSupportsAccNuoiCol = true;
-      _ntdUsersAccNuoiCheckedAt = now;
+      await setAccNuoiSchemaSupport(true);
     }
     return res;
   } catch (err) {
     if (hasAccNuoi && isAccNuoiSchemaMissingError(err)) {
-      _ntdUsersSupportsAccNuoiCol = false;
-      _ntdUsersAccNuoiCheckedAt = now;
+      await setAccNuoiSchemaSupport(false);
       delete bodyObj.acc_nuoi_count;
       if (Object.keys(bodyObj).length === 0) return [];
       return await supabaseRequest(queryEndpoint, {
