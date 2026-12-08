@@ -23,6 +23,7 @@ import {
   formatProxyDisplay,
   normalizeProxyString
 } from './core.js';
+import { recordAccountDiffTombstones } from './supabase.js?v=20261126_1635';
 
 const $ = id => document.getElementById(id);
 
@@ -228,13 +229,18 @@ async function loadAccounts() {
 }
 let _saveAccountsCloudSyncTimer = null;
 async function saveAccounts(accounts) {
+  const prevAccounts = await loadAccounts().catch(() => []);
+  const { deletedAccounts } = await recordAccountDiffTombstones(prevAccounts, accounts).catch(() => ({ deletedAccounts: undefined }));
   await chrome.storage.local.set({ accounts });
   const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
   if (isWebPlatform && window.chrome?.runtime?.sendToExtension) {
     try {
       await window.chrome.runtime.sendToExtension({
         type: 'SYNC_DATA_TO_EXTENSION',
-        data: { accounts }
+        data: {
+          accounts,
+          ...(deletedAccounts ? { deletedAccounts } : {})
+        }
       });
     } catch (_) {}
   }
@@ -2053,7 +2059,7 @@ async function render() {
       if (campaigns?.[id]) { delete campaigns[id]; await chrome.storage.local.set({ campaigns }); }
       msg('Đã xóa tài khoản.');
       render();
-      syncAccountsToCloudImmediately(remaining);
+      await syncAccountsToCloudImmediately(remaining);
     };
   });
 
@@ -2181,6 +2187,10 @@ async function render() {
 // ── Đồng bộ danh sách tài khoản ngay lập tức lên Supabase khi thêm/xóa ───────
 async function syncAccountsToCloudImmediately(remainingAccs) {
   try {
+    if (_saveAccountsCloudSyncTimer) {
+      clearTimeout(_saveAccountsCloudSyncTimer);
+      _saveAccountsCloudSyncTimer = null;
+    }
     let username = '';
     try {
       const { checkCurrentLicense } = await import('./license.js');
@@ -2197,7 +2207,12 @@ async function syncAccountsToCloudImmediately(remainingAccs) {
 
     const sb = await import('./supabase.js?v=20261126_1635');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
-      await sb.pushLocalChangesToSupabase(username, ['accounts'], { allowReduce: true, accounts: remainingAccs });
+      const { deletedAccounts } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
+      await sb.pushLocalChangesToSupabase(username, ['accounts', 'deletedAccounts'], {
+        allowReduce: true,
+        accounts: remainingAccs,
+        ...(deletedAccounts ? { deletedAccounts } : {})
+      });
     }
 
     const all = Array.isArray(remainingAccs) ? remainingAccs : [];
@@ -2272,7 +2287,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
 (async () => {
   try {
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261125_1700');
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261126_1635');
     const username = await getActiveSyncUsername();
     if (username) {
       await hydrateLocalFromSupabase(username, { force: false });
@@ -2293,7 +2308,7 @@ if (forceSyncBtn) {
       // 2. Kéo và gộp tài khoản từ Supabase Cloud về máy (force: true)
       let cloudRes = null;
       try {
-        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261125_1700');
+        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261126_1635');
         const username = await getActiveSyncUsername();
         if (username) {
           cloudRes = await hydrateLocalFromSupabase(username, { force: true });

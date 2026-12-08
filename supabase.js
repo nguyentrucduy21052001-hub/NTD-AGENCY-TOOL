@@ -1722,6 +1722,7 @@ export async function supabaseRenameUser(oldUsername, newUsername) {
 
 export const SYNC_WORKSPACE_KEYS = [
   'accounts',
+  'deletedAccounts',
   'accountGroupsList',
   'groupCategories',
   'draft',
@@ -1735,6 +1736,156 @@ export const SYNC_WORKSPACE_KEYS = [
   'lastScannedGroups',
   'lastSelectedCategory'
 ];
+
+export const DELETED_ACCOUNTS_KEY = 'deletedAccounts';
+const DELETED_ACCOUNTS_TTL_MS = 60 * 24 * 60 * 60 * 1000;
+const DELETED_ACCOUNTS_MAX_ENTRIES = 1000;
+
+export function getAccountDeletionKeys(a) {
+  if (!a || typeof a !== 'object') return [];
+  const keys = [];
+  const id = String(a.id || '').trim();
+  if (id) keys.push(`id_${id}`);
+  const isFanpage = a.type === 'fanpage';
+  let fbId = String(a.pageId || a.fbId || a.cUser || a.uid || '').trim();
+  if (!fbId && !isFanpage && typeof a.cookies === 'string') {
+    const m = a.cookies.match(/(?:^|;\s*)c_user=(\d+)/);
+    if (m && m[1]) fbId = m[1].trim();
+  }
+  if (fbId && fbId !== '0') {
+    keys.push(isFanpage ? `page_${fbId}` : `fb_${fbId}`);
+  }
+  if (!isFanpage) {
+    const email = String(a.email || '').trim().toLowerCase();
+    if (email) keys.push(`em_${email}`);
+  }
+  return Array.from(new Set(keys));
+}
+
+export function mergeDeletedAccountsMap(localMap, remoteMap, nowMs = Date.now()) {
+  const merged = new Map();
+  const absorb = (src) => {
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return;
+    for (const [k, rawTs] of Object.entries(src)) {
+      const key = String(k || '').trim();
+      const ts = Number(rawTs) || 0;
+      if (!key || ts <= 0) continue;
+      if ((nowMs - ts) > DELETED_ACCOUNTS_TTL_MS) continue;
+      const prev = merged.get(key) || 0;
+      if (ts > prev) merged.set(key, ts);
+    }
+  };
+  absorb(localMap);
+  absorb(remoteMap);
+
+  const entries = Array.from(merged.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, DELETED_ACCOUNTS_MAX_ENTRIES);
+  return Object.fromEntries(entries);
+}
+
+export function isAccountDeletedByTombstones(acc, tombstonesMap) {
+  if (!acc || typeof acc !== 'object') return false;
+  if (!tombstonesMap || typeof tombstonesMap !== 'object') return false;
+  const keys = getAccountDeletionKeys(acc);
+  let latestDeletedAt = 0;
+  for (const k of keys) {
+    const ts = Number(tombstonesMap[k]) || 0;
+    if (ts > latestDeletedAt) latestDeletedAt = ts;
+  }
+  if (latestDeletedAt <= 0) return false;
+  const explicitAddedAt = Number(acc.readdedAt || acc.addedAt || 0);
+  if (explicitAddedAt > latestDeletedAt) return false;
+  return true;
+}
+
+export function pruneSupersededTombstones(tombstonesMap, activeAccounts) {
+  const next = { ...(tombstonesMap && typeof tombstonesMap === 'object' ? tombstonesMap : {}) };
+  let changed = false;
+  for (const acc of (Array.isArray(activeAccounts) ? activeAccounts : [])) {
+    if (!acc || typeof acc !== 'object') continue;
+    const explicitAddedAt = Number(acc.readdedAt || acc.addedAt || 0);
+    if (explicitAddedAt <= 0) continue;
+    for (const k of getAccountDeletionKeys(acc)) {
+      const delTs = Number(next[k]) || 0;
+      if (delTs > 0 && explicitAddedAt > delTs) {
+        delete next[k];
+        changed = true;
+      }
+    }
+  }
+  return { tombstones: next, changed };
+}
+
+export function applyAccountDeletionTombstones(accList, tombstonesMap) {
+  const list = Array.isArray(accList) ? accList : [];
+  if (!tombstonesMap || typeof tombstonesMap !== 'object' || Object.keys(tombstonesMap).length === 0) {
+    return [...list];
+  }
+  return list.filter(a => !isAccountDeletedByTombstones(a, tombstonesMap));
+}
+
+export async function recordAccountDiffTombstones(prevAccounts, nextAccounts) {
+  const prevList = Array.isArray(prevAccounts) ? prevAccounts : [];
+  const nextList = Array.isArray(nextAccounts) ? nextAccounts : [];
+  const now = Date.now();
+
+  let currentMap = {};
+  try {
+    if (chrome?.storage?.local?.get) {
+      const res = await chrome.storage.local.get(DELETED_ACCOUNTS_KEY);
+      if (res?.[DELETED_ACCOUNTS_KEY] && typeof res[DELETED_ACCOUNTS_KEY] === 'object') {
+        currentMap = { ...res[DELETED_ACCOUNTS_KEY] };
+      }
+    }
+  } catch (_) {}
+
+  const nextIds = new Set(nextList.map(a => a?.id).filter(Boolean));
+  const nextMatchKeys = new Set();
+  for (const a of nextList) {
+    for (const k of getAccountDeletionKeys(a)) nextMatchKeys.add(k);
+  }
+
+  let changed = false;
+  for (const prevAcc of prevList) {
+    if (!prevAcc || !prevAcc.id || nextIds.has(prevAcc.id)) continue;
+    const keys = getAccountDeletionKeys(prevAcc);
+    const stillActiveUnderOtherKey = keys.some(k => !k.startsWith('id_') && nextMatchKeys.has(k));
+    if (stillActiveUnderOtherKey) {
+      if (!currentMap[`id_${prevAcc.id}`]) {
+        currentMap[`id_${prevAcc.id}`] = now;
+        changed = true;
+      }
+      continue;
+    }
+    for (const k of keys) {
+      currentMap[k] = now;
+      changed = true;
+    }
+  }
+
+  const prevIds = new Set(prevList.map(a => a?.id).filter(Boolean));
+  for (const nextAcc of nextList) {
+    if (!nextAcc || !nextAcc.id || prevIds.has(nextAcc.id)) continue;
+    let maxPrevDeletedTs = 0;
+    for (const k of getAccountDeletionKeys(nextAcc)) {
+      if (k in currentMap) {
+        maxPrevDeletedTs = Math.max(maxPrevDeletedTs, Number(currentMap[k]) || 0);
+        delete currentMap[k];
+        changed = true;
+      }
+    }
+    if (!nextAcc.addedAt || nextAcc.addedAt <= maxPrevDeletedTs) {
+      nextAcc.addedAt = Math.max(now, maxPrevDeletedTs + 1);
+    }
+  }
+
+  const normalized = mergeDeletedAccountsMap(currentMap, null, now);
+  if (changed && chrome?.storage?.local?.set) {
+    await chrome.storage.local.set({ [DELETED_ACCOUNTS_KEY]: normalized }).catch(() => {});
+  }
+  return { deletedAccounts: normalized, changed };
+}
 
 export const CLOUD_CLEAR_LEDGER_KEY = 'ntd_cloud_clear_ledger';
 
@@ -2178,7 +2329,7 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
   const startLedger = await readCloudClearLedger();
 
   const keysToRead = changedKeys && Array.isArray(changedKeys) && changedKeys.length > 0
-    ? Array.from(new Set(changedKeys))
+    ? Array.from(new Set([...changedKeys, ...(changedKeys.includes('accounts') ? [DELETED_ACCOUNTS_KEY] : [])]))
     : [...SYNC_WORKSPACE_KEYS, 'rinMaps', 'rinFbGroup'];
 
   const local = await chrome.storage.local.get(keysToRead);
@@ -2192,19 +2343,61 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
     }
   }
 
-  // BẢO VỆ CHỐNG ĐÈ MẤT NICK:
-  // Nếu máy hiện tại đang có ít nick hơn Cloud (ví dụ Laptop vừa thêm 3 nick mới mà PC chưa kịp kéo về)
-  // và đây KHÔNG PHẢI là thao tác xóa chủ động của người dùng (options.allowReduce !== true):
-  // Tự động gộp dữ liệu từ Cloud vào trước khi đẩy lên Supabase!
-  if (wsMap.accounts !== undefined && Array.isArray(wsMap.accounts) && !options?.allowReduce) {
+  // BẢO VỆ ĐỒNG BỘ NICK & CHỐNG HỒI SINH NICK ĐÃ XÓA:
+  // Luôn gộp tombstone xóa nick từ Cloud, lọc sạch các nick đã xóa trước khi so sánh/đẩy lên Supabase.
+  if (wsMap.accounts !== undefined && Array.isArray(wsMap.accounts)) {
     try {
-      const cloudWs = await supabaseFetchWorkspace(u);
-      const remoteRow = cloudWs.find(r => r && r.data_key === 'accounts');
-      const remoteAccs = Array.isArray(remoteRow?.payload) ? remoteRow.payload : [];
-      if (remoteAccs.length > wsMap.accounts.length) {
-        const mergedAccs = mergeAccountLists(wsMap.accounts, remoteAccs, false);
-        wsMap.accounts = mergedAccs;
-        await chrome.storage.local.set({ accounts: mergedAccs });
+      const localTombstones = mergeDeletedAccountsMap(
+        options?.deletedAccounts !== undefined ? options.deletedAccounts : local[DELETED_ACCOUNTS_KEY],
+        null
+      );
+      let remoteAccs = [];
+      let remoteTombstones = {};
+
+      if (!options?.allowReduce) {
+        const cloudRows = await supabaseRequest(
+          `ntd_workspaces?owner_username=eq.${encodeURIComponent(u)}&data_key=in.(accounts,${DELETED_ACCOUNTS_KEY})&select=data_key,payload`
+        ).catch(() => []);
+        if (Array.isArray(cloudRows)) {
+          const accRow = cloudRows.find(r => r && r.data_key === 'accounts');
+          const delRow = cloudRows.find(r => r && r.data_key === DELETED_ACCOUNTS_KEY);
+          if (Array.isArray(accRow?.payload)) remoteAccs = accRow.payload;
+          if (delRow?.payload && typeof delRow.payload === 'object') remoteTombstones = delRow.payload;
+        }
+      } else {
+        const delRows = await supabaseRequest(
+          `ntd_workspaces?owner_username=eq.${encodeURIComponent(u)}&data_key=eq.${DELETED_ACCOUNTS_KEY}&select=payload`
+        ).catch(() => []);
+        if (Array.isArray(delRows) && delRows[0]?.payload && typeof delRows[0].payload === 'object') {
+          remoteTombstones = delRows[0].payload;
+        }
+      }
+
+      const rawMergedTombstones = mergeDeletedAccountsMap(localTombstones, remoteTombstones);
+      const { tombstones: mergedTombstones } = pruneSupersededTombstones(rawMergedTombstones, wsMap.accounts);
+      if (Object.keys(mergedTombstones).length > 0 || Object.keys(remoteTombstones || {}).length > 0) {
+        wsMap.deletedAccounts = mergedTombstones;
+        if (JSON.stringify(mergedTombstones) !== JSON.stringify(local[DELETED_ACCOUNTS_KEY] || {})) {
+          await chrome.storage.local.set({ [DELETED_ACCOUNTS_KEY]: mergedTombstones }).catch(() => {});
+        }
+      }
+
+      const filteredLocalAccs = applyAccountDeletionTombstones(wsMap.accounts, mergedTombstones);
+      if (filteredLocalAccs.length !== wsMap.accounts.length) {
+        wsMap.accounts = filteredLocalAccs;
+        await chrome.storage.local.set({ accounts: filteredLocalAccs }).catch(() => {});
+      }
+
+      if (!options?.allowReduce) {
+        const filteredRemoteAccs = applyAccountDeletionTombstones(remoteAccs, mergedTombstones);
+        if (filteredRemoteAccs.length > wsMap.accounts.length) {
+          const mergedAccs = applyAccountDeletionTombstones(
+            mergeAccountLists(wsMap.accounts, filteredRemoteAccs, false),
+            mergedTombstones
+          );
+          wsMap.accounts = mergedAccs;
+          await chrome.storage.local.set({ accounts: mergedAccs }).catch(() => {});
+        }
       }
     } catch (_) {}
   }
@@ -2451,21 +2644,42 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
     if (row && row.data_key) wsMap.set(row.data_key, row.payload);
   }
 
-  // 1. Tài khoản Facebook / Fanpage (Tự động gộp đa thiết bị Laptop - PC)
+  // 1. Tài khoản Facebook / Fanpage (Gộp đa thiết bị nhưng tôn trọng tombstone các nick đã xóa)
+  const localTombstones = local[DELETED_ACCOUNTS_KEY];
+  const remoteTombstones = wsMap.get(DELETED_ACCOUNTS_KEY);
+  const rawMergedTombstones = mergeDeletedAccountsMap(localTombstones, remoteTombstones);
+  const { tombstones: mergedTombstones } = pruneSupersededTombstones(rawMergedTombstones, [
+    ...(Array.isArray(local.accounts) ? local.accounts : []),
+    ...(Array.isArray(wsMap.get('accounts')) ? wsMap.get('accounts') : [])
+  ]);
+  if (JSON.stringify(mergedTombstones) !== JSON.stringify(localTombstones || {})) {
+    toSet[DELETED_ACCOUNTS_KEY] = mergedTombstones;
+  }
+
   const remoteAccs = wsMap.get('accounts');
-  if (Array.isArray(remoteAccs) && remoteAccs.length > 0) {
-    const localAccs = Array.isArray(local.accounts) ? local.accounts : [];
-    if (localAccs.length === 0) {
-      // Máy chưa có tài khoản hoặc vừa cài mới: Kéo toàn bộ từ Cloud về
-      toSet.accounts = remoteAccs;
+  const localAccs = Array.isArray(local.accounts) ? local.accounts : [];
+  const filteredLocalAccs = applyAccountDeletionTombstones(localAccs, mergedTombstones);
+
+  if (Array.isArray(remoteAccs)) {
+    const filteredRemoteAccs = applyAccountDeletionTombstones(remoteAccs, mergedTombstones);
+    let nextAccounts = null;
+    if (filteredLocalAccs.length === 0) {
+      nextAccounts = filteredRemoteAccs;
     } else {
-      // Máy đã có tài khoản (ví dụ PC có 17, Laptop có 20):
-      // Tự động gộp để bổ sung ngay lập tức các nick mới thêm từ máy khác
-      const merged = mergeAccountLists(localAccs, remoteAccs, force);
-      if (merged.length !== localAccs.length || force) {
-        toSet.accounts = merged;
-      }
+      nextAccounts = applyAccountDeletionTombstones(
+        mergeAccountLists(filteredLocalAccs, filteredRemoteAccs, force),
+        mergedTombstones
+      );
     }
+    if (
+      nextAccounts.length !== localAccs.length ||
+      filteredLocalAccs.length !== localAccs.length ||
+      force
+    ) {
+      toSet.accounts = nextAccounts;
+    }
+  } else if (filteredLocalAccs.length !== localAccs.length) {
+    toSet.accounts = filteredLocalAccs;
   }
 
   // 2. Danh mục nhóm

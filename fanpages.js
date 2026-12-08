@@ -6,6 +6,7 @@ import {
   parseUniversalCookies,
   activateAccountSessionDirectly
 } from './core.js';
+import { recordAccountDiffTombstones } from './supabase.js?v=20261126_1635';
 
 const $ = id => document.getElementById(id);
 
@@ -24,13 +25,18 @@ async function loadAccounts() {
   return accounts || [];
 }
 async function saveAccounts(accounts) {
+  const prevAccounts = await loadAccounts().catch(() => []);
+  const { deletedAccounts } = await recordAccountDiffTombstones(prevAccounts, accounts).catch(() => ({ deletedAccounts: undefined }));
   await chrome.storage.local.set({ accounts });
   const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
   if (isWebPlatform && window.chrome?.runtime?.sendToExtension) {
     try {
       await window.chrome.runtime.sendToExtension({
         type: 'SYNC_DATA_TO_EXTENSION',
-        data: { accounts }
+        data: {
+          accounts,
+          ...(deletedAccounts ? { deletedAccounts } : {})
+        }
       });
     } catch (_) {}
   }
@@ -642,7 +648,7 @@ async function render() {
       if (campaigns?.[id]) { delete campaigns[id]; await chrome.storage.local.set({ campaigns }); }
       msg(`Đã xóa Fanpage "${acc.name}".`);
       render();
-      syncAccountsToCloudImmediately(remaining);
+      await syncAccountsToCloudImmediately(remaining);
     };
   });
 }
@@ -666,7 +672,12 @@ async function syncAccountsToCloudImmediately(remainingAccs) {
 
     const sb = await import('./supabase.js?v=20261126_1635');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
-      await sb.pushLocalChangesToSupabase(username, ['accounts'], { allowReduce: true, accounts: remainingAccs });
+      const { deletedAccounts } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
+      await sb.pushLocalChangesToSupabase(username, ['accounts', 'deletedAccounts'], {
+        allowReduce: true,
+        accounts: remainingAccs,
+        ...(deletedAccounts ? { deletedAccounts } : {})
+      });
     }
 
     const all = Array.isArray(remainingAccs) ? remainingAccs : [];

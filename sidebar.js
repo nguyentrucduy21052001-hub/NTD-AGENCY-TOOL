@@ -866,6 +866,7 @@ if (!activeLicense) {
   // ── 10. [CLOUD DATA SYNC] Tự động đồng bộ 2 chiều dữ liệu nghiệp vụ lên Supabase ──
   let _applyingRemoteSupabaseSync = false;
   let _cloudPushTimer = null;
+  let _pendingAllowReduceAccounts = false;
   const _pendingCloudSyncKeys = new Set();
 
   function getActiveUsernameForSync() {
@@ -879,11 +880,13 @@ if (!activeLicense) {
     const username = getActiveUsernameForSync();
     if (!username || _pendingCloudSyncKeys.size === 0) return;
     const keys = Array.from(_pendingCloudSyncKeys);
+    const allowReduce = _pendingAllowReduceAccounts;
     _pendingCloudSyncKeys.clear();
+    _pendingAllowReduceAccounts = false;
     try {
       const sb = await import('./supabase.js?v=20261126_1635');
       if (typeof sb.pushLocalChangesToSupabase === 'function') {
-        await sb.pushLocalChangesToSupabase(username, keys);
+        await sb.pushLocalChangesToSupabase(username, keys, { allowReduce });
       }
     } catch (e) {
       console.warn('Cloud push sync ignored:', e?.message || e);
@@ -946,6 +949,7 @@ if (!activeLicense) {
     let _telemetryTimer = null;
     const watchedSyncKeys = new Set([
       'accounts',
+      'deletedAccounts',
       'groupCategories',
       'draft',
       'scheduledPostJobs',
@@ -986,7 +990,15 @@ if (!activeLicense) {
         if (isAccountReduced) {
           if (_telemetryTimer) clearTimeout(_telemetryTimer);
           reportUserActivity(true, { allowZeroAccountCounts: true }).catch(() => { });
-          flushPendingCloudSync().catch(() => { });
+          if (!_applyingRemoteSupabaseSync) {
+            _pendingAllowReduceAccounts = true;
+            _pendingCloudSyncKeys.add('accounts');
+            _pendingCloudSyncKeys.add('deletedAccounts');
+            if (_cloudPushTimer) clearTimeout(_cloudPushTimer);
+            _cloudPushTimer = setTimeout(() => {
+              flushPendingCloudSync().catch(() => { });
+            }, 2500);
+          }
         } else {
           if (_telemetryTimer) clearTimeout(_telemetryTimer);
           _telemetryTimer = setTimeout(() => {

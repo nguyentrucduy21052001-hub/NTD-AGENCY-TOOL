@@ -35,7 +35,10 @@ globalThis.fetch = async (url, opts = {}) => {
 const {
   fetchSharedContentLibrary,
   supabaseUpdateUserStats,
-  supabaseListUsers
+  supabaseListUsers,
+  recordAccountDiffTombstones,
+  pushLocalChangesToSupabase,
+  hydrateLocalFromSupabase
 } = await import('../supabase.js');
 
 test('fetchSharedContentLibrary uses metadata check and avoids re-downloading payload when unchanged', async () => {
@@ -267,4 +270,67 @@ test('select=* schema detection avoids any 400 PATCH for acc_nuoi_count and re-e
   assert.equal(rWithCol.ok, true);
   assert.equal(calls.length, 1);
   assert.equal(JSON.parse(calls[0].body).acc_nuoi_count, 3);
+});
+
+test('deleted accounts record tombstones and are not resurrected by push or multi-device hydrate', async () => {
+  const accKeep = { id: 'id_keep', type: 'personal', name: 'Nick Giữ Lại', fbId: '1000111' };
+  const accDel1 = { id: 'id_del_1', type: 'personal', name: 'Vân Anh', fbId: '0775652187' };
+  const accDel2 = { id: 'id_del_2', type: 'personal', name: 'Hoàng Quân', fbId: '61596546429286' };
+
+  store = {
+    accounts: [accKeep]
+  };
+  calls.length = 0;
+
+  const { deletedAccounts } = await recordAccountDiffTombstones([accKeep, accDel1, accDel2], [accKeep]);
+  assert.ok(deletedAccounts.id_id_del_1 > 0);
+  assert.ok(deletedAccounts.fb_0775652187 > 0);
+  assert.ok(deletedAccounts.fb_61596546429286 > 0);
+
+  let cloudAccounts = [accKeep, accDel1, accDel2];
+  let cloudTombstones = {};
+
+  mockHandler = async (url, opts) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    if (method === 'GET' && url.includes('ntd_workspaces?')) {
+      const rows = [];
+      if (!url.includes('data_key=eq.deletedAccounts')) {
+        rows.push({ data_key: 'accounts', payload: structuredClone(cloudAccounts), item_count: cloudAccounts.length, updated_at: new Date().toISOString() });
+      }
+      if (Object.keys(cloudTombstones).length > 0) {
+        rows.push({ data_key: 'deletedAccounts', payload: structuredClone(cloudTombstones), item_count: Object.keys(cloudTombstones).length, updated_at: new Date().toISOString() });
+      }
+      return new Response(JSON.stringify(rows), { status: 200 });
+    }
+    if (method === 'POST' && url.includes('ntd_workspaces?')) {
+      const bodyRows = JSON.parse(opts.body || '[]');
+      for (const row of bodyRows) {
+        if (row.data_key === 'accounts') cloudAccounts = structuredClone(row.payload);
+        if (row.data_key === 'deletedAccounts') cloudTombstones = structuredClone(row.payload);
+      }
+      return new Response('[]', { status: 201 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  // Even a push WITHOUT allowReduce must NOT merge deleted accounts back from stale Cloud!
+  const pushRes = await pushLocalChangesToSupabase('dng_tulva4', ['accounts']);
+  assert.equal(pushRes.ok, true);
+  assert.deepEqual(store.accounts.map(a => a.id), ['id_keep']);
+  assert.deepEqual(cloudAccounts.map(a => a.id), ['id_keep']);
+
+  // Device B still has stale local accounts including accDel1 & accDel2:
+  // hydrateLocalFromSupabase must strip them using cloudTombstones!
+  store = {
+    accounts: [accKeep, accDel1, accDel2]
+  };
+  await hydrateLocalFromSupabase('dng_tulva4', { force: false });
+  assert.deepEqual(store.accounts.map(a => a.id), ['id_keep']);
+
+  // Re-adding an account explicitly clears its tombstone and persists cleanly
+  const accReadded = { id: 'id_del_1_new', type: 'personal', name: 'Vân Anh Mới', fbId: '0775652187' };
+  await recordAccountDiffTombstones(store.accounts, [...store.accounts, accReadded]);
+  store.accounts.push(accReadded);
+  await pushLocalChangesToSupabase('dng_tulva4', ['accounts', 'deletedAccounts'], { allowReduce: true });
+  assert.equal(cloudAccounts.some(a => a.fbId === '0775652187'), true);
 });
