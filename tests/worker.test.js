@@ -362,3 +362,66 @@ test('UNIVERSAL_TABS_SEND_MESSAGE is accepted by worker message router', async (
   assert.equal(tabSendCalls.length, 1);
   assert.equal(tabSendCalls[0].id, 42);
 });
+
+test('rate-limited RESULT isolates account into Acc nuoi and stale SYNC_DATA_TO_EXTENSION cannot wipe it', async () => {
+  resetMockState();
+  data.accounts = [
+    {
+      id: 'acc1',
+      name: 'Account 1',
+      type: 'personal',
+      accountGroup: 'Đăng Bài',
+      cookies: 'c_user=1000123456; xs=valid_xs_cookie_value_123456',
+      groups: 'https://facebook.com/groups/a\nhttps://facebook.com/groups/b'
+    }
+  ];
+  data.accountGroupsList = ['Đăng Bài'];
+
+  await send('START_ONE', { accountId: 'acc1', data: baseConfig });
+  await chrome.alarms.onAlarm.fn({ name: 'tick_acc1' });
+  for (let i = 0; i < 150 && !data.campaigns?.acc1?.active?.tabId; i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  const active = structuredClone(data.campaigns.acc1.active);
+  assert.ok(active && active.token && active.tabId);
+
+  // Even if status arrived as 'error' or 'skipped' with a Vietnamese rate-limit note, worker upgrades it to blocked
+  await send(
+    'RESULT',
+    {
+      accountId: 'acc1',
+      token: active.token,
+      status: 'error',
+      note: 'Facebook cảnh báo spam hoặc tạm thời hạn chế tài khoản.'
+    },
+    { id: 'test', tab: { id: active.tabId } }
+  );
+
+  assert.equal(data.campaigns.acc1.state, 'stopped');
+  assert.equal(data.campaigns.acc1.jobs[0].status, 'blocked');
+  assert.equal(data.accounts[0].accountGroup, 'Acc nuôi');
+  assert.equal(data.accounts[0].previousAccountGroup, 'Đăng Bài');
+  assert.equal(data.accounts[0].rateLimitRestricted, true);
+  assert.ok(data.accounts[0].rateLimitRestrictedUntil > Date.now());
+  assert.equal(data.accountGroupsList.includes('Acc nuôi'), true);
+
+  // GET_STATE over internal onMessage (web_bridge fallback) must include accounts & accountGroupsList
+  const stateRes = await send('GET_STATE');
+  assert.equal(stateRes.ok, true);
+  assert.equal(stateRes.accounts[0].accountGroup, 'Acc nuôi');
+  assert.equal(stateRes.accountGroupsList.includes('Acc nuôi'), true);
+
+  // Stale SYNC_DATA_TO_EXTENSION with old 'Đăng Bài' group must NOT wipe active 'Acc nuôi' isolation
+  const syncRes = await send('SYNC_DATA_TO_EXTENSION', {
+    data: {
+      accounts: [{ id: 'acc1', name: 'Account 1', type: 'personal', accountGroup: 'Đăng Bài' }],
+      accountGroupsList: ['Đăng Bài']
+    }
+  });
+  assert.equal(syncRes.ok, true);
+  assert.equal(data.accounts[0].accountGroup, 'Acc nuôi');
+  assert.equal(data.accounts[0].rateLimitRestricted, true);
+  assert.equal(data.accountGroupsList.includes('Acc nuôi'), true);
+
+  await send('STOP_ALL');
+});

@@ -2390,7 +2390,7 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
 
       if (!options?.allowReduce) {
         const filteredRemoteAccs = applyAccountDeletionTombstones(remoteAccs, mergedTombstones);
-        if (filteredRemoteAccs.length > wsMap.accounts.length) {
+        if (filteredRemoteAccs.length > 0) {
           const mergedAccs = applyAccountDeletionTombstones(
             mergeAccountLists(wsMap.accounts, filteredRemoteAccs, false),
             mergedTombstones
@@ -2517,6 +2517,66 @@ export function getAccountKey(a) {
   return '';
 }
 
+function isAccountActivelyRateLimited(acc, now = Date.now()) {
+  if (!acc || typeof acc !== 'object') return false;
+  const restrictedAt = Number(acc.rateLimitRestrictedAt) || 0;
+  const releasedAt = Number(acc.rateLimitReleasedAt) || 0;
+  if (releasedAt > 0 && releasedAt >= restrictedAt) return false;
+  const until = Number(acc.rateLimitRestrictedUntil) || 0;
+  if (until > 0) return now < until;
+  return acc.rateLimitRestricted === true;
+}
+
+function resolveMergedRateLimitState(localAcc, remoteAcc, now = Date.now()) {
+  const localRestrictedAt = Number(localAcc?.rateLimitRestrictedAt) || 0;
+  const remoteRestrictedAt = Number(remoteAcc?.rateLimitRestrictedAt) || 0;
+  const localReleasedAt = Number(localAcc?.rateLimitReleasedAt) || 0;
+  const remoteReleasedAt = Number(remoteAcc?.rateLimitReleasedAt) || 0;
+  const latestReleasedAt = Math.max(localReleasedAt, remoteReleasedAt);
+  const latestRestrictedAt = Math.max(localRestrictedAt, remoteRestrictedAt);
+
+  if (latestReleasedAt > 0 && latestReleasedAt >= latestRestrictedAt) {
+    const releaseSource = localReleasedAt >= remoteReleasedAt ? localAcc : remoteAcc;
+    return {
+      isActive: false,
+      isReleased: true,
+      accountGroup: (releaseSource?.accountGroup && releaseSource.accountGroup !== 'Acc nuôi')
+        ? releaseSource.accountGroup
+        : (localAcc?.previousAccountGroup || remoteAcc?.previousAccountGroup || ''),
+      rateLimitReleasedAt: latestReleasedAt
+    };
+  }
+
+  const localActive = isAccountActivelyRateLimited(localAcc, now);
+  const remoteActive = isAccountActivelyRateLimited(remoteAcc, now);
+  if (!localActive && !remoteActive) {
+    return { isActive: false, isReleased: false };
+  }
+
+  const primary = (remoteActive && (!localActive || remoteRestrictedAt >= localRestrictedAt)) ? remoteAcc : localAcc;
+  const secondary = primary === localAcc ? remoteAcc : localAcc;
+  const prevGroup = [
+    primary?.previousAccountGroup,
+    secondary?.previousAccountGroup,
+    secondary?.accountGroup !== 'Acc nuôi' ? secondary?.accountGroup : '',
+    primary?.accountGroup !== 'Acc nuôi' ? primary?.accountGroup : ''
+  ].find(g => g && g !== 'Acc nuôi') || '';
+
+  return {
+    isActive: true,
+    isReleased: false,
+    accountGroup: 'Acc nuôi',
+    previousAccountGroup: prevGroup,
+    rateLimitRestricted: true,
+    rateLimitRestrictedAt: latestRestrictedAt || now,
+    rateLimitRestrictedUntil: Math.max(
+      Number(localAcc?.rateLimitRestrictedUntil) || 0,
+      Number(remoteAcc?.rateLimitRestrictedUntil) || 0
+    ) || (now + 3 * 24 * 60 * 60 * 1000),
+    rateLimitReason: primary?.rateLimitReason || secondary?.rateLimitReason || 'Facebook cảnh báo Spam Rate Limit khi đăng bài'
+  };
+}
+
 function mergeAccountObjects(localAcc, remoteAcc) {
   if (!localAcc) return remoteAcc;
   if (!remoteAcc) return localAcc;
@@ -2533,7 +2593,8 @@ function mergeAccountObjects(localAcc, remoteAcc) {
     mergedGroups = remoteAcc.groups;
   }
 
-  return {
+  const rlState = resolveMergedRateLimitState(localAcc, remoteAcc);
+  const merged = {
     ...remoteAcc,
     ...localAcc,
     cookies: useRemoteCookies ? remoteAcc.cookies : (localAcc.cookies || remoteAcc.cookies || ''),
@@ -2544,9 +2605,29 @@ function mergeAccountObjects(localAcc, remoteAcc) {
     token: localAcc.token || remoteAcc.token || '',
     fbId: localAcc.fbId || remoteAcc.fbId || '',
     groups: mergedGroups,
-    accountGroup: localAcc.accountGroup || remoteAcc.accountGroup || '',
+    accountGroup: rlState.isActive
+      ? 'Acc nuôi'
+      : (rlState.isReleased ? rlState.accountGroup : (localAcc.accountGroup || remoteAcc.accountGroup || '')),
     status: (localAcc.status === 'active' || remoteAcc.status === 'active') ? 'active' : (localAcc.status || remoteAcc.status || 'active')
   };
+
+  if (rlState.isActive) {
+    merged.rateLimitRestricted = true;
+    merged.rateLimitRestrictedAt = rlState.rateLimitRestrictedAt;
+    merged.rateLimitRestrictedUntil = rlState.rateLimitRestrictedUntil;
+    merged.rateLimitReason = rlState.rateLimitReason;
+    merged.previousAccountGroup = rlState.previousAccountGroup;
+    delete merged.rateLimitReleasedAt;
+  } else if (rlState.isReleased) {
+    merged.rateLimitRestricted = false;
+    merged.rateLimitReleasedAt = rlState.rateLimitReleasedAt;
+    delete merged.rateLimitRestrictedUntil;
+    delete merged.rateLimitRestrictedAt;
+    delete merged.rateLimitReason;
+    delete merged.previousAccountGroup;
+  }
+
+  return merged;
 }
 
 export function mergeAccountLists(localList, remoteList, force = false) {
@@ -2674,6 +2755,7 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
     if (
       nextAccounts.length !== localAccs.length ||
       filteredLocalAccs.length !== localAccs.length ||
+      JSON.stringify(nextAccounts) !== JSON.stringify(localAccs) ||
       force
     ) {
       toSet.accounts = nextAccounts;

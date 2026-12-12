@@ -75,6 +75,7 @@ function checkAndReleaseRateLimitAccounts(accounts) {
         const restoredAcc = {
           ...acc,
           rateLimitRestricted: false,
+          rateLimitReleasedAt: now,
           accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup
         };
         delete restoredAcc.rateLimitRestrictedUntil;
@@ -3588,21 +3589,24 @@ async function _renderImpl() {
         }
 
         // Đồng bộ tài khoản và nhóm từ extension nếu extension có tài khoản cách ly / cập nhật
-        if (Array.isArray(extState.accounts) && extState.accounts.some(a => a.rateLimitRestricted || a.accountGroup === 'Acc nuôi')) {
+        if (Array.isArray(extState.accounts) && extState.accounts.some(a => a.rateLimitRestricted || a.accountGroup === 'Acc nuôi' || (a.rateLimitRestrictedUntil && Date.now() < Number(a.rateLimitRestrictedUntil)))) {
           const currentWebAccs = (await chrome.storage.local.get('accounts')).accounts || [];
           let needUpdate = false;
           extState.accounts.forEach(extAcc => {
-            if (extAcc.rateLimitRestricted || extAcc.accountGroup === 'Acc nuôi') {
+            const extActive = Boolean(extAcc.rateLimitRestricted || (extAcc.rateLimitRestrictedUntil && Date.now() < Number(extAcc.rateLimitRestrictedUntil)));
+            if (extActive || extAcc.accountGroup === 'Acc nuôi') {
               const target = currentWebAccs.find(a => a.id === extAcc.id);
-              if (target && (target.accountGroup !== 'Acc nuôi' || !target.rateLimitRestricted)) {
+              if (target && (target.accountGroup !== 'Acc nuôi' || (extActive && !target.rateLimitRestricted))) {
                 if (!target.previousAccountGroup && target.accountGroup !== 'Acc nuôi') {
                   target.previousAccountGroup = target.accountGroup || '';
                 }
                 target.accountGroup = 'Acc nuôi';
-                target.rateLimitRestricted = true;
-                target.rateLimitRestrictedAt = extAcc.rateLimitRestrictedAt || Date.now();
-                target.rateLimitRestrictedUntil = extAcc.rateLimitRestrictedUntil || (Date.now() + 3 * 24 * 60 * 60 * 1000);
-                target.rateLimitReason = extAcc.rateLimitReason || 'Facebook cảnh báo Spam Rate Limit';
+                if (extActive) {
+                  target.rateLimitRestricted = true;
+                  target.rateLimitRestrictedAt = extAcc.rateLimitRestrictedAt || Date.now();
+                  target.rateLimitRestrictedUntil = extAcc.rateLimitRestrictedUntil || (Date.now() + 3 * 24 * 60 * 60 * 1000);
+                  target.rateLimitReason = extAcc.rateLimitReason || 'Facebook cảnh báo Spam Rate Limit';
+                }
                 needUpdate = true;
               }
             }
@@ -3615,6 +3619,13 @@ async function _renderImpl() {
               cleanGrps.push('Acc nuôi');
               await safeStorageSet({ accountGroupsList: cleanGrps });
             }
+            try {
+              const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js');
+              const username = await getActiveSyncUsername();
+              if (username) {
+                await pushLocalChangesToSupabase(username, ['accounts'], { allowReduce: false, accounts: currentWebAccs });
+              }
+            } catch (_) {}
           }
         }
 
@@ -3677,7 +3688,7 @@ async function _renderImpl() {
   // Tự động kiểm tra nếu có campaign nào bị blocked do Spam Rate Limit thì cách ly và chuyển vào nhóm "Acc nuôi" ngay
   let needStorageSync = false;
   for (const [accId, camp] of Object.entries(cMap)) {
-    const hasBlocked = camp?.jobs?.some(j => j.status === 'blocked') || (camp?.breakNote && /spam rate limit|giới hạn tính năng/i.test(camp.breakNote));
+    const hasBlocked = camp?.jobs?.some(j => j.status === 'blocked') || (camp?.breakNote && /spam rate limit|giới hạn tính năng|giới hạn đăng bài|cảnh báo spam|tạm thời bị chặn|tạm thời bị hạn chế/i.test(camp.breakNote));
     if (hasBlocked) {
       const target = accs.find(a => a.id === accId);
       if (target && (!target.rateLimitRestricted || target.accountGroup !== 'Acc nuôi')) {
@@ -3711,6 +3722,13 @@ async function _renderImpl() {
         });
       } catch (_) {}
     }
+    try {
+      const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js');
+      const username = await getActiveSyncUsername();
+      if (username) {
+        await pushLocalChangesToSupabase(username, ['accounts'], { allowReduce: false, accounts: accs });
+      }
+    } catch (_) {}
   }
   cachedCoordinator = hasExtState ? extCoordinator : (coordinator || null);
   const statsMap = hasExtState ? (extDailyStats || {}) : (dailyPostStats || {});

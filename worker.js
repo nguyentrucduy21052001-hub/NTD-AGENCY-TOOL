@@ -17,6 +17,8 @@ import {
   supabaseUpdateUserStats,
   recordLocalTelemetryIncrement,
   syncLocalTelemetryToSupabase,
+  pushLocalChangesToSupabase,
+  resolveActiveSyncUsername,
   TELEMETRY_LEDGER_KEY,
   DEFAULT_SHARED_CONTENT_LIBRARY
 } from './supabase.js';
@@ -5209,6 +5211,77 @@ try {
  * @param {Array} accounts
  * @returns {{ changed: boolean, accounts: Array, releasedAccounts: Array }}
  */
+function isWorkerRateLimitActive(acc, now = Date.now()) {
+  if (!acc || typeof acc !== 'object') return false;
+  const restrictedAt = Number(acc.rateLimitRestrictedAt) || 0;
+  const releasedAt = Number(acc.rateLimitReleasedAt) || 0;
+  if (releasedAt > 0 && releasedAt >= restrictedAt) return false;
+  const until = Number(acc.rateLimitRestrictedUntil) || 0;
+  if (until > 0) return now < until;
+  return acc.rateLimitRestricted === true;
+}
+
+function getWorkerAccountMatchKey(acc) {
+  if (!acc || typeof acc !== 'object') return '';
+  if (acc.id) return `id:${String(acc.id).trim()}`;
+  const fbId = String(acc.fbId || acc.cUser || acc.uid || '').trim();
+  if (fbId && fbId !== '0') return `fb:${fbId}`;
+  const email = String(acc.email || '').trim().toLowerCase();
+  if (email) return `em:${email}`;
+  return '';
+}
+
+function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAccounts, now = Date.now()) {
+  if (!Array.isArray(incomingAccounts)) return [];
+  const existing = Array.isArray(existingAccounts) ? existingAccounts : [];
+  const byId = new Map();
+  const byAltKey = new Map();
+  for (const ex of existing) {
+    if (!ex || typeof ex !== 'object') continue;
+    if (ex.id) byId.set(String(ex.id), ex);
+    const k = getWorkerAccountMatchKey(ex);
+    if (k) byAltKey.set(k, ex);
+  }
+
+  return incomingAccounts.map(inAcc => {
+    if (!inAcc || typeof inAcc !== 'object') return inAcc;
+    const exAcc = (inAcc.id && byId.get(String(inAcc.id))) || byAltKey.get(getWorkerAccountMatchKey(inAcc));
+    if (!exAcc) return inAcc;
+
+    const exActive = isWorkerRateLimitActive(exAcc, now);
+    const inActive = isWorkerRateLimitActive(inAcc, now);
+    const inReleasedAt = Number(inAcc.rateLimitReleasedAt) || 0;
+    const exRestrictedAt = Number(exAcc.rateLimitRestrictedAt) || 0;
+
+    if (exActive && !inActive && !(inReleasedAt > 0 && inReleasedAt >= exRestrictedAt)) {
+      const mergedAcc = {
+        ...inAcc,
+        previousAccountGroup: exAcc.previousAccountGroup || (inAcc.accountGroup !== 'Acc nuôi' ? (inAcc.accountGroup || '') : ''),
+        accountGroup: 'Acc nuôi',
+        rateLimitRestricted: true,
+        rateLimitRestrictedAt: exAcc.rateLimitRestrictedAt || now,
+        rateLimitRestrictedUntil: exAcc.rateLimitRestrictedUntil || (now + 3 * 24 * 60 * 60 * 1000),
+        rateLimitReason: exAcc.rateLimitReason || 'Facebook cảnh báo Spam Rate Limit khi đăng bài'
+      };
+      delete mergedAcc.rateLimitReleasedAt;
+      return mergedAcc;
+    }
+    return inAcc;
+  });
+}
+
+async function persistRateLimitAccountsToCloud(accountsList) {
+  if (globalThis.__NTD_TEST_ENV__) return;
+  try {
+    const username = await resolveActiveSyncUsername();
+    if (!username || !Array.isArray(accountsList)) return;
+    await pushLocalChangesToSupabase(username, ['accounts'], {
+      allowReduce: false,
+      accounts: accountsList
+    });
+  } catch (_) {}
+}
+
 function checkAndReleaseRateLimitAccounts(accounts) {
   if (!Array.isArray(accounts)) return { changed: false, accounts: [], releasedAccounts: [] };
 
@@ -5226,6 +5299,7 @@ function checkAndReleaseRateLimitAccounts(accounts) {
         const restoredAcc = {
           ...acc,
           rateLimitRestricted: false,
+          rateLimitReleasedAt: now,
           accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup
         };
         delete restoredAcc.rateLimitRestrictedUntil;
@@ -5249,6 +5323,7 @@ async function autoReleaseRateLimitAccountsInStorage() {
     const { changed, accounts: updatedAccounts, releasedAccounts } = checkAndReleaseRateLimitAccounts(accounts);
     if (changed) {
       await chrome.storage.local.set({ accounts: updatedAccounts });
+      await persistRateLimitAccountsToCloud(updatedAccounts);
       if (releasedAccounts.length > 0) {
         const names = releasedAccounts.map(a => `"${a.name}"`).join(', ');
         broadcastWarmupLog(`🎉 Đã tự động hết hạn 3 ngày cách ly Spam Rate Limit cho nick: ${names}. Nick đã được chuyển ra khỏi nhóm "Acc nuôi" và có thể tiếp tục đăng bài!`, '🎉');
@@ -5321,6 +5396,8 @@ async function isolateAccountForSpamRateLimit(accountId, reason = '') {
   try {
     sendWorkerTelemetry(true).catch(() => {});
   } catch (_) {}
+
+  await persistRateLimitAccountsToCloud(accList);
 }
 
 // ── Global alarm: tick all running campaigns ──────────────────────────────────
@@ -6514,11 +6591,19 @@ function handleRuntimeMessage(m, sender, reply) {
   if (m.type === 'GET_STATE' || m.type === 'GET_CAMPAIGNS') {
     (async () => {
       try {
-        const campaigns = await readCampaigns();
-        const coordinator = (await chrome.storage.local.get('coordinator')).coordinator || null;
-        const dailyPostStats = (await chrome.storage.local.get('dailyPostStats')).dailyPostStats || {};
-        const scheduledPostJobs = await readScheduledJobs();
-        reply({ ok: true, workerVersion: WORKER_VERSION, campaigns, coordinator, dailyPostStats, scheduledPostJobs });
+        reply(await buildExtensionStateResponse());
+      } catch (e) {
+        reply({ ok: false, error: e.message });
+      }
+    })();
+    return true;
+  }
+
+  if (m.type === 'SYNC_DATA_TO_EXTENSION') {
+    (async () => {
+      try {
+        await applySyncDataToExtension(m.data, Boolean(m.allowClearLicense));
+        reply({ ok: true });
       } catch (e) {
         reply({ ok: false, error: e.message });
       }
@@ -8564,7 +8649,7 @@ function handleRuntimeMessage(m, sender, reply) {
 
         const allowed = ['preview', 'submitted', 'pending', 'sent_unverified', 'unknown', 'blocked', 'error', 'skipped'];
         let status = allowed.includes(m.status) ? m.status : 'unknown';
-        if (m.rateLimited || ((status === 'error' || status === 'unknown') && /limit how often|protect the community from spam|giới hạn tần suất|bảo vệ cộng đồng khỏi thư rác|tạm thời bị chặn|tạm thời bị hạn chế|spam rate limit|rate limit|thao tác quá nhanh|going too fast|tính năng này tạm thời bị khóa|hạn chế tính năng|tài khoản bị hạn chế/i.test(m.note || ''))) {
+        if (m.rateLimited || ((status === 'error' || status === 'unknown' || status === 'skipped') && /limit how often|protect the community from spam|giới hạn tần suất|bảo vệ cộng đồng khỏi thư rác|tạm thời bị chặn|tạm thời bị hạn chế|tạm thời hạn chế|cảnh báo spam|giới hạn đăng bài|spam rate limit|rate limit|thao tác quá nhanh|going too fast|tính năng này tạm thời bị khóa|hạn chế tính năng|tài khoản bị hạn chế|không thể dùng tính năng này|tạm thời không thể đăng bài|cannot use this feature|misusing this feature|dùng nhầm tính năng|temporarily restricted|temporarily blocked/i.test(m.note || ''))) {
           status = 'blocked';
         }
 
@@ -8837,6 +8922,46 @@ function handleRuntimeMessage(m, sender, reply) {
 
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 
+async function buildExtensionStateResponse() {
+  const campaigns = await readCampaigns();
+  const coordinator = (await chrome.storage.local.get('coordinator')).coordinator || null;
+  const dailyPostStats = (await chrome.storage.local.get('dailyPostStats')).dailyPostStats || {};
+  const scheduledPostJobs = await readScheduledJobs();
+  const { accounts = [], accountGroupsList = [] } = await chrome.storage.local.get(['accounts', 'accountGroupsList']);
+  return { ok: true, workerVersion: WORKER_VERSION, campaigns, coordinator, dailyPostStats, scheduledPostJobs, accounts, accountGroupsList };
+}
+
+async function applySyncDataToExtension(requestData, allowClearLicense = false) {
+  if (!requestData || typeof requestData !== 'object') return;
+  const sanitized = { ...requestData };
+  if ('license' in sanitized && !sanitized.license && !allowClearLicense) {
+    delete sanitized.license;
+  }
+  if (Array.isArray(sanitized.accounts)) {
+    const { accounts: existingAccounts = [] } = await chrome.storage.local.get('accounts');
+    sanitized.accounts = mergeIncomingAccountsWithExistingRateLimit(sanitized.accounts, existingAccounts);
+    const hasRestrictedInMerged = sanitized.accounts.some(a => a?.accountGroup === 'Acc nuôi' || isWorkerRateLimitActive(a));
+    if (hasRestrictedInMerged) {
+      const baseGroups = Array.isArray(sanitized.accountGroupsList)
+        ? [...sanitized.accountGroupsList]
+        : [...((await chrome.storage.local.get('accountGroupsList')).accountGroupsList || [])];
+      if (!baseGroups.includes('Acc nuôi')) {
+        baseGroups.push('Acc nuôi');
+        sanitized.accountGroupsList = baseGroups;
+      }
+    }
+  }
+  if (Object.keys(sanitized).length > 0) {
+    await chrome.storage.local.set(sanitized);
+  }
+  if ('scheduledPostJobs' in sanitized || 'scheduledPictures' in sanitized) {
+    await syncScheduleAlarms();
+  }
+  if ('license' in sanitized || 'accounts' in sanitized) {
+    triggerWorkerTelemetryDebounced(800);
+  }
+}
+
 // ── External sync & execution listener (allows Web Platform to control Extension Runner) ──
 chrome.runtime.onMessageExternal?.addListener((request, sender, sendResponse) => {
   // 1. PING kiểm tra trạng thái Extension Runner từ Web Platform
@@ -8856,12 +8981,7 @@ chrome.runtime.onMessageExternal?.addListener((request, sender, sendResponse) =>
   if (request?.type === 'GET_STATE' || request?.type === 'GET_CAMPAIGNS') {
     (async () => {
       try {
-        const campaigns = await readCampaigns();
-        const coordinator = (await chrome.storage.local.get('coordinator')).coordinator || null;
-        const dailyPostStats = (await chrome.storage.local.get('dailyPostStats')).dailyPostStats || {};
-        const scheduledPostJobs = await readScheduledJobs();
-        const { accounts = [], accountGroupsList = [] } = await chrome.storage.local.get(['accounts', 'accountGroupsList']);
-        sendResponse({ ok: true, workerVersion: WORKER_VERSION, campaigns, coordinator, dailyPostStats, scheduledPostJobs, accounts, accountGroupsList });
+        sendResponse(await buildExtensionStateResponse());
       } catch (e) {
         sendResponse({ ok: false, error: e.message });
       }
@@ -8937,21 +9057,7 @@ chrome.runtime.onMessageExternal?.addListener((request, sender, sendResponse) =>
   if (request?.type === 'SYNC_DATA_TO_EXTENSION') {
     (async () => {
       try {
-        if (request.data && typeof request.data === 'object') {
-          const sanitized = { ...request.data };
-          if ('license' in sanitized && !sanitized.license && !request.allowClearLicense) {
-            delete sanitized.license;
-          }
-          if (Object.keys(sanitized).length > 0) {
-            await chrome.storage.local.set(sanitized);
-          }
-          if ('scheduledPostJobs' in sanitized || 'scheduledPictures' in sanitized) {
-            await syncScheduleAlarms();
-          }
-          if ('license' in sanitized || 'accounts' in sanitized) {
-            triggerWorkerTelemetryDebounced(800);
-          }
-        }
+        await applySyncDataToExtension(request.data, Boolean(request.allowClearLicense));
         sendResponse({ ok: true });
       } catch (e) {
         sendResponse({ ok: false, error: e.message });

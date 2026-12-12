@@ -162,6 +162,7 @@ function checkAndReleaseRateLimitAccounts(accounts) {
         const restoredAcc = {
           ...acc,
           rateLimitRestricted: false,
+          rateLimitReleasedAt: now,
           accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup
         };
         delete restoredAcc.rateLimitRestrictedUntil;
@@ -2443,6 +2444,7 @@ chrome.runtime.onMessage.addListener(async m => {
   if (m?.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED') {
     if (Array.isArray(m.accounts)) {
       await chrome.storage.local.set({ accounts: m.accounts });
+      syncAccountsToCloudImmediately(m.accounts).catch(() => {});
     }
     if (Array.isArray(m.accountGroupsList)) {
       await chrome.storage.local.set({ accountGroupsList: m.accountGroupsList });

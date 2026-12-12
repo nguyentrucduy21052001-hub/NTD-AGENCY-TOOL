@@ -334,3 +334,67 @@ test('deleted accounts record tombstones and are not resurrected by push or mult
   await pushLocalChangesToSupabase('dng_tulva4', ['accounts', 'deletedAccounts'], { allowReduce: true });
   assert.equal(cloudAccounts.some(a => a.fbId === '0775652187'), true);
 });
+
+test('active Acc nuoi rate-limit isolation is preserved across stale local push and hydrate merges', async () => {
+  const futureUntil = Date.now() + 2 * 24 * 60 * 60 * 1000;
+  const isolatedAt = Date.now() - 60000;
+  const remoteIsolatedAcc = {
+    id: 'acc_rl_1',
+    type: 'personal',
+    name: 'Nick Bị Limit',
+    fbId: '1000555666',
+    accountGroup: 'Acc nuôi',
+    previousAccountGroup: 'Đăng Bài',
+    rateLimitRestricted: true,
+    rateLimitRestrictedAt: isolatedAt,
+    rateLimitRestrictedUntil: futureUntil,
+    rateLimitReason: 'We limit how often you can post'
+  };
+  const staleLocalAcc = {
+    id: 'acc_rl_1',
+    type: 'personal',
+    name: 'Nick Bị Limit',
+    fbId: '1000555666',
+    accountGroup: 'Đăng Bài',
+    rateLimitRestricted: false
+  };
+
+  let cloudAccounts = [structuredClone(remoteIsolatedAcc)];
+  store = {
+    accounts: [structuredClone(staleLocalAcc)]
+  };
+  calls.length = 0;
+
+  mockHandler = async (url, opts) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    if (method === 'GET' && url.includes('ntd_workspaces?')) {
+      return new Response(JSON.stringify([
+        { data_key: 'accounts', payload: structuredClone(cloudAccounts), item_count: cloudAccounts.length, updated_at: new Date().toISOString() }
+      ]), { status: 200 });
+    }
+    if (method === 'POST' && url.includes('ntd_workspaces?')) {
+      const bodyRows = JSON.parse(opts.body || '[]');
+      for (const row of bodyRows) {
+        if (row.data_key === 'accounts') cloudAccounts = structuredClone(row.payload);
+      }
+      return new Response('[]', { status: 201 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  // Equal-length stale local push (allowReduce: false) must NOT wipe remote Acc nuôi isolation
+  const pushRes = await pushLocalChangesToSupabase('dng_tulva4', ['accounts']);
+  assert.equal(pushRes.ok, true);
+  assert.equal(cloudAccounts[0].accountGroup, 'Acc nuôi');
+  assert.equal(cloudAccounts[0].rateLimitRestricted, true);
+  assert.equal(store.accounts[0].accountGroup, 'Acc nuôi');
+
+  // Stale local device hydrating from remote must also receive Acc nuôi isolation
+  store = {
+    accounts: [structuredClone(staleLocalAcc)]
+  };
+  await hydrateLocalFromSupabase('dng_tulva4', { force: false });
+  assert.equal(store.accounts[0].accountGroup, 'Acc nuôi');
+  assert.equal(store.accounts[0].rateLimitRestricted, true);
+  assert.equal(store.accounts[0].previousAccountGroup, 'Đăng Bài');
+});

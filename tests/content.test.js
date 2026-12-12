@@ -460,3 +460,60 @@ test('genuine Facebook spam rate-limit alert still stops as blocked', async () =
   assert.equal(r.status, 'blocked');
   assert.equal(r.rateLimited, true);
 });
+
+test('nested link child inside composer dialog warning still detects rate limit as blocked', async () => {
+  const h = harness('', false, 'post published');
+  const statusPill = {
+    isConnected: true,
+    hidden: false,
+    tagName: 'DIV',
+    children: [],
+    innerText: 'Đang kiểm tra trạng thái',
+    textContent: 'Đang kiểm tra trạng thái',
+    closest: () => null,
+    getAttribute: () => null,
+    contains: () => false,
+    compareDocumentPosition: () => 0,
+    getClientRects: () => [{ top: 20, left: 20, width: 120, height: 20 }],
+    getBoundingClientRect: () => ({ top: 20, left: 20, width: 120, height: 20 }),
+    offsetWidth: 120,
+    offsetHeight: 20,
+    offsetParent: {}
+  };
+  const learnMoreLink = { tagName: 'A', innerText: 'Tìm hiểu thêm', children: [] };
+  const nestedWarnSpan = {
+    isConnected: true,
+    hidden: false,
+    tagName: 'SPAN',
+    children: [learnMoreLink],
+    innerText: 'Chúng tôi giới hạn tần suất bạn có thể đăng bài để bảo vệ cộng đồng khỏi thư rác. Tìm hiểu thêm',
+    textContent: 'Chúng tôi giới hạn tần suất bạn có thể đăng bài để bảo vệ cộng đồng khỏi thư rác. Tìm hiểu thêm',
+    closest: () => null,
+    getAttribute: () => null,
+    contains: (el) => el === learnMoreLink,
+    compareDocumentPosition: () => 0,
+    getClientRects: () => [{ top: 40, left: 20, width: 320, height: 40 }],
+    getBoundingClientRect: () => ({ top: 40, left: 20, width: 320, height: 40 }),
+    offsetWidth: 320,
+    offsetHeight: 40,
+    offsetParent: {}
+  };
+  const origQueryAll = h.dialog.querySelectorAll.bind(h.dialog);
+  h.dialog.querySelectorAll = (s) => {
+    if (s.includes('[role="alert"], [role="status"]')) return [statusPill];
+    if (s.includes('div, span, p')) return [nestedWarnSpan];
+    return origQueryAll(s);
+  };
+  const r = await h.send({ mode: 'auto' });
+  assert.equal(r.status, 'blocked');
+  assert.equal(r.rateLimited, true);
+  assert.equal(h.clicks, 0);
+});
+
+test('pre-composer temporarily-restricted alert stops as blocked instead of error', async () => {
+  const h = harness('', false, 'You’re temporarily restricted from posting.');
+  const r = await h.send({ mode: 'auto' });
+  assert.equal(r.status, 'blocked');
+  assert.equal(r.rateLimited, true);
+  assert.equal(h.clicks, 0);
+});
