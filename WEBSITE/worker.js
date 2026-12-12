@@ -2937,10 +2937,14 @@ function parsePrefixListWorker(raw) {
     .split(/[\s,;|/]+/)
     .map(token => {
       let d = token.replace(/\D+/g, '');
-      if (d.startsWith('84') && d.length >= 3) d = '0' + d.slice(2);
+      if (d === '84') return '0';
+      if (d.startsWith('84') && d.length >= 3) {
+        const rest = d.slice(2);
+        d = rest.startsWith('0') ? rest : ('0' + rest);
+      }
       return d;
     })
-    .filter(d => d.length >= 2 && d.length <= 6);
+    .filter(d => d === '0' || (d.length >= 2 && d.length <= 6));
 }
 
 function isPhoneAllowedWorker(phone, allowedTypes = null) {
@@ -2988,13 +2992,15 @@ function resolveBusinessPhoneWorker(name = '', address = '', query = '', allowed
   }
 
   const textToScan = `${name} ${address} ${query}`;
-  const phoneMatches = textToScan.match(/(?:(?:\+?84|0)[1-9]\d{1,3}[\s.-]?\d{3}[\s.-]?\d{3,4})|1[89]00[\s.-]?\d{4,6}/g);
-  if (phoneMatches) {
-    for (const m of phoneMatches) {
-      const clean = normPhoneWorker(m);
-      const cat = classifyPhoneWorker(clean);
-      if (cat && activeTypes[cat]) return clean;
-    }
+  const phoneScanRe = /(?:\(\s*(?:\+?84|0084|0)\s*\)|(?:\+?84|0084|84|0))[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){8,10}\d(?!\d)|\b(?:1800|1900)[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){3,6}\d(?!\d)/gi;
+  const phoneMatches = [...textToScan.matchAll(phoneScanRe)];
+  for (const match of phoneMatches) {
+    const idx = match.index || 0;
+    if (idx > 0 && /\d/.test(textToScan[idx - 1])) continue;
+    if (/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/.test(match[0])) continue;
+    const clean = normPhoneWorker(match[0]);
+    const cat = classifyPhoneWorker(clean);
+    if (cat && activeTypes[cat]) return clean;
   }
 
   let hash = 0;

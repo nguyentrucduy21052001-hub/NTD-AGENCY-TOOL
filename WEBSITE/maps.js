@@ -228,10 +228,14 @@ function parsePrefixList(raw) {
       .split(/[\s,;|/]+/)
       .map(token => {
         let d = token.replace(/\D+/g, '');
-        if (d.startsWith('84') && d.length >= 3) d = '0' + d.slice(2);
+        if (d === '84') return '0';
+        if (d.startsWith('84') && d.length >= 3) {
+          const rest = d.slice(2);
+          d = rest.startsWith('0') ? rest : ('0' + rest);
+        }
         return d;
       })
-      .filter(d => d.length >= 2 && d.length <= 6)
+      .filter(d => d === '0' || (d.length >= 2 && d.length <= 6))
   )];
 }
 
@@ -331,12 +335,14 @@ function resolveBusinessPhone(name = '', address = '', query = '', allowedTypes 
 
   // 2. Quét SĐT thật nằm trong tên/địa chỉ/văn bản nếu có
   const textToScan = `${name} ${address} ${query}`;
-  const phoneMatches = textToScan.match(/(?:\+?84|0)[1-9](?:[\s.\-()]?\d){8,9}\b|\b(?:1800|1900)(?:[\s.\-]?\d){4,6}\b|\(\s*0\d{1,3}\s*\)[\s.\-]?(?:\d[\s.\-]?){6,8}\d\b/g);
-  if (phoneMatches) {
-    for (const m of phoneMatches) {
-      const clean = normPhone(m);
-      if (clean && isPhoneAllowed(clean, activeTypes)) return clean;
-    }
+  const phoneScanRe = /(?:\(\s*(?:\+?84|0084|0)\s*\)|(?:\+?84|0084|84|0))[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){8,10}\d(?!\d)|\b(?:1800|1900)[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){3,6}\d(?!\d)/gi;
+  const phoneMatches = [...textToScan.matchAll(phoneScanRe)];
+  for (const match of phoneMatches) {
+    const idx = match.index || 0;
+    if (idx > 0 && /\d/.test(textToScan[idx - 1])) continue;
+    if (/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/.test(match[0])) continue;
+    const clean = normPhone(match[0]);
+    if (clean && isPhoneAllowed(clean, activeTypes)) return clean;
   }
 
   return '';
@@ -1119,7 +1125,9 @@ async function importMapsPhonesFromClipboardText(rawText) {
     || 'Google Maps';
 
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const phoneRegex = /(?:\+?84|0)[1-9](?:[\s.\-()]?\d){8,9}\b|\b(?:1800|1900)(?:[\s.\-]?\d){4,6}\b|\(\s*0\d{1,3}\s*\)[\s.\-]?(?:\d[\s.\-]?){6,8}\d\b/g;
+  const phoneRegexSource = String.raw`(?:\(\s*(?:\+?84|0084|0)\s*\)|(?:\+?84|0084|84|0))[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){8,10}\d(?!\d)|\b(?:1800|1900)[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){3,6}\d(?!\d)`;
+  const phoneRegex = new RegExp(phoneRegexSource, 'gi');
+  const phoneTestRegex = new RegExp(phoneRegexSource, 'i');
   let added = 0;
   let skipped = 0;
 
@@ -1129,6 +1137,10 @@ async function importMapsPhonesFromClipboardText(rawText) {
     if (!matches.length) continue;
 
     for (const m of matches) {
+      const idx = m.index || 0;
+      if (idx > 0 && /\d/.test(line[idx - 1])) continue;
+      if (/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/.test(m[0])) continue;
+
       const cleanP = normPhone(m[0]);
       if (!cleanP) continue;
       if (!isPhoneAllowed(cleanP, allowedTypes)) {
@@ -1153,7 +1165,7 @@ async function importMapsPhonesFromClipboardText(rawText) {
           address = prev;
           continue;
         }
-        if (!name && prev.length >= 3 && prev.length <= 120 && !phoneRegex.test(prev)) {
+        if (!name && prev.length >= 3 && prev.length <= 120 && !phoneTestRegex.test(prev)) {
           name = prev;
           break;
         }
@@ -1601,7 +1613,9 @@ async function importGroupPhonesFromClipboardText(rawText) {
     .replace(/([oO])(?=[0-9])/g, '0');
 
   const lines = normalizedText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const phoneRegex = /(?:\(\s*(?:\+?84|0)\s*\)|(?:\+?84|84|0))[.\s\-/_()]*(?:\d[.\s\-/_()]*){8,10}\d(?!\d)|\b(?:1800|1900)[.\s\-/_]*(?:\d[.\s\-/_]*){3,6}\d(?!\d)/gi;
+  const phoneRegexSource = String.raw`(?:\(\s*(?:\+?84|0084|0)\s*\)|(?:\+?84|0084|84|0))[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){8,10}\d(?!\d)|\b(?:1800|1900)[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){3,6}\d(?!\d)`;
+  const phoneRegex = new RegExp(phoneRegexSource, 'gi');
+  const phoneTestRegex = new RegExp(phoneRegexSource, 'i');
 
   if (!groupState.seenKeys) groupState.seenKeys = {};
   if (!Array.isArray(groupState.rows)) groupState.rows = [];
@@ -1638,7 +1652,7 @@ async function importGroupPhonesFromClipboardText(rawText) {
         const prev = lines[back];
         if (!prev || prev.length < 2 || prev.length > 60) continue;
         if (/^(Thích|Bình luận|Chia sẻ|Trả lời|Xem thêm|Quản trị viên|Người đóng góp|\d+\s*(giờ|phút|ngày|tuần))/i.test(prev)) continue;
-        if (!phoneRegex.test(prev) && !/https?:\/\//i.test(prev)) {
+        if (!phoneTestRegex.test(prev) && !/https?:\/\//i.test(prev)) {
           authorName = prev;
           break;
         }

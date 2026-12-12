@@ -117,8 +117,8 @@ function extractPhonesWithContext(text, maxLength = 85) {
     .replace(/(?<=\b(?:sđt|sdt|lh|zalo|call|phone|hotline|alo|đt|dt|tel)[:\s]*)[oO]/gi, '0')
     .replace(/([oO])(?=[0-9])/g, '0');
 
-  // 2. Pattern tìm dãy số điện thoại (hỗ trợ ngoặc đơn, dấu cách, chấm, gạch ngang, gạch dưới, chéo, chữ viết liền cuối số như 0901234567zalo)
-  const phonePattern = /(?:\(\s*(?:\+?84|0)\s*\)|(?:\+?84|84|0))[.\s\-/_()]*(?:\d[.\s\-/_()]*){8,10}\d(?!\d)|\b(?:1800|1900)[.\s\-/_]*(?:\d[.\s\-/_]*){3,6}\d(?!\d)/gi;
+  // 2. Pattern tìm dãy số điện thoại (hỗ trợ +84, 0084, ngoặc đơn, dấu cách, chấm, phẩy, gạch ngang, gạch dưới, chéo, chữ viết liền cuối số như 0901234567zalo)
+  const phonePattern = /(?:\(\s*(?:\+?84|0084|0)\s*\)|(?:\+?84|0084|84|0))[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){8,10}\d(?!\d)|\b(?:1800|1900)[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){3,6}\d(?!\d)/gi;
 
   const found = [];
   const matches = [...processed.matchAll(phonePattern)];

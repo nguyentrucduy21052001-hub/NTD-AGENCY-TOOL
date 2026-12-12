@@ -139,8 +139,11 @@ export async function mapsExtract(mode, limit = 50) {
 
     const panel = document.querySelector('div[role="main"]') || document.body;
     const panelText = panel ? (panel.innerText || '') : '';
-    const phoneRegex = /(?:\(\s*\+?84\s*\)[\s.\-]*|\+?84[\s.\-]*|0)(?:0?[1-9])(?:[\s.\-()]?\d){7,9}\b|\b(?:1800|1900)(?:[\s.\-]?\d){4,6}\b|\(\s*0\d{1,3}\s*\)[\s.\-]?(?:\d[\s.\-]?){6,8}\d\b/g;
+    const phoneRegex = /(?:\(\s*(?:\+?84|0084|0)\s*\)|(?:\+?84|0084|84|0))[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){8,10}\d(?!\d)|\b(?:1800|1900)[.\s\-/_(),]*(?:\d[.\s\-/_(),]*){3,6}\d(?!\d)/gi;
     for (const m of panelText.matchAll(phoneRegex)) {
+      const idx = m.index || 0;
+      if (idx > 0 && /\d/.test(panelText[idx - 1])) continue;
+      if (/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/.test(m[0])) continue;
       pushPhone(m[0]);
     }
 
