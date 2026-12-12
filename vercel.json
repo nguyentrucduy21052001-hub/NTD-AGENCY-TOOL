@@ -11,6 +11,7 @@
     { "source": "/fanpages", "destination": "/fanpages.html" },
     { "source": "/devices", "destination": "/devices.html" },
     { "source": "/warmup", "destination": "/warmup.html" },
+    { "source": "/zalo", "destination": "/zalo.html" },
     { "source": "/settings", "destination": "/settings.html" }
   ]
 }

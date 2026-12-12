@@ -78,6 +78,8 @@ if (!activeLicense) {
     activeKey = 'accounts';
   } else if (currentPath.includes('map')) {
     activeKey = 'maps';
+  } else if (currentPath.includes('zalo')) {
+    activeKey = 'zalo';
   } else if (currentPath.includes('setting')) {
     activeKey = 'settings';
   } else if (currentPath.includes('manage')) {
@@ -99,6 +101,7 @@ if (!activeLicense) {
   const urlWarmup = chrome.runtime?.getURL ? chrome.runtime.getURL('warmup.html') : 'warmup.html';
   const urlFanpages = chrome.runtime?.getURL ? chrome.runtime.getURL('fanpages.html') : 'fanpages.html';
   const urlMaps = chrome.runtime?.getURL ? chrome.runtime.getURL('maps.html') : 'maps.html';
+  const urlZalo = chrome.runtime?.getURL ? chrome.runtime.getURL('zalo.html') : 'zalo.html';
   const urlSettings = chrome.runtime?.getURL ? chrome.runtime.getURL('settings.html') : 'settings.html';
   const urlManage = chrome.runtime?.getURL ? chrome.runtime.getURL('manage.html') : 'manage.html';
   const urlDashboard = chrome.runtime?.getURL ? chrome.runtime.getURL('dashboard.html') : 'dashboard.html';
@@ -241,6 +244,20 @@ if (!activeLicense) {
           <span class="ntd-sb-item-title">Quét data</span>
         </div>
         <span class="ntd-sb-item-badge" id="sbBadgeMaps" style="display:none">0</span>
+      </a>
+
+      <!-- Mục 6b: Quản lý Zalo -->
+      <a href="${urlZalo}" data-page="zalo.html" class="ntd-sb-item ${activeKey === 'zalo' ? 'active' : ''}" id="sbItemZalo" data-tooltip="Quản lý Zalo &amp; Sim Trắng">
+        <div class="ntd-sb-item-icon" style="color:#0068ff">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            <path d="M8 9h8l-8 6h8"></path>
+          </svg>
+        </div>
+        <div class="ntd-sb-item-content">
+          <span class="ntd-sb-item-title">Quản lý Zalo</span>
+        </div>
+        <span class="ntd-sb-item-badge" id="sbBadgeZalo" style="display:inline-flex;background:rgba(0,104,255,0.16);color:#3b82f6;border:1px solid rgba(59,130,246,0.35)">Hub</span>
       </a>
 
       <!-- Mục 7: Cài đặt -->

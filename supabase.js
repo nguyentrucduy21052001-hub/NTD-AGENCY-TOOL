@@ -86,7 +86,7 @@ export async function isSupabaseConfigured() {
 /**
  * Helper thực hiện REST request tới Supabase
  */
-async function supabaseRequest(endpoint, options = {}) {
+export async function supabaseRequest(endpoint, options = {}) {
   const cfg = await getSupabaseConfig();
   if (!cfg.url || !cfg.key) {
     throw new Error('Chưa cấu hình Supabase URL hoặc API Key.');
