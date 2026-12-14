@@ -233,11 +233,12 @@ body.notif-page {
   gap: 9px;
   align-items: center;
 }
-.nf-input, .nf-select {
-  height: 38px;
-  margin: 0;
-  padding: 0 12px;
-  border-radius: 10px;
+body.notif-page .nf-controls-row .nf-input,
+body.notif-page .nf-controls-row .nf-select {
+  height: 38px !important;
+  margin: 0 !important;
+  padding: 0 12px !important;
+  border-radius: 10px !important;
   border: 1px solid var(--nf-border);
   background: var(--nf-surface-2);
   color: var(--nf-text);
@@ -245,42 +246,54 @@ body.notif-page {
   font-family: inherit;
   line-height: 1.2;
 }
-.nf-input { flex: 1 1 240px; min-width: 200px; width: auto; }
-.nf-select { flex: 0 1 auto; width: auto; max-width: 240px; }
+body.notif-page .nf-controls-row .nf-input { flex: 1 1 220px; min-width: 180px; width: auto !important; }
+body.notif-page .nf-controls-row .nf-select { flex: 0 1 auto; width: auto !important; max-width: 240px; }
 
-.nf-toggle-phone {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  height: 38px;
-  width: auto;
-  margin: 0;
-  padding: 0 13px;
+body.notif-page .nf-controls-row .nf-toggle-phone {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 8px !important;
+  height: 38px !important;
+  width: auto !important;
+  margin: 0 !important;
+  padding: 0 13px !important;
   border-radius: 10px;
   border: 1px solid var(--nf-border);
   background: var(--nf-surface-2);
   color: var(--nf-text);
   font-size: 13px;
   font-weight: 700;
-  white-space: nowrap;
-  flex-shrink: 0;
+  white-space: nowrap !important;
+  flex: 0 0 auto !important;
   cursor: pointer;
 }
-.nf-toggle-phone input[type="checkbox"] {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  padding: 0;
-  flex-shrink: 0;
-  accent-color: #3b82f6;
+body.notif-page .nf-controls-row .nf-toggle-phone:has(input:checked) {
+  border-color: rgba(59, 130, 246, 0.55);
+  background: rgba(37, 99, 235, 0.16);
+}
+body.notif-page .nf-controls-row .nf-toggle-phone input[type="checkbox"] {
+  display: inline-block !important;
+  width: 16px !important;
+  min-width: 16px !important;
+  max-width: 16px !important;
+  height: 16px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  flex: 0 0 16px !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  accent-color: #3b82f6 !important;
   cursor: pointer;
 }
-.nf-toggle-phone span {
-  display: inline-block;
-  white-space: nowrap;
-  line-height: 1.2;
+body.notif-page .nf-controls-row .nf-toggle-phone span {
+  display: inline-block !important;
+  width: auto !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  white-space: nowrap !important;
+  line-height: 1.2 !important;
 }
 
 .nf-list {
