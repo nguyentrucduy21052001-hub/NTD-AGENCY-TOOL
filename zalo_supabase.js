@@ -6,9 +6,10 @@
 
 import {
   getSupabaseConfig,
+  supabaseFetchAllPaged,
   supabaseListUsers,
   supabaseRequest
-} from './supabase.js';
+} from './supabase.js?v=20261214_2130';
 
 export const LOCKED_ALERT_DAYS = 30;
 
@@ -403,9 +404,9 @@ export async function loadZaloState(actorUsername, isAdmin) {
 
   const ownerFilter = isAdmin ? '' : `&owner_username=eq.${encodeURIComponent(actor)}`;
   const [accounts, simCards, employeeGroups, users] = await Promise.all([
-    supabaseRequest(`zalo_accounts?select=*${ownerFilter}&order=created_date.desc,id.desc`),
-    supabaseRequest(`zalo_sim_cards?select=*${ownerFilter}&order=id.desc`),
-    supabaseRequest(`zalo_employee_groups?select=*${ownerFilter}&order=sort_order.asc,id.asc`),
+    supabaseFetchAllPaged(`zalo_accounts?select=*${ownerFilter}&order=created_date.desc,id.desc`),
+    supabaseFetchAllPaged(`zalo_sim_cards?select=*${ownerFilter}&order=id.desc`),
+    supabaseFetchAllPaged(`zalo_employee_groups?select=*${ownerFilter}&order=sort_order.asc,id.asc`),
     isAdmin ? supabaseListUsers().catch(() => []) : Promise.resolve([])
   ]);
 
@@ -422,6 +423,21 @@ export async function loadZaloState(actorUsername, isAdmin) {
   };
 }
 
+async function checkDuplicatePhonesChunked(table, selectCols, cleanList, excludeId = null) {
+  const exFilter = excludeId ? `&id=neq.${Number(excludeId)}` : '';
+  const allMatches = [];
+  const chunkSize = 80;
+  for (let i = 0; i < cleanList.length; i += chunkSize) {
+    const chunk = cleanList.slice(i, i + chunkSize);
+    const encoded = chunk.map(p => `"${p.replace(/"/g, '')}"`).join(',');
+    const rows = await supabaseRequest(`${table}?phone=in.(${encoded})${exFilter}&select=${selectCols}`);
+    if (Array.isArray(rows) && rows.length > 0) {
+      allMatches.push(...rows);
+    }
+  }
+  return allMatches;
+}
+
 export async function checkDuplicateZaloPhones(phones, excludeId = null, actorUsername = '', isAdmin = false) {
   const cleanList = Array.from(new Set((phones || []).map(normalizeZaloPhone).filter(Boolean)));
   if (!cleanList.length) return [];
@@ -433,10 +449,7 @@ export async function checkDuplicateZaloPhones(phones, excludeId = null, actorUs
     });
     return res.matches || [];
   }
-  const encoded = cleanList.map(p => `"${p.replace(/"/g, '')}"`).join(',');
-  const exFilter = excludeId ? `&id=neq.${Number(excludeId)}` : '';
-  const rows = await supabaseRequest(`zalo_accounts?phone=in.(${encoded})${exFilter}&select=id,phone,zalo_name,account_status,owner_username`);
-  return rows || [];
+  return await checkDuplicatePhonesChunked('zalo_accounts', 'id,phone,zalo_name,account_status,owner_username', cleanList, excludeId);
 }
 
 export async function checkDuplicateZaloSimPhones(phones, excludeId = null, actorUsername = '', isAdmin = false) {
@@ -450,10 +463,7 @@ export async function checkDuplicateZaloSimPhones(phones, excludeId = null, acto
     });
     return res.matches || [];
   }
-  const encoded = cleanList.map(p => `"${p.replace(/"/g, '')}"`).join(',');
-  const exFilter = excludeId ? `&id=neq.${Number(excludeId)}` : '';
-  const rows = await supabaseRequest(`zalo_sim_cards?phone=in.(${encoded})${exFilter}&select=id,phone,sim_type,owner_username`);
-  return rows || [];
+  return await checkDuplicatePhonesChunked('zalo_sim_cards', 'id,phone,sim_type,owner_username', cleanList, excludeId);
 }
 
 export async function createZaloAccounts(rows, actorUsername, isAdmin) {

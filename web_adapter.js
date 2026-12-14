@@ -418,6 +418,8 @@
         'GET_FACEBOOK_COOKIES',
         'SYNC_COOKIES_NOW',
         'SYNC_DATA_TO_EXTENSION',
+        'RESET_DAILY_COUNT',
+        'RESET_ALL_DAILY_COUNT',
         'FLUSH_TELEMETRY',
         'WARMUP_START',
         'WARMUP_STOP',

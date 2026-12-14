@@ -1763,6 +1763,41 @@ export async function supabaseRenameUser(oldUsername, newUsername) {
         owner_username: newU,
         updated_at: new Date().toISOString()
       })
+    }),
+    supabaseRequest(`ntd_devices?owner_username=eq.${encodeURIComponent(oldU)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        owner_username: newU,
+        updated_at: new Date().toISOString()
+      })
+    }),
+    supabaseRequest(`ntd_remote_tasks?owner_username=eq.${encodeURIComponent(oldU)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        owner_username: newU,
+        updated_at: new Date().toISOString()
+      })
+    }),
+    supabaseRequest(`zalo_accounts?owner_username=eq.${encodeURIComponent(oldU)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        owner_username: newU,
+        updated_at: new Date().toISOString()
+      })
+    }),
+    supabaseRequest(`zalo_sim_cards?owner_username=eq.${encodeURIComponent(oldU)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        owner_username: newU,
+        updated_at: new Date().toISOString()
+      })
+    }),
+    supabaseRequest(`zalo_employee_groups?owner_username=eq.${encodeURIComponent(oldU)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        owner_username: newU,
+        updated_at: new Date().toISOString()
+      })
     })
   ]);
 
@@ -2192,7 +2227,7 @@ function isMissingTableError(err) {
   return err?.status === 404 || err?.code === 'PGRST205' || /does not exist|PGRST205|schema cache/i.test(msg);
 }
 
-function sanitizeWorkspacePayload(key, value) {
+export function sanitizeWorkspacePayload(key, value) {
   if (value === undefined || value === null) return null;
   if (key === 'draft' && typeof value === 'object' && !Array.isArray(value)) {
     const clone = { ...value };
@@ -2206,6 +2241,21 @@ function sanitizeWorkspacePayload(key, value) {
   }
   if (key === 'scheduledPostJobs' && Array.isArray(value)) {
     return sanitizeScheduledJobsForCloud(value);
+  }
+  if (key === 'warmupReports' && Array.isArray(value)) {
+    return value.slice(0, 200);
+  }
+  if (key === 'postedGroupHistory' && Array.isArray(value)) {
+    return value.length > 600 ? value.slice(-600) : value;
+  }
+  if (key === 'scannedGroupHistory' && Array.isArray(value)) {
+    return value.length > 600 ? value.slice(-600) : value;
+  }
+  if (key === 'lastScannedGroups' && Array.isArray(value)) {
+    return value.slice(0, 1500);
+  }
+  if (key === 'fbNotifications' && Array.isArray(value)) {
+    return value.slice(0, 600);
   }
   return value;
 }
@@ -2353,6 +2403,22 @@ export async function supabaseUpsertScannedPhones(username, source, rawRows) {
     if (isMissingTableError(err)) return { ok: false, needTables: true, error: err.message };
     throw err;
   }
+}
+
+/**
+ * Tải toàn bộ dữ liệu theo trang (`limit` + `offset`) để vượt giới hạn mặc định 1.000 dòng của PostgREST
+ */
+export async function supabaseFetchAllPaged(baseEndpoint, { pageSize = 1000, maxPages = 20, timeout = 12000 } = {}) {
+  const sep = baseEndpoint.includes('?') ? '&' : '?';
+  const results = [];
+  for (let page = 0; page < maxPages; page++) {
+    const offset = page * pageSize;
+    const rows = await supabaseRequest(`${baseEndpoint}${sep}limit=${pageSize}&offset=${offset}`, { timeout });
+    if (!Array.isArray(rows) || rows.length === 0) break;
+    results.push(...rows);
+    if (rows.length < pageSize) break;
+  }
+  return results;
 }
 
 export async function supabaseFetchScannedPhones(username, source = null, limit = 1500) {
@@ -3246,9 +3312,9 @@ export function buildContactClaimDataKey(contactKey) {
 export async function supabaseListContactClaims() {
   if (!(await isSupabaseConfigured())) return {};
   try {
-    const rows = await supabaseRequest(
-      `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_CLAIM_OWNER)}&select=data_key,payload,updated_at&limit=5000`,
-      { timeout: 10000 }
+    const rows = await supabaseFetchAllPaged(
+      `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_CLAIM_OWNER)}&select=data_key,payload,updated_at&order=updated_at.desc`,
+      { pageSize: 1000, maxPages: 15, timeout: 10000 }
     );
     const map = {};
     if (Array.isArray(rows)) {
@@ -3346,9 +3412,9 @@ export function buildContactDeleteDataKey(contactKey) {
 export async function supabaseListDeletedContacts() {
   if (!(await isSupabaseConfigured())) return {};
   try {
-    const rows = await supabaseRequest(
-      `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_DELETE_OWNER)}&select=data_key,payload,updated_at&limit=5000`,
-      { timeout: 10000 }
+    const rows = await supabaseFetchAllPaged(
+      `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_DELETE_OWNER)}&select=data_key,payload,updated_at&order=updated_at.desc`,
+      { pageSize: 1000, maxPages: 15, timeout: 10000 }
     );
     const map = {};
     if (Array.isArray(rows)) {

@@ -6,7 +6,7 @@ import {
   parseUniversalCookies,
   activateAccountSessionDirectly
 } from './core.js';
-import { recordAccountDiffTombstones } from './supabase.js?v=20261126_1635';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261214_2130';
 
 const $ = id => document.getElementById(id);
 
@@ -24,22 +24,49 @@ async function loadAccounts() {
   const { accounts } = await chrome.storage.local.get('accounts');
   return accounts || [];
 }
-async function saveAccounts(accounts) {
+let _saveFanpageCloudSyncTimer = null;
+let _saveFanpagePendingAllowReduce = false;
+async function saveAccounts(accounts, { allowReduce = false } = {}) {
+  const incomingList = Array.isArray(accounts) ? accounts : [];
   const prevAccounts = await loadAccounts().catch(() => []);
-  const { deletedAccounts } = await recordAccountDiffTombstones(prevAccounts, accounts).catch(() => ({ deletedAccounts: undefined }));
-  await chrome.storage.local.set({ accounts });
+  let finalAccounts = incomingList;
+  let deletedAccounts;
+
+  if (allowReduce) {
+    const res = await recordAccountDiffTombstones(prevAccounts, incomingList).catch(() => ({ deletedAccounts: undefined }));
+    deletedAccounts = res?.deletedAccounts;
+  } else {
+    const { deletedAccounts: storedTombstones = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
+    finalAccounts = applyAccountDeletionTombstones(
+      mergeAccountLists(incomingList, prevAccounts, false),
+      storedTombstones
+    );
+  }
+
+  await chrome.storage.local.set({ accounts: finalAccounts });
   const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
   if (isWebPlatform && window.chrome?.runtime?.sendToExtension) {
     try {
       await window.chrome.runtime.sendToExtension({
         type: 'SYNC_DATA_TO_EXTENSION',
+        allowReduce: Boolean(allowReduce),
         data: {
-          accounts,
+          accounts: finalAccounts,
           ...(deletedAccounts ? { deletedAccounts } : {})
         }
       });
     } catch (_) {}
   }
+
+  if (allowReduce) _saveFanpagePendingAllowReduce = true;
+  if (_saveFanpageCloudSyncTimer) clearTimeout(_saveFanpageCloudSyncTimer);
+  _saveFanpageCloudSyncTimer = setTimeout(() => {
+    const shouldAllowReduce = _saveFanpagePendingAllowReduce;
+    _saveFanpageCloudSyncTimer = null;
+    _saveFanpagePendingAllowReduce = false;
+    syncAccountsToCloudImmediately(finalAccounts, { allowReduce: shouldAllowReduce }).catch(() => {});
+  }, 1500);
+  return finalAccounts;
 }
 
 // ── Validate group links ──────────────────────────────────────────────────────
@@ -643,19 +670,23 @@ async function render() {
       const acc = accs.find(a => a.id === id);
       if (!acc || !confirm(`Xóa Fanpage "${acc.name}" khỏi danh sách?`)) return;
       const remaining = accs.filter(a => a.id !== id);
-      await saveAccounts(remaining);
+      const savedList = await saveAccounts(remaining, { allowReduce: true });
       const { campaigns } = await chrome.storage.local.get('campaigns');
       if (campaigns?.[id]) { delete campaigns[id]; await chrome.storage.local.set({ campaigns }); }
       msg(`Đã xóa Fanpage "${acc.name}".`);
       render();
-      await syncAccountsToCloudImmediately(remaining);
+      await syncAccountsToCloudImmediately(savedList, { allowReduce: true });
     };
   });
 }
 
-// ── Đồng bộ danh sách tài khoản ngay lập tức lên Supabase khi thêm/xóa Fanpage ─
-async function syncAccountsToCloudImmediately(remainingAccs) {
+// ── Đồng bộ danh sách tài khoản ngay lập tức lên Supabase khi thêm/sửa/xóa Fanpage ─
+async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = false } = {}) {
   try {
+    if (_saveFanpageCloudSyncTimer) {
+      clearTimeout(_saveFanpageCloudSyncTimer);
+      _saveFanpageCloudSyncTimer = null;
+    }
     let username = '';
     try {
       const { checkCurrentLicense } = await import('./license.js');
@@ -670,11 +701,11 @@ async function syncAccountsToCloudImmediately(remainingAccs) {
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261126_1635');
+    const sb = await import('./supabase.js?v=20261214_2130');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
       await sb.pushLocalChangesToSupabase(username, ['accounts', 'deletedAccounts'], {
-        allowReduce: true,
+        allowReduce: Boolean(allowReduce),
         accounts: remainingAccs,
         ...(deletedAccounts ? { deletedAccounts } : {})
       });
@@ -683,12 +714,18 @@ async function syncAccountsToCloudImmediately(remainingAccs) {
     const all = Array.isArray(remainingAccs) ? remainingAccs : [];
     const fbCount = all.filter(a => a.type !== 'fanpage').length;
     const fanpageCount = all.filter(a => a.type === 'fanpage').length;
+    const accNuoiCount = all.filter(a => {
+      if (a?.type === 'fanpage') return false;
+      const isRestricted = Boolean(a?.rateLimitRestrictedUntil && Date.now() < Number(a.rateLimitRestrictedUntil));
+      return a?.accountGroup === 'Acc nuôi' || isRestricted || a?.rateLimitRestricted === true;
+    }).length;
 
     if (typeof sb.supabaseUpdateUserStats === 'function') {
       await sb.supabaseUpdateUserStats(username, {
         fb_count: fbCount,
+        acc_nuoi_count: accNuoiCount,
         fanpage_count: fanpageCount,
-        forceZeroAccountCounts: true
+        forceZeroAccountCounts: Boolean(allowReduce)
       });
     }
 
@@ -717,13 +754,13 @@ if (clearAllFanpagesBtn) {
       return;
     }
     const remaining = accs.filter(a => a.type !== 'fanpage');
-    await saveAccounts(remaining);
+    const savedList = await saveAccounts(remaining, { allowReduce: true });
     const { campaigns = {} } = await chrome.storage.local.get('campaigns');
     pages.forEach(p => { if (campaigns[p.id]) delete campaigns[p.id]; });
     await chrome.storage.local.set({ campaigns });
     msg('✅ Đã xóa toàn bộ Fanpage! Hệ thống đã cập nhật số lượng về 0.', 'ok');
     render();
-    await syncAccountsToCloudImmediately(remaining);
+    await syncAccountsToCloudImmediately(savedList, { allowReduce: true });
   };
 }
 

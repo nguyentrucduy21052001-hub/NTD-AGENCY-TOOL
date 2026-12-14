@@ -41,7 +41,10 @@ const {
   hydrateLocalFromSupabase,
   supabaseResetUserAccountCounts,
   syncLocalTelemetryToSupabase,
-  mergeAccountLists
+  mergeAccountLists,
+  supabaseFetchAllPaged,
+  sanitizeWorkspacePayload,
+  supabaseRenameUser
 } = await import('../supabase.js');
 
 test('fetchSharedContentLibrary uses metadata check and avoids re-downloading payload when unchanged', async () => {
@@ -520,4 +523,57 @@ test('mergeAccountLists preserves messengerPin across local and remote account m
     [{ id: 'a2', name: 'Nick 2', cookies: 'c_user=2; xs=b', lastCookieSync: 2000 }]
   );
   assert.equal(mergedFromLocal[0].messengerPin, '654321');
+});
+
+test('supabaseFetchAllPaged paginates past single-page limits cleanly', async () => {
+  store = {
+    ntd_supabase_url: 'https://example.supabase.co',
+    ntd_supabase_key: 'sb_publishable_r6WLubmJTN-dRmSvAMQZ3Q_RW02M_WE'
+  };
+  const pages = [[{ id: 1 }, { id: 2 }], [{ id: 3 }, { id: 4 }], [{ id: 5 }]];
+  let pageCalls = 0;
+  mockHandler = async (url) => {
+    const idx = pageCalls++;
+    assert.match(url, /limit=2&offset=/);
+    return new Response(JSON.stringify(pages[idx] || []), { status: 200 });
+  };
+  const rows = await supabaseFetchAllPaged('zalo_accounts?select=*', { pageSize: 2, maxPages: 10 });
+  assert.equal(pageCalls, 3);
+  assert.deepEqual(rows.map(r => r.id), [1, 2, 3, 4, 5]);
+});
+
+test('sanitizeWorkspacePayload caps oversized history arrays and supabaseRenameUser cascades across Zalo/Devices', async () => {
+  const bigPosted = Array.from({ length: 800 }, (_, i) => `g_${i}`);
+  const cappedPosted = sanitizeWorkspacePayload('postedGroupHistory', bigPosted);
+  assert.equal(cappedPosted.length, 600);
+  assert.equal(cappedPosted[0], 'g_200');
+  assert.equal(cappedPosted[599], 'g_799');
+
+  const bigWarmup = Array.from({ length: 300 }, (_, i) => ({ id: i }));
+  const cappedWarmup = sanitizeWorkspacePayload('warmupReports', bigWarmup);
+  assert.equal(cappedWarmup.length, 200);
+  assert.equal(cappedWarmup[0].id, 0);
+
+  store = {
+    ntd_supabase_url: 'https://example.supabase.co',
+    ntd_supabase_key: 'sb_publishable_r6WLubmJTN-dRmSvAMQZ3Q_RW02M_WE'
+  };
+  const patchedEndpoints = [];
+  mockHandler = async (url, opts) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    if (method === 'GET' && url.includes('ntd_users?username=eq.new_user')) {
+      return new Response('[]', { status: 200 });
+    }
+    if (method === 'PATCH') {
+      patchedEndpoints.push(url);
+      return new Response('[]', { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  const res = await supabaseRenameUser('old_user', 'new_user');
+  assert.equal(res.ok, true);
+  for (const table of ['ntd_users', 'ntd_workspaces', 'ntd_scanned_phones', 'ntd_scanned_groups', 'ntd_devices', 'ntd_remote_tasks', 'zalo_accounts', 'zalo_sim_cards', 'zalo_employee_groups']) {
+    assert.ok(patchedEndpoints.some(u => u.includes(`/${table}?`)), `Expected rename cascade on ${table}`);
+  }
 });

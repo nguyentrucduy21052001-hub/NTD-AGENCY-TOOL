@@ -13,7 +13,7 @@ import {
   supabaseReleaseContactClaim,
   supabaseListDeletedContacts,
   supabaseDeleteContactRecord
-} from './supabase.js?v=20261214_1450';
+} from './supabase.js?v=20261214_2130';
 import {
   CONTACTS_SHEET_ID,
   CONTACTS_SHEET_GID,

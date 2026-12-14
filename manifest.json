@@ -90,6 +90,7 @@
     {
       "resources": [
         "web_bridge.js",
+        "web_adapter.js",
         "fb_scroll_hook.js",
         "fb_login_guard.js",
         "fb_group_extract.js",
@@ -106,6 +107,14 @@
         "notifications.js",
         "notifications.css",
         "fb_notifications_helper.js",
+        "contacts.html",
+        "contacts.js",
+        "contacts.css",
+        "contacts_helper.js",
+        "zalo.html",
+        "zalo.js",
+        "zalo.css",
+        "zalo_supabase.js",
         "accounts.html",
         "accounts.js",
         "fanpages.html",

@@ -35,7 +35,7 @@ import {
 } from './fb_notifications_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261129_2115';
+const WORKER_VERSION = '20261214_2130';
 
 export function executeExtensionCommand(m) {
   return new Promise((resolve) => {

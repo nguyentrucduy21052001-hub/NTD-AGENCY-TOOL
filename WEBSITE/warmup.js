@@ -10,7 +10,7 @@ import {
   supabaseUpsertWorkspaceKeys,
   supabaseFetchWorkspace,
   DEFAULT_SHARED_CONTENT_LIBRARY
-} from './supabase.js?v=20261127_0950';
+} from './supabase.js?v=20261214_2130';
 
 const $ = id => document.getElementById(id);
 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -1268,6 +1268,9 @@ $('chkAddFriend')?.addEventListener('change', saveCurrentConfig);
 $('selectMaxAddFriends')?.addEventListener('change', saveCurrentConfig);
 
 $('btnStartWarmup')?.addEventListener('click', startWarmup);
+document.querySelectorAll('[data-stop-prop="true"]').forEach(el => {
+  el.addEventListener('click', e => e.stopPropagation());
+});
 $('btnStopWarmup')?.addEventListener('click', togglePauseWarmup);
 $('btnCancelWarmup')?.addEventListener('click', cancelWarmup);
 

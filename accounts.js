@@ -24,7 +24,7 @@ import {
   normalizeProxyString,
   mergeIsolatedAccountsFromSource
 } from './core.js';
-import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261214_2045';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261214_2130';
 
 const $ = id => document.getElementById(id);
 
@@ -2108,7 +2108,13 @@ async function render() {
       const name = btn.dataset.name;
       if (!confirm(`Đặt lại số bài group đã đăng hôm nay của tài khoản "${name}" về 0?`)) return;
       try {
-        await chrome.runtime.sendMessage({ type: 'RESET_DAILY_COUNT', accountId: id });
+        const res = await sendExtensionCommand({ type: 'RESET_DAILY_COUNT', accountId: id });
+        if (res && res.ok === false) throw new Error(res.error || 'Không thể đặt lại.');
+        const { dailyPostStats = {} } = await chrome.storage.local.get('dailyPostStats');
+        if (dailyPostStats[id]) {
+          delete dailyPostStats[id];
+          await chrome.storage.local.set({ dailyPostStats });
+        }
         msg(`✅ Đã đặt lại số bài hôm nay của "${name}" về 0.`);
         render();
       } catch (e) { msg('Lỗi đặt lại: ' + e.message, 'err'); }
@@ -2285,7 +2291,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261214_2045');
+    const sb = await import('./supabase.js?v=20261214_2130');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
       await sb.pushLocalChangesToSupabase(username, ['accounts', 'deletedAccounts'], {
@@ -2392,7 +2398,7 @@ chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
 (async () => {
   try {
     const extUpdated = await syncExtensionRateLimitIntoLocal();
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261214_2045');
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261214_2130');
     const username = await getActiveSyncUsername();
     let cloudChanged = false;
     if (username) {
@@ -2417,7 +2423,7 @@ if (forceSyncBtn) {
       // 2. Kéo và gộp tài khoản từ Supabase Cloud về máy (force: true)
       let cloudRes = null;
       try {
-        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261214_2045');
+        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261214_2130');
         const username = await getActiveSyncUsername();
         if (username) {
           cloudRes = await hydrateLocalFromSupabase(username, { force: true });
@@ -2642,7 +2648,15 @@ $('accRestoreInput')?.addEventListener('change', async (e) => {
 $('resetAllDailyBtn')?.addEventListener('click', async () => {
   if (!confirm('Đặt lại số bài group đã đăng hôm nay của TẤT CẢ tài khoản về 0?')) return;
   try {
-    await chrome.runtime.sendMessage({ type: 'RESET_ALL_DAILY_COUNT' });
+    const res = await sendExtensionCommand({ type: 'RESET_ALL_DAILY_COUNT' });
+    if (res && res.ok === false) throw new Error(res.error || 'Không thể đặt lại.');
+    const { dailyPostStats = {}, accounts = [] } = await chrome.storage.local.get(['dailyPostStats', 'accounts']);
+    const fanpageIds = new Set((accounts || []).filter(a => a.type === 'fanpage').map(a => a.id));
+    const nextStats = {};
+    for (const [k, v] of Object.entries(dailyPostStats || {})) {
+      if (fanpageIds.has(k)) nextStats[k] = v;
+    }
+    await chrome.storage.local.set({ dailyPostStats: nextStats });
     msg('✅ Đã đặt lại số bài hôm nay của tất cả tài khoản về 0.');
     render();
   } catch (e) { msg('Lỗi đặt lại: ' + e.message, 'err'); }

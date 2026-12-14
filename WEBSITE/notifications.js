@@ -68,7 +68,7 @@ async function persistNotificationsUpdate(nextList) {
     }).catch(() => {});
   }
   try {
-    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261214_2110');
+    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261214_2130');
     const username = await getActiveSyncUsername();
     if (username) {
       pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: true, fbNotifications: nextList }).catch(() => {});
@@ -320,7 +320,7 @@ async function loadStateAndRender() {
           }
         }
         if (Array.isArray(extState.accounts) && extState.accounts.length > 0) {
-          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261214_2110');
+          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261214_2130');
           const { deletedAccounts = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
           const mergedAccs = applyAccountDeletionTombstones(
             mergeAccountLists(accounts, extState.accounts, false),
@@ -339,7 +339,7 @@ async function loadStateAndRender() {
 
   // Đồng bộ ngầm từ Supabase Cloud nếu có
   try {
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261214_2110');
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261214_2130');
     const username = await getActiveSyncUsername();
     if (username) {
       const hRes = await hydrateLocalFromSupabase(username, { force: false });

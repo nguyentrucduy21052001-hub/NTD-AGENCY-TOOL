@@ -15,7 +15,7 @@ import {
   resolvePicturesIntoPayload,
   pruneUnreferencedScheduledPictures
 } from './post_schedule_helper.js?v=20261112_1000';
-import { pushLocalChangesToSupabase, supabaseClearReportScope } from './supabase.js?v=20261125_1700';
+import { pushLocalChangesToSupabase, supabaseClearReportScope } from './supabase.js?v=20261214_2130';
 import { remoteController } from './remote_controller.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -50,7 +50,7 @@ let cachedCoordinator = null;
 let cachedDailyPostStats = {};
 let _renderQueued = false;
 let _renderInFlightPromise = null;
-const EXPECTED_WORKER_VERSION = '20261129_2115';
+const EXPECTED_WORKER_VERSION = '20261214_2130';
 let schedType = 'once';
 let schedDispatchMode = 'per_slot';
 let schedSlotPostChoiceMap = {};

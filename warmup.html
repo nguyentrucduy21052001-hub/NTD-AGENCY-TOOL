@@ -1110,7 +1110,7 @@
                   <div style="font-size:11px;color:var(--text-muted)">Chỉ thả cảm xúc bài tích cực, không spam</div>
                 </div>
               </div>
-              <div style="display:flex;align-items:center;gap:6px" onclick="event.stopPropagation()">
+              <div style="display:flex;align-items:center;gap:6px" data-stop-prop="true">
                 <span style="font-size:12px;color:var(--text-muted)">Tối đa:</span>
                 <select id="selectMaxLikes" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-weight:700;font-size:12px">
                   <option value="3">3 bài</option>
@@ -1154,7 +1154,7 @@
                   <div style="font-size:11px;color:var(--text-muted)">Xác nhận các lời mời kết bạn gửi đến nick tăng tệp bạn bè</div>
                 </div>
               </div>
-              <div style="display:flex;align-items:center;gap:6px" onclick="event.stopPropagation()">
+              <div style="display:flex;align-items:center;gap:6px" data-stop-prop="true">
                 <span style="font-size:12px;color:var(--text-muted)">Tối đa:</span>
                 <select id="selectMaxAcceptFriends" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-weight:700;font-size:12px">
                   <option value="2">2 người</option>
@@ -1174,7 +1174,7 @@
                   <div style="font-size:11px;color:var(--text-muted)">Gửi kết bạn từ danh sách gợi ý "Những người bạn có thể biết"</div>
                 </div>
               </div>
-              <div style="display:flex;align-items:center;gap:6px" onclick="event.stopPropagation()">
+              <div style="display:flex;align-items:center;gap:6px" data-stop-prop="true">
                 <span style="font-size:12px;color:var(--text-muted)">Tối đa:</span>
                 <select id="selectMaxAddFriends" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-weight:700;font-size:12px">
                   <option value="2">2 người</option>
@@ -1198,7 +1198,7 @@
                     <div style="font-size:11px;color:var(--text-muted)">Đăng bài viết nguyên bản có Spin-tax, tránh bị thuật toán Facebook đánh giá spam nhóm</div>
                   </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:8px" onclick="event.stopPropagation()">
+                <div style="display:flex;align-items:center;gap:8px" data-stop-prop="true">
                   <span style="font-size:12px;color:var(--text-muted)">Điều kiện:</span>
                   <select id="selectPostCondition" style="padding:4px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-weight:700;font-size:12px">
                     <option value="always" selected>Luôn đăng bài mỗi phiên nuôi (Khuyến nghị)</option>
@@ -1210,7 +1210,7 @@
               </div>
 
               <!-- Chi tiết nguồn nội dung bài viết đăng cá nhân -->
-              <div id="personalPostOptionsBox" style="margin-top:4px;padding:12px;background:rgba(255,255,255,0.03);border:1px dashed var(--border);border-radius:8px;display:none" onclick="event.stopPropagation()">
+              <div id="personalPostOptionsBox" style="margin-top:4px;padding:12px;background:rgba(255,255,255,0.03);border:1px dashed var(--border);border-radius:8px;display:none" data-stop-prop="true">
                 <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
                   <span style="font-size:12px;font-weight:700;color:var(--text)">Nguồn nội dung:</span>
                   <select id="selectPostContentSource" style="flex:1;min-width:240px;padding:5px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:12px">
