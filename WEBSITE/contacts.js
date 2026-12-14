@@ -25,7 +25,7 @@ import {
   filterContactsByPermission,
   filterDeletedContacts,
   canDeleteContact
-} from './contacts_helper.js?v=20261214_1450';
+} from './contacts_helper.js?v=20261214_1520';
 
 const $ = id => document.getElementById(id);
 
@@ -382,6 +382,7 @@ function getCurrentFilters() {
     contributor: isAdmin ? selectedContributor : 'all',
     claimStatus: $('ctClaimFilter')?.value || 'all',
     currentUser: username,
+    fanpage: $('ctFanpageFilter')?.value || 'all',
     province: $('ctProvinceFilter')?.value || 'all',
     carrier: $('ctCarrierFilter')?.value || 'all',
     sort: $('ctSortSelect')?.value || 'newest',
@@ -424,6 +425,15 @@ function renderFilterOptions(summary, visibleContacts) {
         };
       });
     }
+  }
+
+  const pageSel = $('ctFanpageFilter');
+  if (pageSel) {
+    const prev = pageSel.value || 'all';
+    const fanpages = Object.keys(summary.fanpageCounts || {}).sort((a, b) => a.localeCompare(b, 'vi'));
+    pageSel.innerHTML = `<option value="all">📢 Tất cả Fanpage (${fanpages.length})</option>` +
+      fanpages.map(fp => `<option value="${escapeHtml(fp)}">${escapeHtml(fp)} (${summary.fanpageCounts[fp]})</option>`).join('');
+    pageSel.value = fanpages.includes(prev) ? prev : 'all';
   }
 
   const provSel = $('ctProvinceFilter');
@@ -511,13 +521,17 @@ function openDetailModal(contact) {
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
         <div class="ct-detail-item">
+          <div class="ct-detail-lbl">Fanpage / Trang</div>
+          <div class="ct-detail-val" style="color:#fbbf24">${escapeHtml(contact.fanpage || 'Chưa ghi nhận')}</div>
+        </div>
+        <div class="ct-detail-item">
           <div class="ct-detail-lbl">Khu vực</div>
           <div class="ct-detail-val">${escapeHtml(contact.province || 'Chưa rõ')}</div>
         </div>
-        <div class="ct-detail-item">
-          <div class="ct-detail-lbl">Ngày nhập</div>
-          <div class="ct-detail-val">${escapeHtml(contact.dateDisplay || contact.rawDateNote || '--')}</div>
-        </div>
+      </div>
+      <div class="ct-detail-item">
+        <div class="ct-detail-lbl">Ngày nhập</div>
+        <div class="ct-detail-val">${escapeHtml(contact.dateDisplay || contact.rawDateNote || '--')}</div>
       </div>
       <div class="ct-detail-item">
         <div class="ct-detail-lbl">Mã lần lưu (Google Sheet)</div>
@@ -635,6 +649,13 @@ function renderContactsList(list, todayIso) {
           <span class="ct-address-pin">🏠</span>
           <span class="ct-address-text">${escapeHtml(c.address || 'Chưa cập nhật địa chỉ')}</span>
         </div>
+
+        ${c.fanpage ? `
+          <div class="ct-fanpage-row" title="Fanpage: ${escapeHtml(c.fanpage)}">
+            <span>📢</span>
+            <span class="ct-fanpage-text">${escapeHtml(c.fanpage)}</span>
+          </div>
+        ` : ''}
 
         ${renderClaimCardBlock(c)}
 
@@ -802,7 +823,7 @@ function startAutoPolling() {
 function bindEvents() {
   $('ctRefreshNowBtn')?.addEventListener('click', () => syncContactsFromSheet({ manual: true }));
 
-  ['ctSearchInput', 'ctClaimFilter', 'ctProvinceFilter', 'ctCarrierFilter', 'ctSortSelect', 'ctDateFrom', 'ctDateTo'].forEach(id => {
+  ['ctSearchInput', 'ctClaimFilter', 'ctFanpageFilter', 'ctProvinceFilter', 'ctCarrierFilter', 'ctSortSelect', 'ctDateFrom', 'ctDateTo'].forEach(id => {
     const el = $(id);
     if (!el) return;
     el.addEventListener(id === 'ctSearchInput' ? 'input' : 'change', renderAll);
@@ -812,6 +833,7 @@ function bindEvents() {
     selectedContributor = 'all';
     if ($('ctSearchInput')) $('ctSearchInput').value = '';
     if ($('ctClaimFilter')) $('ctClaimFilter').value = 'all';
+    if ($('ctFanpageFilter')) $('ctFanpageFilter').value = 'all';
     if ($('ctProvinceFilter')) $('ctProvinceFilter').value = 'all';
     if ($('ctCarrierFilter')) $('ctCarrierFilter').value = 'all';
     if ($('ctSortSelect')) $('ctSortSelect').value = 'newest';
@@ -838,7 +860,7 @@ function bindEvents() {
       showToast('⚠️ Không có dữ liệu để xuất Excel.');
       return;
     }
-    const headers = ['STT', 'Họ và tên', 'Số điện thoại', 'Nhà mạng', 'Địa chỉ', 'Khu vực', 'Người nhận data', 'Thời gian nhận', 'Người nhập', 'Ngày nhập', 'Mã lần lưu'];
+    const headers = ['STT', 'Họ và tên', 'Số điện thoại', 'Nhà mạng', 'Địa chỉ', 'Khu vực', 'Fanpage', 'Người nhận data', 'Thời gian nhận', 'Người nhập', 'Ngày nhập', 'Mã lần lưu'];
     const rows = list.map(c => {
       const cl = claimsMap[c.key];
       return [
@@ -848,6 +870,7 @@ function bindEvents() {
         c.carrier,
         c.address,
         c.province,
+        c.fanpage || '',
         cl?.claimedBy || 'Chưa nhận',
         cl?.claimedAt ? formatClaimTime(cl.claimedAt) : '',
         c.enteredBy,

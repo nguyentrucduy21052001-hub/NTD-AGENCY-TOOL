@@ -117,4 +117,16 @@ __cb({"version":"0.6","status":"ok","sig":"1","table":{"cols":[{"id":"A","label"
   const afterDelete = filterDeletedContacts(contacts, { [contacts[1].key]: { deletedBy: 'dng_rinnd2' } });
   assert.equal(afterDelete.length, 1);
   assert.equal(afterDelete[0].enteredBy, 'TRUC DUY');
+
+  // Column 9 Fanpage parsing, summary, and filtering
+  const withFanpageGviz = `/*O_o*/
+__cb({"version":"0.6","status":"ok","sig":"2","table":{"cols":[{"id":"A","label":"STT"},{"id":"B","label":"Họ và tên"},{"id":"C","label":"Số điện thoại"},{"id":"D","label":"Mã lần lưu"},{"id":"E","label":"Địa chỉ"},{"id":"F","label":"Ngày nhập"},{"id":"G","label":"Ngày nhập gốc"},{"id":"H","label":"Người nhập"},{"id":"I","label":"Fanpage"}],"rows":[{"c":[{"v":1},{"v":"My Lệ"},{"v":"0338016253"},{"v":"fp-1"},{"v":"Hòa Vang, Đà Nẵng"},{"v":"14/12/2026"},{"v":"2026-12-14"},{"v":"dng_duynt121"},{"v":"Lắp WIFI Đà Nẵng"}]},{"c":[{"v":2},{"v":"Ng Trúc Duy"},{"v":"0905152331"},{"v":"fp-2"},{"v":"Diên Hồng, Gia Lai"},{"v":"14/12/2026"},{"v":"2026-12-14"},{"v":"dng_duynt121"},{"v":"Lắp WIFI Gia Lai"}]}]}});`;
+  const parsedFp = parseGvizResponseText(withFanpageGviz);
+  assert.equal(parsedFp.contacts[0].fanpage, 'Lắp WIFI Đà Nẵng');
+  assert.equal(parsedFp.contacts[1].fanpage, 'Lắp WIFI Gia Lai');
+  const sumFp = buildContactsSummary(parsedFp.contacts, '2026-12-14');
+  assert.equal(sumFp.fanpageCount, 2);
+  assert.equal(sumFp.fanpageCounts['Lắp WIFI Đà Nẵng'], 1);
+  assert.equal(filterContacts(parsedFp.contacts, { fanpage: 'Lắp WIFI Đà Nẵng' }).length, 1);
+  assert.equal(filterContacts(parsedFp.contacts, { query: 'gia lai' }).length, 1);
 });
