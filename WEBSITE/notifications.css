@@ -55,49 +55,25 @@ body.notif-page {
 }
 
 .nf-brand-icon {
-  width: 46px;
-  height: 46px;
+  width: 48px;
+  height: 48px;
   border-radius: 14px;
   background: linear-gradient(135deg, #f59e0b 0%, #ef4444 100%);
   color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
+  box-shadow: 0 6px 18px rgba(239, 68, 68, 0.28);
   flex-shrink: 0;
 }
-.nf-brand-icon svg { width: 24px; height: 24px; }
+.nf-brand-icon svg { width: 25px; height: 25px; }
 
 .nf-brand h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: 26px;
   font-weight: 900;
-  letter-spacing: -0.2px;
-}
-
-.nf-sub {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 3px 0 0;
-  font-size: 12.5px;
-  color: var(--nf-muted);
-}
-
-.nf-pulse-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #10b981;
-  flex-shrink: 0;
-}
-.nf-pulse-dot.scanning {
-  background: #f59e0b;
-  animation: nfPulse 1.3s infinite;
-}
-@keyframes nfPulse {
-  0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7); }
-  70% { box-shadow: 0 0 0 7px rgba(245, 158, 11, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+  letter-spacing: -0.4px;
+  line-height: 1.2;
 }
 
 .nf-header-actions {
@@ -105,30 +81,6 @@ body.notif-page {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-
-.nf-zalo-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  border-radius: 10px;
-  font-size: 12px;
-  font-weight: 700;
-  border: 1px solid var(--nf-border);
-  background: var(--nf-surface-2);
-  color: var(--nf-muted);
-  cursor: pointer;
-}
-.nf-zalo-pill.active {
-  border-color: rgba(16, 185, 129, 0.45);
-  background: rgba(16, 185, 129, 0.14);
-  color: #10b981;
-}
-.nf-zalo-pill.warn {
-  border-color: rgba(245, 158, 11, 0.45);
-  background: rgba(245, 158, 11, 0.14);
-  color: #f59e0b;
 }
 
 .nf-btn {

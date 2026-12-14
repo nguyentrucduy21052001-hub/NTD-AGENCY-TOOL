@@ -74,28 +74,6 @@ async function persistNotificationsUpdate(nextList) {
   } catch (_) {}
 }
 
-function renderZaloPill(rinZalo = {}) {
-  const pill = $('nfZaloStatusPill');
-  const txt = $('nfZaloStatusText');
-  if (!pill || !txt) return;
-  pill.classList.remove('active', 'warn');
-  if (rinZalo?.enabled && rinZalo?.token && rinZalo?.chat) {
-    if (rinZalo.notifyFbInteractions === false) {
-      pill.classList.add('warn');
-      txt.textContent = '🔕 Zalo Bot: Đang tắt báo Tương tác (bấm để bật)';
-    } else {
-      pill.classList.add('active');
-      txt.textContent = '✅ Zalo Bot: Tự động báo khi có tin/CMT mới';
-    }
-  } else {
-    pill.classList.add('warn');
-    txt.textContent = '⚠️ Zalo Bot: Chưa bật (bấm Cài đặt)';
-  }
-  pill.onclick = () => {
-    window.location.href = chrome.runtime?.getURL ? chrome.runtime.getURL('settings.html') : 'settings.html';
-  };
-}
-
 function renderScanTargetDropdown() {
   const sel = $('nfScanTargetSelect');
   if (!sel) return;
@@ -247,10 +225,8 @@ function updateScanUI(status) {
   const banner = $('nfProgressBanner');
   const scanBtn = $('nfScanBtn');
   const stopBtn = $('nfStopScanBtn');
-  const dot = $('nfLiveDot');
   const isRunning = Boolean(status?.running);
 
-  if (dot) dot.classList.toggle('scanning', isRunning);
   if (scanBtn) scanBtn.style.display = isRunning ? 'none' : 'inline-flex';
   if (stopBtn) stopBtn.style.display = isRunning ? 'inline-flex' : 'none';
   if (banner) banner.hidden = !isRunning;
@@ -320,10 +296,9 @@ async function handleDeleteItem(id) {
 }
 
 async function loadStateAndRender() {
-  const st = await chrome.storage.local.get(['fbNotifications', 'accounts', 'rinZalo', 'fbNotifyScanStatus']);
+  const st = await chrome.storage.local.get(['fbNotifications', 'accounts', 'fbNotifyScanStatus']);
   notifications = Array.isArray(st.fbNotifications) ? st.fbNotifications : [];
   accounts = Array.isArray(st.accounts) ? st.accounts : [];
-  renderZaloPill(st.rinZalo || {});
   renderScanTargetDropdown();
   updateScanUI(st.fbNotifyScanStatus || null);
 
@@ -408,9 +383,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
     accounts = Array.isArray(changes.accounts.newValue) ? changes.accounts.newValue : [];
     renderScanTargetDropdown();
     renderAccountChips();
-  }
-  if (changes.rinZalo) {
-    renderZaloPill(changes.rinZalo.newValue || {});
   }
   if (changes.fbNotifyScanStatus) {
     updateScanUI(changes.fbNotifyScanStatus.newValue || null);

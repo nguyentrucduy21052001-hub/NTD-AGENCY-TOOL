@@ -31,12 +31,12 @@
   </script>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="sidebar.css?v=20261214_1130">
-  <link rel="stylesheet" href="notifications.css?v=20261214_1950">
+  <link rel="stylesheet" href="notifications.css?v=20261214_2005">
 </head>
 <body class="notif-page ntd-dark-theme">
   <main class="nf-main">
     <!-- Top Bar -->
-    <header class="nf-topbar">
+    <div class="nf-topbar">
       <div class="nf-brand">
         <div class="nf-brand-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -46,23 +46,16 @@
         </div>
         <div>
           <h1>Thông báo Tin nhắn &amp; Bình luận</h1>
-          <p class="nf-sub">
-            <span class="nf-pulse-dot" id="nfLiveDot"></span>
-            <span id="nfStatusText">Tổng hợp tin nhắn Messenger &amp; bình luận bài viết theo từng nick Facebook</span>
-          </p>
         </div>
       </div>
 
       <div class="nf-header-actions">
-        <div class="nf-zalo-pill" id="nfZaloStatusPill" title="Trạng thái thông báo Zalo Bot">
-          <span id="nfZaloStatusText">Zalo Bot: Đang kiểm tra...</span>
-        </div>
         <button type="button" class="nf-btn primary" id="nfScanBtn">🔄 Quét tin nhắn &amp; bình luận</button>
         <button type="button" class="nf-btn danger" id="nfStopScanBtn" style="display:none">⏹️ Dừng quét</button>
         <button type="button" class="nf-btn" id="nfMarkAllReadBtn">✓ Đánh dấu tất cả đã đọc</button>
         <button type="button" class="nf-btn" id="nfClearHandledBtn">🧹 Xóa mục đã xử lý</button>
       </div>
-    </header>
+    </div>
 
     <!-- Scan Progress Banner -->
     <section class="nf-progress-banner" id="nfProgressBanner" hidden>
