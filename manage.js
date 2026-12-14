@@ -29,7 +29,7 @@ import {
   pushLocalChangesToSupabase,
   hydrateLocalFromSupabase,
   SUPABASE_SETUP_SQL
-} from './supabase.js?v=20261201_1445';
+} from './supabase.js?v=20261214_1605';
 
 const $ = id => document.getElementById(id);
 const DEFAULT_PASS = 'DuyAdmin@2025';
@@ -892,12 +892,17 @@ function openEditStatsModal({ username, fbCount = 0, accNuoiCount = 0, fanpageCo
       saveBtn.textContent = '⏳ Đang lưu...';
 
       if (await isSupabaseConfigured()) {
-        await supabaseResetUserAccountCounts(username, newFb, newPage, clearWs, {
+        const dailyChanged = newPosts !== todayPosts || newGroups !== todayGroupScans || newMaps !== todayMapsScans;
+        const extraStats = {
           acc_nuoi_count: newAccNuoi,
-          today_posts: newPosts,
-          today_group_scans: newGroups,
-          today_maps_scans: newMaps
-        });
+          overrideDailyStats: dailyChanged
+        };
+        if (dailyChanged) {
+          extraStats.today_posts = newPosts;
+          extraStats.today_group_scans = newGroups;
+          extraStats.today_maps_scans = newMaps;
+        }
+        await supabaseResetUserAccountCounts(username, newFb, newPage, clearWs, extraStats);
       } else {
         alert('Cơ sở dữ liệu Supabase chưa được cấu hình.');
         return;

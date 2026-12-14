@@ -611,6 +611,68 @@ export async function supabaseResetAllDailyStats(onlyStale = true) {
   }
 }
 
+function sumTelemetryDevices(telPayload) {
+  let sumP = 0, sumG = 0, sumM = 0;
+  if (telPayload?.devices && typeof telPayload.devices === 'object') {
+    for (const d of Object.values(telPayload.devices)) {
+      if (!d || typeof d !== 'object') continue;
+      sumP += Math.max(0, Number(d.posts) || 0);
+      sumG += Math.max(0, Number(d.groupScans) || 0);
+      sumM += Math.max(0, Number(d.mapsScans) || 0);
+    }
+  }
+  return { sumP, sumG, sumM };
+}
+
+function resolveDailyTelemetryTotals(wsTel, todayVn, {
+  fallbackPosts = 0,
+  fallbackGroups = 0,
+  fallbackMaps = 0,
+  dailyPostStatsSum = 0
+} = {}) {
+  if (wsTel && typeof wsTel === 'object' && wsTel.date === todayVn) {
+    const { sumP, sumG, sumM } = sumTelemetryDevices(wsTel);
+    const ov = wsTel.adminOverride;
+    if (ov && ov.date === todayVn) {
+      const ovPosts = Math.max(0, Number(ov.posts) || 0);
+      const ovGroups = Math.max(0, Number(ov.groupScans) || 0);
+      const ovMaps = Math.max(0, Number(ov.mapsScans) || 0);
+      // Nếu có hoạt động MỚI phát sinh sau thời điểm Admin chỉnh tay, cộng nối tiếp thay vì đóng băng cả ngày
+      const extraP = ov.baselineSumP !== undefined
+        ? Math.max(0, sumP - Math.max(0, Number(ov.baselineSumP) || 0))
+        : (ovPosts === 0 ? sumP : 0);
+      const extraDps = ov.baselineDps !== undefined
+        ? Math.max(0, dailyPostStatsSum - Math.max(0, Number(ov.baselineDps) || 0))
+        : (ovPosts === 0 ? dailyPostStatsSum : 0);
+      const extraG = ov.baselineGroupScans !== undefined
+        ? Math.max(0, sumG - Math.max(0, Number(ov.baselineGroupScans) || 0))
+        : (ovGroups === 0 ? sumG : 0);
+      const extraM = ov.baselineMapsScans !== undefined
+        ? Math.max(0, sumM - Math.max(0, Number(ov.baselineMapsScans) || 0))
+        : (ovMaps === 0 ? sumM : 0);
+
+      return {
+        hasAdminOverride: true,
+        posts: ovPosts + Math.max(extraP, extraDps),
+        groupScans: ovGroups + extraG,
+        mapsScans: ovMaps + extraM
+      };
+    }
+    return {
+      hasAdminOverride: false,
+      posts: Math.max(fallbackPosts, sumP, dailyPostStatsSum),
+      groupScans: Math.max(fallbackGroups, sumG),
+      mapsScans: Math.max(fallbackMaps, sumM)
+    };
+  }
+  return {
+    hasAdminOverride: false,
+    posts: Math.max(fallbackPosts, dailyPostStatsSum),
+    groupScans: fallbackGroups,
+    mapsScans: fallbackMaps
+  };
+}
+
 /**
  * [ADMIN] Lấy toàn bộ danh sách người dùng kèm phân quyền
  */
@@ -729,28 +791,15 @@ export async function supabaseListUsers() {
     const exactTel = wsTelemetryMap.get(uKey);
     const aliasTel = aliasTelemetryMap.get(uKey);
     const wsTel = (exactTel?.date === todayVn) ? exactTel : ((aliasTel?.date === todayVn) ? aliasTel : (exactTel || aliasTel));
-    let sumP = 0, sumG = 0, sumM = 0;
-    let hasAdminOverride = false;
-    if (wsTel && typeof wsTel === 'object' && wsTel.date === todayVn) {
-      if (wsTel.adminOverride && wsTel.adminOverride.date === todayVn) {
-        hasAdminOverride = true;
-        todayPosts = Math.max(0, Number(wsTel.adminOverride.posts) || 0);
-        todayGroupScans = Math.max(0, Number(wsTel.adminOverride.groupScans) || 0);
-        todayMapsScans = Math.max(0, Number(wsTel.adminOverride.mapsScans) || 0);
-      } else if (wsTel.devices && typeof wsTel.devices === 'object') {
-        for (const d of Object.values(wsTel.devices)) {
-          if (!d || typeof d !== 'object') continue;
-          sumP += Math.max(0, Number(d.posts) || 0);
-          sumG += Math.max(0, Number(d.groupScans) || 0);
-          sumM += Math.max(0, Number(d.mapsScans) || 0);
-        }
-      }
-    }
-    if (!hasAdminOverride) {
-      todayPosts = Math.max(todayPosts, sumP, wsPostSum);
-      todayGroupScans = Math.max(todayGroupScans, sumG);
-      todayMapsScans = Math.max(todayMapsScans, sumM);
-    }
+    const resolvedStats = resolveDailyTelemetryTotals(wsTel, todayVn, {
+      fallbackPosts: todayPosts,
+      fallbackGroups: todayGroupScans,
+      fallbackMaps: todayMapsScans,
+      dailyPostStatsSum: wsPostSum
+    });
+    todayPosts = resolvedStats.posts;
+    todayGroupScans = resolvedStats.groupScans;
+    todayMapsScans = resolvedStats.mapsScans;
     const activeToday = rawActiveToday || todayPosts > 0 || todayGroupScans > 0 || todayMapsScans > 0;
 
     // Tự động đối chiếu với ntd_workspaces để lấy số lượng Nick FB, Acc nuôi, Fanpage thực tế hiện có (cả tăng lẫn giảm)
@@ -1200,22 +1249,32 @@ export async function syncLocalTelemetryToSupabase(username, { isWebExtensionBri
     const hasLocalDailyActivity = curPostsLocal > 0 || curGroupsLocal > 0 || curMapsLocal > 0;
 
     let exactTotals = null;
-    // Cập nhật snapshot theo ngày VN & mã thiết bị vào dailyTelemetry (chống nhân đôi & tự động reset 0h)
+    const localDpsPosts = sumTodayPostsFromMap(store?.dailyPostStats, todayVn);
+    // Cập nhật snapshot theo ngày VN & mã thiết bị vào dailyTelemetry (chống nhân đôi & bảo vệ không bị tụt bài khi nâng cấp)
     if (!isWebExtensionBridged || hasLocalDailyActivity) {
       try {
         const devKey = await getTelemetryDeviceKey();
         const existingRows = await supabaseRequest(
-          `ntd_workspaces?owner_username=eq.${encodeURIComponent(u)}&data_key=eq.dailyTelemetry&select=payload`
+          `ntd_workspaces?owner_username=eq.${encodeURIComponent(u)}&data_key=in.(dailyTelemetry,dailyPostStats)&select=data_key,payload`
         ).catch(() => []);
-        let telPayload = (Array.isArray(existingRows) && existingRows[0]?.payload && existingRows[0].payload.date === todayVn)
-          ? { ...existingRows[0].payload, devices: { ...(existingRows[0].payload.devices || {}) } }
+        const telRow = Array.isArray(existingRows) ? existingRows.find(r => r?.data_key === 'dailyTelemetry') : null;
+        const dpsRow = Array.isArray(existingRows) ? existingRows.find(r => r?.data_key === 'dailyPostStats') : null;
+        const remoteDpsPosts = sumTodayPostsFromMap(dpsRow?.payload, todayVn);
+        const dpsFloorPosts = Math.max(localDpsPosts, remoteDpsPosts);
+
+        let telPayload = (telRow?.payload && telRow.payload.date === todayVn)
+          ? { ...telRow.payload, devices: { ...(telRow.payload.devices || {}) } }
           : { date: todayVn, devices: {} };
 
-        if (hasLocalDailyActivity || !telPayload.devices[devKey]) {
+        const prevDev = telPayload.devices[devKey];
+        if (hasLocalDailyActivity || !prevDev) {
+          const prevP = Math.max(0, Number(prevDev?.posts) || 0);
+          const prevG = Math.max(0, Number(prevDev?.groupScans) || 0);
+          const prevM = Math.max(0, Number(prevDev?.mapsScans) || 0);
           telPayload.devices[devKey] = {
-            posts: curPostsLocal,
-            groupScans: curGroupsLocal,
-            mapsScans: curMapsLocal,
+            posts: curPostsLocal >= prevP ? curPostsLocal : (prevP + deltaPosts),
+            groupScans: curGroupsLocal >= prevG ? curGroupsLocal : (prevG + deltaGroupScans),
+            mapsScans: curMapsLocal >= prevM ? curMapsLocal : (prevM + deltaMapsScans),
             updatedAt: new Date().toISOString()
           };
         }
@@ -1232,22 +1291,14 @@ export async function syncLocalTelemetryToSupabase(username, { isWebExtensionBri
           }])
         }).catch(() => {});
 
-        if (telPayload.adminOverride && telPayload.adminOverride.date === todayVn) {
-          exactTotals = {
-            exactPosts: Math.max(0, Number(telPayload.adminOverride.posts) || 0),
-            exactGroupScans: Math.max(0, Number(telPayload.adminOverride.groupScans) || 0),
-            exactMapsScans: Math.max(0, Number(telPayload.adminOverride.mapsScans) || 0)
-          };
-        } else {
-          let sumP = 0, sumG = 0, sumM = 0;
-          for (const d of Object.values(telPayload.devices)) {
-            if (!d || typeof d !== 'object') continue;
-            sumP += Math.max(0, Number(d.posts) || 0);
-            sumG += Math.max(0, Number(d.groupScans) || 0);
-            sumM += Math.max(0, Number(d.mapsScans) || 0);
-          }
-          exactTotals = { exactPosts: sumP, exactGroupScans: sumG, exactMapsScans: sumM };
-        }
+        const resolved = resolveDailyTelemetryTotals(telPayload, todayVn, {
+          dailyPostStatsSum: dpsFloorPosts
+        });
+        exactTotals = {
+          exactPosts: resolved.posts,
+          exactGroupScans: resolved.groupScans,
+          exactMapsScans: resolved.mapsScans
+        };
       } catch (_) {}
     }
 
@@ -1368,18 +1419,39 @@ export async function supabaseResetUserAccountCounts(username, fbCount = 0, fanp
     }).catch(() => {});
   }
 
-  // Nếu Admin chỉnh sửa số liệu trong ngày (Bài hôm nay, Quét nhóm, Quét Maps) -> lưu đè vào dailyTelemetry của ngày hôm nay
-  if (extraStats.today_posts !== undefined || extraStats.today_group_scans !== undefined || extraStats.today_maps_scans !== undefined) {
+  // Chỉ ghi adminOverride khi Admin thực sự điều chỉnh số liệu trong ngày, vẫn giữ lại devices & baseline để không khóa bài mới phát sinh sau đó
+  const shouldOverrideDaily = extraStats.overrideDailyStats !== false && (
+    extraStats.today_posts !== undefined ||
+    extraStats.today_group_scans !== undefined ||
+    extraStats.today_maps_scans !== undefined
+  );
+  if (shouldOverrideDaily) {
     try {
       const todayVn = getVietnamDateStr();
+      const existingRows = await supabaseRequest(
+        `ntd_workspaces?owner_username=eq.${encodeURIComponent(u)}&data_key=in.(dailyTelemetry,dailyPostStats)&select=data_key,payload`
+      ).catch(() => []);
+      const telRow = Array.isArray(existingRows) ? existingRows.find(r => r?.data_key === 'dailyTelemetry') : null;
+      const dpsRow = Array.isArray(existingRows) ? existingRows.find(r => r?.data_key === 'dailyPostStats') : null;
+      const existingTel = (telRow?.payload && telRow.payload.date === todayVn)
+        ? { ...telRow.payload, devices: { ...(telRow.payload.devices || {}) } }
+        : { date: todayVn, devices: {} };
+      const { sumP, sumG, sumM } = sumTelemetryDevices(existingTel);
+      const baselineDps = sumTodayPostsFromMap(dpsRow?.payload, todayVn);
+
       const telPayload = {
+        ...existingTel,
         date: todayVn,
-        devices: {},
         adminOverride: {
           date: todayVn,
           posts: Math.max(0, Number(extraStats.today_posts ?? 0) || 0),
           groupScans: Math.max(0, Number(extraStats.today_group_scans ?? 0) || 0),
-          mapsScans: Math.max(0, Number(extraStats.today_maps_scans ?? 0) || 0)
+          mapsScans: Math.max(0, Number(extraStats.today_maps_scans ?? 0) || 0),
+          baselineSumP: sumP,
+          baselineGroupScans: sumG,
+          baselineMapsScans: sumM,
+          baselineDps,
+          updatedAt: new Date().toISOString()
         }
       };
       await supabaseRequest(`ntd_workspaces?on_conflict=${encodeURIComponent('owner_username,data_key')}`, {
@@ -1389,7 +1461,7 @@ export async function supabaseResetUserAccountCounts(username, fbCount = 0, fanp
           owner_username: u,
           data_key: 'dailyTelemetry',
           payload: telPayload,
-          item_count: 1,
+          item_count: Math.max(1, Object.keys(telPayload.devices || {}).length),
           updated_at: new Date().toISOString()
         }])
       }).catch(() => {});

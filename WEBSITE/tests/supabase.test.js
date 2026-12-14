@@ -38,7 +38,9 @@ const {
   supabaseListUsers,
   recordAccountDiffTombstones,
   pushLocalChangesToSupabase,
-  hydrateLocalFromSupabase
+  hydrateLocalFromSupabase,
+  supabaseResetUserAccountCounts,
+  syncLocalTelemetryToSupabase
 } = await import('../supabase.js');
 
 test('fetchSharedContentLibrary uses metadata check and avoids re-downloading payload when unchanged', async () => {
@@ -397,4 +399,110 @@ test('active Acc nuoi rate-limit isolation is preserved across stale local push 
   assert.equal(store.accounts[0].accountGroup, 'Acc nuôi');
   assert.equal(store.accounts[0].rateLimitRestricted, true);
   assert.equal(store.accounts[0].previousAccountGroup, 'Đăng Bài');
+});
+
+test('supabaseResetUserAccountCounts preserves devices, adds subsequent posts after adminOverride, and skips override when overrideDailyStats=false', async () => {
+  const vnToday = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+
+  let serverTel = {
+    date: vnToday,
+    devices: {
+      ext_1: { posts: 10, groupScans: 2, mapsScans: 5 }
+    }
+  };
+  let serverDps = {
+    acc_1: { date: vnToday, count: 10 }
+  };
+  let serverUserPosts = 10;
+
+  store = {
+    ntd_supabase_url: 'https://textwlxfxksdtnbzzzok.supabase.co',
+    ntd_supabase_key: 'sb_publishable_r6WLubmJTN-dRmSvAMQZ3Q_RW02M_WE',
+    machineId: '1',
+    dailyPostStats: { acc_1: { date: vnToday, count: 10 } },
+    dailyUserTelemetryLedger: {
+      date: vnToday,
+      posts: 0,
+      syncedPosts: 0,
+      groupScans: 0,
+      syncedGroupScans: 0,
+      mapsScans: 0,
+      syncedMapsScans: 0
+    }
+  };
+
+  mockHandler = async (url, opts) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    if (method === 'GET' && url.includes('ntd_workspaces?') && url.includes('owner_username=eq.')) {
+      return new Response(JSON.stringify([
+        { owner_username: 'dng_test', data_key: 'dailyTelemetry', payload: structuredClone(serverTel) },
+        { owner_username: 'dng_test', data_key: 'dailyPostStats', payload: structuredClone(serverDps) }
+      ]), { status: 200 });
+    }
+    if (method === 'GET' && url.includes('ntd_workspaces?')) {
+      return new Response(JSON.stringify([
+        { owner_username: 'dng_test', data_key: 'dailyTelemetry', payload: structuredClone(serverTel) },
+        { owner_username: 'dng_test', data_key: 'dailyPostStats', payload: structuredClone(serverDps) }
+      ]), { status: 200 });
+    }
+    if (method === 'POST' && url.includes('ntd_workspaces?')) {
+      const rows = JSON.parse(opts.body || '[]');
+      for (const r of rows) {
+        if (r.data_key === 'dailyTelemetry') serverTel = structuredClone(r.payload);
+      }
+      return new Response('[]', { status: 201 });
+    }
+    if (method === 'GET' && url.includes('ntd_users?select=*')) {
+      return new Response(JSON.stringify([{
+        username: 'dng_test',
+        password: 'x',
+        role: 'member',
+        expiry_date: '2030-01-01',
+        status: 'active',
+        last_login: new Date().toISOString(),
+        today_posts: serverUserPosts,
+        today_group_scans: 2,
+        today_maps_scans: 5
+      }]), { status: 200 });
+    }
+    if (method === 'GET' && url.includes('ntd_users?')) {
+      return new Response(JSON.stringify([{
+        username: 'dng_test',
+        last_login: new Date().toISOString(),
+        today_posts: serverUserPosts,
+        today_group_scans: 2,
+        today_maps_scans: 5
+      }]), { status: 200 });
+    }
+    if (method === 'PATCH' && url.includes('ntd_users?')) {
+      const body = JSON.parse(opts.body || '{}');
+      if (body.today_posts !== undefined) serverUserPosts = body.today_posts;
+      return new Response(JSON.stringify([{ username: 'dng_test', today_posts: serverUserPosts }]), { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  // 1. Editing only FB/Page counts (overrideDailyStats: false) must NOT set adminOverride
+  await supabaseResetUserAccountCounts('dng_test', 20, 3, false, { acc_nuoi_count: 1, overrideDailyStats: false });
+  assert.equal(serverTel.adminOverride, undefined);
+  assert.equal(serverTel.devices.ext_1.posts, 10);
+
+  // 2. Explicit adminOverride sets baselineSumP=10; new device post afterwards (+1) adds on top
+  await supabaseResetUserAccountCounts('dng_test', 20, 3, false, { today_posts: 2, today_group_scans: 2, today_maps_scans: 5, overrideDailyStats: true });
+  assert.equal(serverTel.adminOverride.posts, 2);
+  assert.equal(serverTel.adminOverride.baselineSumP, 10);
+  assert.equal(serverTel.devices.ext_1.posts, 10);
+
+  // Simulate device ext_1 posting 3 more posts after reinstall (ledger restarted at 3, delta=3)
+  store.dailyUserTelemetryLedger.posts = 3;
+  store.dailyUserTelemetryLedger.syncedPosts = 0;
+  await syncLocalTelemetryToSupabase('dng_test', { skipAccountCountsIfEmpty: true });
+  assert.equal(serverTel.devices.ext_1.posts, 13);
+  const usersAfter = await supabaseListUsers();
+  assert.equal(usersAfter[0].todayPosts, 5); // 2 (override) + (13 - 10) = 5
 });
