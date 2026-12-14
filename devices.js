@@ -15,35 +15,55 @@ import {
 
 let currentUser = null;
 let pollTimer = null;
+let _eventsBound = false;
+let _initialized = false;
+let _visibilityChecker = null;
+let _onStatsCallback = null;
 
 const $ = id => document.getElementById(id);
 
-async function initPage() {
+export async function initDevicesSection(options = {}) {
+  if (typeof options.isVisible === 'function') {
+    _visibilityChecker = options.isVisible;
+  }
+  if (typeof options.onStats === 'function') {
+    _onStatsCallback = options.onStats;
+  }
+
   try {
-    const lic = await checkCurrentLicense();
-    if (!lic || !lic.username) {
-      alert('Vui lòng đăng nhập để quản lý thiết bị.');
-      window.location.href = 'activate.html';
-      return;
+    if (!currentUser) {
+      const lic = await checkCurrentLicense();
+      if (!lic || !lic.username) {
+        alert('Vui lòng đăng nhập để quản lý thiết bị.');
+        window.location.href = 'activate.html';
+        return;
+      }
+      currentUser = lic.username.trim().toLowerCase();
     }
-    currentUser = lic.username.trim().toLowerCase();
 
-    bindEvents();
+    if (!_eventsBound) {
+      bindEvents();
+      _eventsBound = true;
+    }
 
-    // Khởi tạo remoteController nền (không chặn hiển thị bảng dữ liệu)
-    remoteController.init(currentUser).catch(err => {
-      console.warn('[Devices] Lỗi khởi tạo RemoteController:', err);
-    });
+    if (!_initialized) {
+      _initialized = true;
+      // Khởi tạo remoteController nền (không chặn hiển thị bảng dữ liệu)
+      remoteController.init(currentUser).catch(err => {
+        console.warn('[Devices] Lỗi khởi tạo RemoteController:', err);
+      });
+    }
 
-    await refreshData();
+    await refreshDevicesData();
 
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      refreshData();
+      if (_visibilityChecker && !_visibilityChecker()) return;
+      refreshDevicesData();
     }, 6000);
   } catch (err) {
-    console.error('[Devices] Lỗi khởi động trang thiết bị:', err);
+    console.error('[Devices] Lỗi khởi động mục thiết bị:', err);
     const tbody = $('devicesTableBody');
     if (tbody) {
       tbody.innerHTML = `
@@ -59,16 +79,17 @@ async function initPage() {
 
 function bindEvents() {
   $('btnRefreshAll')?.addEventListener('click', async () => {
-    $('btnRefreshAll').textContent = '⏳ Đang làm mới...';
-    await refreshData();
-    $('btnRefreshAll').textContent = '🔄 Làm mới dữ liệu';
+    const btn = $('btnRefreshAll');
+    if (btn) btn.textContent = '⏳ Đang làm mới...';
+    await refreshDevicesData();
+    if (btn) btn.textContent = '🔄 Làm mới dữ liệu';
   });
 
   $('btnStopAllGlobal')?.addEventListener('click', async () => {
     if (!confirm('Dừng toàn bộ tác vụ trên tất cả các máy tính của bạn?')) return;
     await remoteController.stopAllOnDevice('auto');
     alert('✅ Đã gửi lệnh dừng tới toàn bộ máy tính.');
-    await refreshData();
+    await refreshDevicesData();
   });
 
   $('btnClearLogsView')?.addEventListener('click', () => {
@@ -77,7 +98,7 @@ function bindEvents() {
   });
 }
 
-async function refreshData() {
+export async function refreshDevicesData() {
   if (!currentUser) {
     const lic = await checkCurrentLicense().catch(() => null);
     if (lic && lic.username) currentUser = lic.username.trim().toLowerCase();
@@ -90,12 +111,19 @@ async function refreshData() {
       supabaseListRemoteTasks(currentUser, { limit: 20 }).catch(() => [])
     ]);
 
-    renderKPIs(devices || [], tasks || []);
-    renderDevicesTable(devices || []);
-    renderTasksTable(tasks || []);
+    const devList = devices || [];
+    const taskList = tasks || [];
+    renderKPIs(devList, taskList);
+    renderDevicesTable(devList);
+    renderTasksTable(taskList);
+
+    if (_onStatsCallback) {
+      const onlineCount = devList.filter(d => d && d.isOnline).length;
+      _onStatsCallback({ total: devList.length, online: onlineCount, tasks: taskList.length });
+    }
 
     // Lấy log từ task đang chạy gần nhất nếu có (ưu tiên task đang running)
-    const list = Array.isArray(tasks) ? tasks : [];
+    const list = Array.isArray(taskList) ? taskList : [];
     const runningTask = list.find(t => t && t.status === 'running') || list.find(t => t && t.status === 'pending') || list[0];
     if (runningTask && runningTask.id) {
       const logs = await supabaseGetTaskLogs(runningTask.id, 25).catch(() => []);
@@ -104,6 +132,10 @@ async function refreshData() {
   } catch (err) {
     console.warn('[Devices] Lỗi làm mới dữ liệu:', err.message);
   }
+}
+
+async function refreshData() {
+  return refreshDevicesData();
 }
 
 function renderKPIs(devices, tasks) {
@@ -154,7 +186,7 @@ function renderDevicesTable(devices) {
       <tr>
         <td style="color:#64748b;font-weight:700">${idx + 1}</td>
         <td>
-          <div style="font-weight:800;color:#f8fafc;display:flex;align-items:center;gap:6px">
+          <div class="dev-cell-title" style="font-weight:800;display:flex;align-items:center;gap:6px">
             ${escapeHtml(dev.device_name || 'Máy tính NTD')}
             <button type="button" class="btn-act rename-dev-btn" data-id="${escapeHtml(devIdStr)}" data-name="${escapeHtml(dev.device_name || '')}" style="padding:2px 6px;font-size:11px" title="Đổi tên máy tính">✏️</button>
           </div>
@@ -163,7 +195,7 @@ function renderDevicesTable(devices) {
         <td><span style="color:#94a3b8;font-size:12px">v${escapeHtml(dev.ext_version || '0.4.4')}</span></td>
         <td><span class="status-pill ${statusPillClass}">${statusText}</span></td>
         <td><span style="color:#94a3b8;font-size:12px">${diffText}</span></td>
-        <td><span style="color:#cbd5e1;font-size:12px">${taskIdStr ? `Task #${escapeHtml(taskIdStr.slice(0, 8))}` : 'Không có'}</span></td>
+        <td><span class="dev-cell-sub" style="font-size:12px">${taskIdStr ? `Task #${escapeHtml(taskIdStr.slice(0, 8))}` : 'Không có'}</span></td>
         <td>
           <div style="display:flex;gap:6px">
             <button type="button" class="btn-act danger stop-dev-btn" data-id="${escapeHtml(devIdStr)}" style="font-size:11.5px;padding:4px 8px">⏹ Dừng máy</button>
@@ -229,11 +261,11 @@ function renderTasksTable(tasks) {
     return `
       <tr>
         <td><code style="color:#94a3b8;font-size:12px">${escapeHtml(taskIdStr.slice(0, 8))}</code></td>
-        <td style="font-weight:700;color:#f8fafc">${formatTaskType(t.task_type)}</td>
-        <td><span style="color:#cbd5e1;font-size:12px">${escapeHtml(devIdStr)}</span></td>
+        <td class="dev-cell-title" style="font-weight:700">${formatTaskType(t.task_type)}</td>
+        <td><span class="dev-cell-sub" style="font-size:12px">${escapeHtml(devIdStr)}</span></td>
         <td style="min-width:140px">
-          <div style="font-size:11.5px;color:#94a3b8;margin-bottom:2px">${percent}% - ${escapeHtml(prog.status_text || '')}</div>
-          <div style="width:100%;height:6px;background:#1e293b;border-radius:3px;overflow:hidden">
+          <div style="font-size:11.5px;color:var(--text-muted, #94a3b8);margin-bottom:2px">${percent}% - ${escapeHtml(prog.status_text || '')}</div>
+          <div class="dev-progress-track" style="width:100%;height:6px;background:rgba(148,163,184,0.2);border-radius:3px;overflow:hidden">
             <div style="width:${percent}%;height:100%;background:#38bdf8;border-radius:3px"></div>
           </div>
         </td>
@@ -326,9 +358,14 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-// Khởi chạy ngay lập tức nếu DOM đã sẵn sàng, hoặc lắng nghe DOMContentLoaded
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initPage);
-} else {
-  initPage();
+// Tự động khởi chạy khi mở trực tiếp trang devices.html
+const _isStandaloneDevicesPage = typeof window !== 'undefined' &&
+  window.location.pathname.toLowerCase().includes('device');
+
+if (_isStandaloneDevicesPage) {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => initDevicesSection());
+  } else {
+    initDevicesSection();
+  }
 }

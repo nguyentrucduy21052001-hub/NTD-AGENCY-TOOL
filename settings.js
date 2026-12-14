@@ -14,8 +14,73 @@ import {
   testZaloBot,
   setMapsPower
 } from './maps_notify.js';
+import { initDevicesSection, refreshDevicesData } from './devices.js';
 
 const $ = id => document.getElementById(id);
+let _activeSettingsTab = 'general';
+let _devicesInitialized = false;
+
+function setSettingsTab(tabName) {
+  const nextTab = tabName === 'devices' ? 'devices' : 'general';
+  _activeSettingsTab = nextTab;
+
+  const mainEl = $('settingsMain');
+  const btnGeneral = $('tabBtnGeneral');
+  const btnDevices = $('tabBtnDevices');
+  const panelGeneral = $('tabPanelGeneral');
+  const panelDevices = $('tabPanelDevices');
+
+  btnGeneral?.classList.toggle('active', nextTab === 'general');
+  btnDevices?.classList.toggle('active', nextTab === 'devices');
+  btnGeneral?.setAttribute('aria-selected', nextTab === 'general' ? 'true' : 'false');
+  btnDevices?.setAttribute('aria-selected', nextTab === 'devices' ? 'true' : 'false');
+  panelGeneral?.classList.toggle('active', nextTab === 'general');
+  panelDevices?.classList.toggle('active', nextTab === 'devices');
+  mainEl?.classList.toggle('settings-wide', nextTab === 'devices');
+
+  try {
+    const url = new URL(window.location.href);
+    if (nextTab === 'devices') {
+      url.searchParams.set('tab', 'devices');
+    } else {
+      url.searchParams.delete('tab');
+    }
+    window.history.replaceState({}, '', url.toString());
+  } catch (_) { }
+
+  if (nextTab === 'devices') {
+    if (!_devicesInitialized) {
+      _devicesInitialized = true;
+      initDevicesSection({
+        isVisible: () => _activeSettingsTab === 'devices',
+        onStats: ({ online, total }) => {
+          const pill = $('tabDevicesPill');
+          if (pill) {
+            pill.textContent = total > 0 ? `${online}/${total} Online` : 'Remote';
+          }
+        }
+      });
+    } else {
+      refreshDevicesData();
+    }
+  }
+}
+
+function initSettingsTabs() {
+  const btnGeneral = $('tabBtnGeneral');
+  const btnDevices = $('tabBtnDevices');
+  btnGeneral?.addEventListener('click', () => setSettingsTab('general'));
+  btnDevices?.addEventListener('click', () => setSettingsTab('devices'));
+
+  const params = new URLSearchParams(window.location.search);
+  const tabParam = (params.get('tab') || '').toLowerCase();
+  const hashVal = (window.location.hash || '').toLowerCase();
+  if (tabParam === 'devices' || hashVal === '#devices') {
+    setSettingsTab('devices');
+  } else {
+    setSettingsTab('general');
+  }
+}
 
 function setZaloStatus(msg, type = 'info') {
   const el = $('zaloStatus');
@@ -315,6 +380,7 @@ function initBackupAndRestore() {
 
 // ── 6. Khởi động trang Cài đặt ───────────────────────────────────────────────
 (async () => {
+  initSettingsTabs();
   initCollapsibleCards();
   setupZaloAndPowerEvents();
 

@@ -9,6 +9,13 @@
 import { logoutAccount, checkCurrentLicense } from './license.js';
 import { applyTheme, mountThemeToggle, getCurrentTheme } from './theme_toggle.js';
 import { initSyncModal } from './sync_helper.js';
+import {
+  WORKSPACES,
+  getWorkspaceConfig,
+  resolveActivePageKey,
+  resolveWorkspaceForPage,
+  getVisibleNavItems
+} from './workspace_nav.js';
 
 // 0. Khởi tạo Chế độ Ban đêm / Ban ngày & Nút chuyển đổi góc trên bên phải NGAY TỨC THÌ
 applyTheme(getCurrentTheme());
@@ -65,46 +72,27 @@ if (!activeLicense) {
     document.body.classList.add('sidebar-collapsed');
   }
 
-  // 2. Xác định trang hiện tại để highlight
+  // 2. Xác định trang hiện tại & phân hệ (Workspace) đang hoạt động
   const currentPath = window.location.pathname.toLowerCase();
-  let activeKey = 'panel';
-  if (currentPath.includes('group')) {
-    activeKey = 'groups';
-  } else if (currentPath.includes('warmup')) {
-    activeKey = 'warmup';
-  } else if (currentPath.includes('fanpage')) {
-    activeKey = 'fanpages';
-  } else if (currentPath.includes('account')) {
-    activeKey = 'accounts';
-  } else if (currentPath.includes('map')) {
-    activeKey = 'maps';
-  } else if (currentPath.includes('zalo')) {
-    activeKey = 'zalo';
-  } else if (currentPath.includes('setting')) {
-    activeKey = 'settings';
-  } else if (currentPath.includes('manage')) {
-    activeKey = 'manage';
-  } else if (currentPath.includes('dashboard')) {
-    activeKey = 'dashboard';
-  } else if (currentPath.includes('device')) {
-    activeKey = 'devices';
-  } else if (currentPath.includes('panel') || currentPath === '/' || currentPath === '') {
-    activeKey = 'panel';
-  }
+  const activeKey = resolveActivePageKey(currentPath);
+  const storedWorkspace = localStorage.getItem('ntd_active_workspace') || 'facebook';
+  let currentWorkspaceId = resolveWorkspaceForPage(activeKey, storedWorkspace);
+  try {
+    localStorage.setItem('ntd_active_workspace', currentWorkspaceId);
+  } catch (_) { }
+  const activeWorkspace = getWorkspaceConfig(currentWorkspaceId);
 
   // 3. URLs tương ứng của các mục
   const urlHome = chrome.runtime?.getURL ? chrome.runtime.getURL('panel.html') : 'panel.html';
   const urlPanel = chrome.runtime?.getURL ? chrome.runtime.getURL('panel.html') : 'panel.html';
   const urlGroups = chrome.runtime?.getURL ? chrome.runtime.getURL('groups.html') : 'groups.html';
   const urlAccounts = chrome.runtime?.getURL ? chrome.runtime.getURL('accounts.html') : 'accounts.html';
-  const urlDevices = chrome.runtime?.getURL ? chrome.runtime.getURL('devices.html') : 'devices.html';
   const urlWarmup = chrome.runtime?.getURL ? chrome.runtime.getURL('warmup.html') : 'warmup.html';
   const urlFanpages = chrome.runtime?.getURL ? chrome.runtime.getURL('fanpages.html') : 'fanpages.html';
   const urlMaps = chrome.runtime?.getURL ? chrome.runtime.getURL('maps.html') : 'maps.html';
   const urlZalo = chrome.runtime?.getURL ? chrome.runtime.getURL('zalo.html') : 'zalo.html';
   const urlSettings = chrome.runtime?.getURL ? chrome.runtime.getURL('settings.html') : 'settings.html';
   const urlManage = chrome.runtime?.getURL ? chrome.runtime.getURL('manage.html') : 'manage.html';
-  const urlDashboard = chrome.runtime?.getURL ? chrome.runtime.getURL('dashboard.html') : 'dashboard.html';
 
   // 4. Kiểm tra quyền Admin & Giao diện Dark / Light để áp dụng style hòa hợp
   const uName = (activeLicense?.username || '').toLowerCase();
@@ -123,6 +111,19 @@ if (!activeLicense) {
   const daysLeft = activeLicense?.daysLeft !== undefined ? activeLicense.daysLeft : (expDateObj ? Math.ceil((expDateObj - new Date()) / 86400000) : 0);
   const daysText = daysLeft > 0 ? `còn ${daysLeft} ngày` : 'Hết hạn';
 
+  // 4c. Cấu hình hiển thị ban đầu theo phân hệ đang chọn
+  const initialNavPlan = getVisibleNavItems(currentWorkspaceId, isAdmin);
+  const isItemVisible = (key) => initialNavPlan.primaryKeys.includes(key);
+  const workspacePopoverItemsHtml = WORKSPACES.map(ws => `
+    <button type="button" class="ntd-ws-option ${ws.id === currentWorkspaceId ? 'active' : ''}" data-ws-id="${ws.id}" role="menuitemradio" aria-checked="${ws.id === currentWorkspaceId ? 'true' : 'false'}">
+      <div class="ntd-ws-opt-main">
+        <span class="ntd-ws-opt-title">${ws.label}</span>
+        <span class="ntd-ws-opt-desc">${ws.description}</span>
+      </div>
+      <span class="ntd-ws-opt-check" aria-hidden="true">✓</span>
+    </button>
+  `).join('');
+
   // 5. Template HTML của Sidebar
   const sidebarHtml = `
   <aside id="ntdRightSidebar" class="${isDarkPage ? 'theme-dark' : ''}" aria-label="Thanh điều hướng chính">
@@ -132,7 +133,7 @@ if (!activeLicense) {
         <div class="ntd-sb-logo">NTD</div>
         <div class="ntd-sb-brand-info">
           <span class="ntd-sb-brand-name">NTD Agency</span>
-          <span class="ntd-sb-brand-tag">Điều hướng</span>
+          <span class="ntd-sb-brand-tag">Hệ thống điều hành</span>
         </div>
       </a>
       <button type="button" class="ntd-sb-toggle-btn" id="ntdSbToggleBtn" data-tooltip="${isCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}" aria-label="Thu gọn hoặc mở rộng menu">
@@ -142,13 +143,13 @@ if (!activeLicense) {
       </button>
     </div>
 
-    <!-- Section Label -->
-    <div class="ntd-sb-section-label">Menu chức năng</div>
-
-    <!-- Navigation List (7 mục chính) -->
+    <!-- Navigation List (Hiển thị theo Phân hệ đang chọn + Hệ thống cố định) -->
     <nav class="ntd-sb-nav" role="navigation">
-      <!-- Mục 1: Đăng bài -->
-      <a href="${urlPanel}" data-page="panel.html" class="ntd-sb-item ${activeKey === 'panel' ? 'active' : ''}" id="sbItemPanel" data-tooltip="Đăng bài">
+      <!-- Nhóm 1: Tính năng theo Phân hệ (Facebook / Zalo / Data) -->
+      <div class="ntd-sb-section-label" id="ntdSbWorkspaceLabel">${activeWorkspace.sectionTitle}</div>
+
+      <!-- [Facebook] Đăng bài -->
+      <a href="${urlPanel}" data-page="panel.html" data-nav-key="panel" data-workspace="facebook" class="ntd-sb-item ${activeKey === 'panel' ? 'active' : ''} ${isItemVisible('panel') ? '' : 'ntd-sb-hidden'}" id="sbItemPanel" data-tooltip="Đăng bài" ${isItemVisible('panel') ? '' : 'hidden'} style="display:${isItemVisible('panel') ? 'flex' : 'none'}">
         <div class="ntd-sb-item-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="22" y1="2" x2="11" y2="13"></line>
@@ -161,8 +162,8 @@ if (!activeLicense) {
         <span class="ntd-sb-item-badge" id="sbBadgePanel" style="display:none"></span>
       </a>
 
-      <!-- Mục 2: Quản lý tài khoản cá nhân -->
-      <a href="${urlAccounts}" data-page="accounts.html" class="ntd-sb-item ${activeKey === 'accounts' ? 'active' : ''}" id="sbItemAccounts" data-tooltip="Quản lý tài khoản cá nhân">
+      <!-- [Facebook] Quản lý tài khoản -->
+      <a href="${urlAccounts}" data-page="accounts.html" data-nav-key="accounts" data-workspace="facebook" class="ntd-sb-item ${activeKey === 'accounts' ? 'active' : ''} ${isItemVisible('accounts') ? '' : 'ntd-sb-hidden'}" id="sbItemAccounts" data-tooltip="Quản lý tài khoản" ${isItemVisible('accounts') ? '' : 'hidden'} style="display:${isItemVisible('accounts') ? 'flex' : 'none'}">
         <div class="ntd-sb-item-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
@@ -175,23 +176,8 @@ if (!activeLicense) {
         <span class="ntd-sb-item-badge" id="sbBadgeAccounts" style="display:none">0</span>
       </a>
 
-      <!-- Mục: Quản lý thiết bị máy tính (Remote Control) -->
-      <a href="${urlDevices}" data-page="devices.html" class="ntd-sb-item ${activeKey === 'devices' ? 'active' : ''}" id="sbItemDevices" data-tooltip="Quản lý thiết bị máy tính &amp; Điều khiển từ xa">
-        <div class="ntd-sb-item-icon" style="color:#38bdf8">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-            <line x1="8" y1="21" x2="16" y2="21"></line>
-            <line x1="12" y1="17" x2="12" y2="21"></line>
-          </svg>
-        </div>
-        <div class="ntd-sb-item-content">
-          <span class="ntd-sb-item-title">Quản lý thiết bị</span>
-        </div>
-        <span class="ntd-sb-item-badge" id="sbBadgeDevices" style="display:inline-flex;background:rgba(56,189,248,0.15);color:#38bdf8;border:1px solid rgba(56,189,248,0.3)">Remote</span>
-      </a>
-
-      <!-- Mục 3: Nuôi tài khoản Facebook -->
-      <a href="${urlWarmup}" data-page="warmup.html" class="ntd-sb-item ${activeKey === 'warmup' ? 'active' : ''}" id="sbItemWarmup" data-tooltip="Nuôi tài khoản Facebook (Tương tác tự động)">
+      <!-- [Facebook] Nuôi tài khoản -->
+      <a href="${urlWarmup}" data-page="warmup.html" data-nav-key="warmup" data-workspace="facebook" class="ntd-sb-item ${activeKey === 'warmup' ? 'active' : ''} ${isItemVisible('warmup') ? '' : 'ntd-sb-hidden'}" id="sbItemWarmup" data-tooltip="Nuôi tài khoản Facebook" ${isItemVisible('warmup') ? '' : 'hidden'} style="display:${isItemVisible('warmup') ? 'flex' : 'none'}">
         <div class="ntd-sb-item-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"></path>
@@ -203,8 +189,8 @@ if (!activeLicense) {
         <span class="ntd-sb-item-badge" id="sbBadgeWarmup" style="display:none">Auto</span>
       </a>
 
-      <!-- Mục 4: Quản lý Fanpage -->
-      <a href="${urlFanpages}" data-page="fanpages.html" class="ntd-sb-item ${activeKey === 'fanpages' ? 'active' : ''}" id="sbItemFanpages" data-tooltip="Quản lý Fanpage">
+      <!-- [Facebook] Quản lý Fanpage -->
+      <a href="${urlFanpages}" data-page="fanpages.html" data-nav-key="fanpages" data-workspace="facebook" class="ntd-sb-item ${activeKey === 'fanpages' ? 'active' : ''} ${isItemVisible('fanpages') ? '' : 'ntd-sb-hidden'}" id="sbItemFanpages" data-tooltip="Quản lý Fanpage" ${isItemVisible('fanpages') ? '' : 'hidden'} style="display:${isItemVisible('fanpages') ? 'flex' : 'none'}">
         <div class="ntd-sb-item-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path>
@@ -217,8 +203,8 @@ if (!activeLicense) {
         <span class="ntd-sb-item-badge" id="sbBadgeFanpages" style="display:none">0</span>
       </a>
 
-      <!-- Mục 5: Quản lý danh sách nhóm -->
-      <a href="${urlGroups}" data-page="groups.html" class="ntd-sb-item ${activeKey === 'groups' ? 'active' : ''}" id="sbItemGroups" data-tooltip="Quản lý nhóm">
+      <!-- [Facebook] Quản lý nhóm -->
+      <a href="${urlGroups}" data-page="groups.html" data-nav-key="groups" data-workspace="facebook" class="ntd-sb-item ${activeKey === 'groups' ? 'active' : ''} ${isItemVisible('groups') ? '' : 'ntd-sb-hidden'}" id="sbItemGroups" data-tooltip="Quản lý nhóm" ${isItemVisible('groups') ? '' : 'hidden'} style="display:${isItemVisible('groups') ? 'flex' : 'none'}">
         <div class="ntd-sb-item-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
@@ -232,22 +218,8 @@ if (!activeLicense) {
         <span class="ntd-sb-item-badge" id="sbBadgeGroups" style="display:none">0</span>
       </a>
 
-      <!-- Mục 6: Quét data -->
-      <a href="${urlMaps}" data-page="maps.html" class="ntd-sb-item ${activeKey === 'maps' ? 'active' : ''}" id="sbItemMaps" data-tooltip="Quét data">
-        <div class="ntd-sb-item-icon">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="11" cy="11" r="8"></circle>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          </svg>
-        </div>
-        <div class="ntd-sb-item-content">
-          <span class="ntd-sb-item-title">Quét data</span>
-        </div>
-        <span class="ntd-sb-item-badge" id="sbBadgeMaps" style="display:none">0</span>
-      </a>
-
-      <!-- Mục 6b: Quản lý Zalo -->
-      <a href="${urlZalo}" data-page="zalo.html" class="ntd-sb-item ${activeKey === 'zalo' ? 'active' : ''}" id="sbItemZalo" data-tooltip="Quản lý Zalo &amp; Sim Trắng">
+      <!-- [Zalo] Quản lý Zalo -->
+      <a href="${urlZalo}" data-page="zalo.html" data-nav-key="zalo" data-workspace="zalo" class="ntd-sb-item ${activeKey === 'zalo' ? 'active' : ''} ${isItemVisible('zalo') ? '' : 'ntd-sb-hidden'}" id="sbItemZalo" data-tooltip="Quản lý Zalo &amp; Sim Trắng" ${isItemVisible('zalo') ? '' : 'hidden'} style="display:${isItemVisible('zalo') ? 'flex' : 'none'}">
         <div class="ntd-sb-item-icon" style="color:#0068ff">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
@@ -260,8 +232,26 @@ if (!activeLicense) {
         <span class="ntd-sb-item-badge" id="sbBadgeZalo" style="display:inline-flex;background:rgba(0,104,255,0.16);color:#3b82f6;border:1px solid rgba(59,130,246,0.35)">Hub</span>
       </a>
 
-      <!-- Mục 7: Cài đặt -->
-      <a href="${urlSettings}" data-page="settings.html" class="ntd-sb-item ${activeKey === 'settings' ? 'active' : ''}" id="sbItemSettings" data-tooltip="Cài đặt hệ thống">
+      <!-- [Data] Quét data -->
+      <a href="${urlMaps}" data-page="maps.html" data-nav-key="maps" data-workspace="data" class="ntd-sb-item ${activeKey === 'maps' ? 'active' : ''} ${isItemVisible('maps') ? '' : 'ntd-sb-hidden'}" id="sbItemMaps" data-tooltip="Quét data" ${isItemVisible('maps') ? '' : 'hidden'} style="display:${isItemVisible('maps') ? 'flex' : 'none'}">
+        <div class="ntd-sb-item-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+        </div>
+        <div class="ntd-sb-item-content">
+          <span class="ntd-sb-item-title">Quét data</span>
+        </div>
+        <span class="ntd-sb-item-badge" id="sbBadgeMaps" style="display:none">0</span>
+      </a>
+
+      <!-- Nhóm 2: Hệ thống (Luôn hiển thị ở mọi phân hệ) -->
+      <div class="ntd-sb-section-divider"></div>
+      <div class="ntd-sb-section-label">HỆ THỐNG</div>
+
+      <!-- Cài đặt (Bao gồm Cài đặt hệ thống & Quản lý thiết bị) -->
+      <a href="${urlSettings}" data-page="settings.html" data-nav-key="settings" class="ntd-sb-item ${(activeKey === 'settings' || activeKey === 'devices') ? 'active' : ''}" id="sbItemSettings" data-tooltip="Cài đặt &amp; Quản lý thiết bị">
         <div class="ntd-sb-item-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
@@ -274,8 +264,8 @@ if (!activeLicense) {
         <span class="ntd-sb-item-badge" id="sbBadgeSettings" style="display:none"></span>
       </a>
 
-      <!-- Mục 8: Quản trị & Phân quyền (CHỈ DÀNH CHO ADMIN) -->
-      <a href="${urlManage}" data-page="manage.html" class="ntd-sb-item ${activeKey === 'manage' ? 'active' : ''}" id="sbItemManage" data-tooltip="Quản trị &amp; Phân quyền" style="display:${isAdmin ? 'flex' : 'none'}">
+      <!-- Quản trị & Phân quyền (ADMIN - Xuất hiện đồng thời ở tất cả các phân hệ) -->
+      <a href="${urlManage}" data-page="manage.html" data-nav-key="manage" class="ntd-sb-item ${activeKey === 'manage' ? 'active' : ''} ${isAdmin ? '' : 'ntd-sb-hidden'}" id="sbItemManage" data-tooltip="Quản trị &amp; Phân quyền" ${isAdmin ? '' : 'hidden'} style="display:${isAdmin ? 'flex' : 'none'}">
         <div class="ntd-sb-item-icon" style="color:#f97316">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
@@ -288,8 +278,13 @@ if (!activeLicense) {
       </a>
     </nav>
 
-    <!-- Account & License Box (Cố định góc dưới thanh menu) -->
+    <!-- Account, Workspace Switcher Popover & Bottom Controls -->
     <div class="ntd-sb-account-box" id="ntdSbAccountBox">
+      <!-- Popover chuyển đổi phân hệ (Mở lên phía trên nút chuyển phân hệ) -->
+      <div class="ntd-ws-popover" id="ntdWorkspacePopover" role="menu" aria-label="Chọn phân hệ làm việc">
+        ${workspacePopoverItemsHtml}
+      </div>
+
       <!-- 1. Tên tài khoản & Hạn sử dụng -->
       <div class="ntd-sb-user-card" id="ntdSbUserCard" data-tooltip="Tài khoản: ${username} • Hạn dùng: ${expiryFormatted} (${daysText})">
         <div class="ntd-sb-user-avatar">
@@ -300,8 +295,8 @@ if (!activeLicense) {
         </div>
         <div class="ntd-sb-user-info">
           <div class="ntd-sb-user-name" id="ntdSbUsername" title="${username}">
-            <span>${username}</span>
-            ${isAdmin ? '<span style="font-size:9.5px;background:#ea580c;color:#fff;padding:1px 5px;border-radius:4px;font-weight:700;margin-left:4px">Admin</span>' : '<span style="font-size:9.5px;background:rgba(255,255,255,0.1);color:#94a3b8;padding:1px 5px;border-radius:4px;margin-left:4px">Thành viên</span>'}
+            <span class="ntd-sb-uname-text">${username}</span>
+            ${isAdmin ? '<span class="ntd-sb-role-tag admin">Admin</span>' : '<span class="ntd-sb-role-tag member">Thành viên</span>'}
           </div>
           <div class="ntd-sb-user-expiry" id="ntdSbExpiry">
             <span class="ntd-sb-expiry-date">Hạn: ${expiryFormatted}</span>
@@ -310,15 +305,25 @@ if (!activeLicense) {
         </div>
       </div>
 
-      <!-- 2. Nút Đăng xuất (phía dưới phần tên tài khoản và hạn sử dụng) -->
-      <button type="button" class="ntd-sb-logout-btn" id="ntdSbLogoutBtn" data-tooltip="Đăng xuất tài khoản">
-        <svg class="ntd-sb-logout-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-          <polyline points="16 17 21 12 16 7"></polyline>
-          <line x1="21" y1="12" x2="9" y2="12"></line>
-        </svg>
-        <span class="ntd-sb-logout-text">Đăng xuất</span>
-      </button>
+      <!-- 2. Hàng thao tác dưới cùng: Thoát + Nút chuyển phân hệ (Facebook / Zalo / Data) -->
+      <div class="ntd-sb-bottom-actions">
+        <button type="button" class="ntd-sb-logout-btn" id="ntdSbLogoutBtn" data-tooltip="Đăng xuất tài khoản">
+          <svg class="ntd-sb-logout-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+            <polyline points="16 17 21 12 16 7"></polyline>
+            <line x1="21" y1="12" x2="9" y2="12"></line>
+          </svg>
+          <span class="ntd-sb-logout-text">Thoát</span>
+        </button>
+
+        <button type="button" class="ntd-ws-switcher-btn" id="ntdWorkspaceBtn" aria-haspopup="menu" aria-expanded="false" data-tooltip="Chuyển phân hệ (${activeWorkspace.label})">
+          <svg class="ntd-ws-chevrons" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="7 15 12 20 17 15"></polyline>
+            <polyline points="7 9 12 4 17 9"></polyline>
+          </svg>
+          <span class="ntd-ws-btn-label" id="ntdWorkspaceBtnLabel">${activeWorkspace.label}</span>
+        </button>
+      </div>
     </div>
 
     <!-- Footer -->
@@ -432,6 +437,98 @@ if (!activeLicense) {
       });
     });
 
+    // ── Xử lý chuyển đổi Phân hệ (Facebook / Zalo / Data) ở góc dưới sidebar ──
+    const wsBtn = sidebarEl.querySelector('#ntdWorkspaceBtn');
+    const wsBtnLabel = sidebarEl.querySelector('#ntdWorkspaceBtnLabel');
+    const wsPopover = sidebarEl.querySelector('#ntdWorkspacePopover');
+    const wsLabelEl = sidebarEl.querySelector('#ntdSbWorkspaceLabel');
+
+    function closeWorkspacePopover() {
+      if (!wsPopover || !wsBtn) return;
+      wsPopover.classList.remove('open');
+      wsBtn.setAttribute('aria-expanded', 'false');
+    }
+
+    function applyWorkspaceSelection(nextWsId) {
+      const wsCfg = getWorkspaceConfig(nextWsId);
+      currentWorkspaceId = wsCfg.id;
+      try {
+        localStorage.setItem('ntd_active_workspace', wsCfg.id);
+      } catch (_) { }
+
+      if (wsLabelEl) wsLabelEl.textContent = wsCfg.sectionTitle;
+      if (wsBtnLabel) wsBtnLabel.textContent = wsCfg.label;
+      if (wsBtn) wsBtn.setAttribute('data-tooltip', `Chuyển phân hệ (${wsCfg.label})`);
+
+      const plan = getVisibleNavItems(wsCfg.id, isAdmin);
+      sidebarEl.querySelectorAll('.ntd-sb-item[data-workspace]').forEach(el => {
+        const key = el.getAttribute('data-nav-key');
+        const visible = plan.primaryKeys.includes(key);
+        el.classList.toggle('ntd-sb-hidden', !visible);
+        if (visible) {
+          el.removeAttribute('hidden');
+        } else {
+          el.setAttribute('hidden', '');
+        }
+        el.style.display = visible ? 'flex' : 'none';
+      });
+
+      if (wsPopover) {
+        wsPopover.querySelectorAll('.ntd-ws-option').forEach(opt => {
+          const isMatch = opt.getAttribute('data-ws-id') === wsCfg.id;
+          opt.classList.toggle('active', isMatch);
+          opt.setAttribute('aria-checked', isMatch ? 'true' : 'false');
+        });
+      }
+      return wsCfg;
+    }
+
+    if (wsBtn && wsPopover) {
+      wsBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const willOpen = !wsPopover.classList.contains('open');
+        wsPopover.classList.toggle('open', willOpen);
+        wsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      });
+
+      wsPopover.querySelectorAll('.ntd-ws-option').forEach(opt => {
+        opt.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const chosenId = opt.getAttribute('data-ws-id');
+          const wsCfg = applyWorkspaceSelection(chosenId);
+          closeWorkspacePopover();
+
+          const currentClean = window.location.pathname.toLowerCase();
+          const targetDefault = wsCfg.defaultPage;
+          const targetClean = targetDefault.replace(/\.html$/i, '');
+          const alreadyOnTargetWorkspace = wsCfg.itemKeys.some(k => {
+            if (k === 'panel' && (currentClean === '/' || currentClean === '' || currentClean.endsWith('/panel') || currentClean.includes('panel.html'))) return true;
+            return currentClean.includes(k);
+          });
+
+          if (!alreadyOnTargetWorkspace && !currentClean.includes(targetClean)) {
+            const targetUrl = chrome.runtime?.getURL ? chrome.runtime.getURL(targetDefault) : targetDefault;
+            window.location.href = targetUrl;
+          }
+        });
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!wsPopover.classList.contains('open')) return;
+        if (!wsPopover.contains(e.target) && !wsBtn.contains(e.target)) {
+          closeWorkspacePopover();
+        }
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && wsPopover.classList.contains('open')) {
+          closeWorkspacePopover();
+        }
+      });
+    }
+
     // ── Xử lý Đăng xuất tài khoản từ thanh menu ──────────────────────────────
     const logoutBtn = sidebarEl.querySelector('#ntdSbLogoutBtn');
     if (logoutBtn) {
@@ -455,8 +552,14 @@ if (!activeLicense) {
       const days = lic.daysLeft !== undefined ? lic.daysLeft : Math.ceil((expDate - new Date()) / 86400000);
       const formatted = lic.expiryFormatted || expDate.toLocaleDateString('vi-VN');
       const dText = days > 0 ? `còn ${days} ngày` : 'Hết hạn';
+      const uLow = (lic.username || '').toLowerCase();
+      const licIsAdmin = (lic.role || '').toLowerCase() === 'admin' ||
+        uLow.startsWith('nguyentrucduy') ||
+        ['admin', 'admin_test'].includes(uLow);
       if (uEl) {
-        uEl.textContent = lic.username;
+        uEl.innerHTML = `<span class="ntd-sb-uname-text"></span>${licIsAdmin ? '<span class="ntd-sb-role-tag admin">Admin</span>' : '<span class="ntd-sb-role-tag member">Thành viên</span>'}`;
+        const nameSpan = uEl.querySelector('.ntd-sb-uname-text');
+        if (nameSpan) nameSpan.textContent = lic.username;
         uEl.title = lic.username;
       }
       if (eEl) {
@@ -487,6 +590,12 @@ if (!activeLicense) {
             ['admin', 'admin_test'].includes(uN);
           const manageItem = document.getElementById('sbItemManage');
           if (manageItem) {
+            manageItem.classList.toggle('ntd-sb-hidden', !isNowAdmin);
+            if (isNowAdmin) {
+              manageItem.removeAttribute('hidden');
+            } else {
+              manageItem.setAttribute('hidden', '');
+            }
             manageItem.style.display = isNowAdmin ? 'flex' : 'none';
           }
         }

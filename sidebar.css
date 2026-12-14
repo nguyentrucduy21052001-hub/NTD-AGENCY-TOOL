@@ -232,6 +232,21 @@ body.sidebar-collapsed .ntd-sb-section-label {
   overflow: hidden;
 }
 
+.ntd-sb-nav .ntd-sb-section-label {
+  padding: 6px 8px 4px;
+}
+
+.ntd-sb-section-divider {
+  height: 1px;
+  background: var(--sb-border);
+  margin: 8px 6px 4px;
+  flex-shrink: 0;
+}
+
+body.sidebar-collapsed .ntd-sb-section-divider {
+  margin: 6px 10px;
+}
+
 /* ── Navigation List ── */
 .ntd-sb-nav {
   flex: 1;
@@ -396,7 +411,13 @@ body.sidebar-collapsed .ntd-sb-nav {
   width: 100% !important;
 }
 
-body.sidebar-collapsed .ntd-sb-item {
+.ntd-sb-item.ntd-sb-hidden,
+body.sidebar-collapsed .ntd-sb-item.ntd-sb-hidden,
+body.has-sidebar .ntd-sb-item.ntd-sb-hidden {
+  display: none !important;
+}
+
+body.sidebar-collapsed .ntd-sb-item:not(.ntd-sb-hidden) {
   width: 44px !important;
   height: 44px !important;
   min-width: 44px !important;
@@ -517,6 +538,8 @@ body.sidebar-collapsed .ntd-sb-item::before {
 
 /* ── Account & License Section (Ghim cố định ở góc dưới thanh menu) ── */
 .ntd-sb-account-box {
+  position: relative;
+  overflow: visible;
   padding: 10px 12px 10px;
   border-top: 1px solid var(--sb-border);
   background: rgba(237, 107, 34, 0.03);
@@ -602,13 +625,38 @@ body.sidebar-collapsed .ntd-sb-item::before {
 }
 
 .ntd-sb-user-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 12.5px;
   font-weight: 700;
   color: var(--sb-text);
+  line-height: 1.25;
+}
+
+.ntd-sb-uname-text {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 1.25;
+  min-width: 0;
+}
+
+.ntd-sb-role-tag {
+  font-size: 9.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.ntd-sb-role-tag.admin {
+  background: #ea580c;
+  color: #ffffff;
+}
+
+.ntd-sb-role-tag.member {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--sb-text-muted);
 }
 
 .ntd-sb-user-expiry {
@@ -653,14 +701,23 @@ body.sidebar-collapsed .ntd-sb-item::before {
   color: #f87171;
 }
 
-/* Logout Button (Dưới phần tên tài khoản và hạn sử dụng) */
-.ntd-sb-logout-btn {
-  width: 100%;
+/* Bottom Dual Row: Thoát + Chuyển Phân Hệ (↕ Facebook / Zalo / Data) */
+.ntd-sb-bottom-actions {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+/* Logout Button (Trái: Thoát) */
+.ntd-sb-logout-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 6.5px 12px;
+  gap: 5px;
+  padding: 7px 11px;
   background: transparent;
   border: 1px solid #fecaca;
   border-radius: 9px;
@@ -670,6 +727,7 @@ body.sidebar-collapsed .ntd-sb-item::before {
   cursor: pointer;
   transition: all 0.18s ease;
   outline: none;
+  font-family: inherit;
 }
 
 .ntd-sb-logout-btn:hover {
@@ -685,8 +743,9 @@ body.sidebar-collapsed .ntd-sb-item::before {
 
 #ntdRightSidebar.theme-dark .ntd-sb-logout-btn,
 #ntdSidebar.theme-dark .ntd-sb-logout-btn {
-  border-color: rgba(239, 68, 68, 0.35);
-  color: #fca5a5;
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(239, 68, 68, 0.28);
+  color: #cbd5e1;
 }
 
 #ntdRightSidebar.theme-dark .ntd-sb-logout-btn:hover,
@@ -700,6 +759,184 @@ body.sidebar-collapsed .ntd-sb-item::before {
   width: 14px;
   height: 14px;
   flex-shrink: 0;
+}
+
+/* Workspace Switcher Pill Button (Phải: ↕ Facebook / Zalo / Data) */
+.ntd-ws-switcher-btn {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: #fff7ed;
+  border: 1.5px solid #fb923c;
+  color: #c2410c;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  outline: none;
+  font-family: inherit;
+}
+
+.ntd-ws-switcher-btn:hover,
+.ntd-ws-switcher-btn[aria-expanded="true"] {
+  background: #ffedd5;
+  border-color: #ea580c;
+  box-shadow: 0 2px 8px rgba(234, 88, 12, 0.18);
+}
+
+#ntdRightSidebar.theme-dark .ntd-ws-switcher-btn,
+#ntdSidebar.theme-dark .ntd-ws-switcher-btn {
+  background: rgba(37, 99, 235, 0.18);
+  border: 1.5px solid rgba(96, 165, 250, 0.65);
+  color: #e2e8f0;
+}
+
+#ntdRightSidebar.theme-dark .ntd-ws-switcher-btn:hover,
+#ntdSidebar.theme-dark .ntd-ws-switcher-btn:hover,
+#ntdRightSidebar.theme-dark .ntd-ws-switcher-btn[aria-expanded="true"],
+#ntdSidebar.theme-dark .ntd-ws-switcher-btn[aria-expanded="true"] {
+  background: rgba(37, 99, 235, 0.34);
+  border-color: #60a5fa;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.3);
+}
+
+.ntd-ws-chevrons {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+
+.ntd-ws-btn-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Upward Floating Workspace Switcher Popover */
+.ntd-ws-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 10px;
+  right: 10px;
+  z-index: 10050;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ntd-ws-popover.open {
+  display: flex;
+  animation: ntdWsPopUp 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes ntdWsPopUp {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+#ntdRightSidebar.theme-dark .ntd-ws-popover,
+#ntdSidebar.theme-dark .ntd-ws-popover {
+  background: #0d172a;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.ntd-ws-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #0f172a;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  font-family: inherit;
+}
+
+.ntd-ws-option:hover {
+  background: #f1f5f9;
+}
+
+.ntd-ws-option.active {
+  background: #fff7ed;
+  border-color: #fdba74;
+}
+
+#ntdRightSidebar.theme-dark .ntd-ws-option,
+#ntdSidebar.theme-dark .ntd-ws-option {
+  color: #e2e8f0;
+}
+
+#ntdRightSidebar.theme-dark .ntd-ws-option:hover,
+#ntdSidebar.theme-dark .ntd-ws-option:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+#ntdRightSidebar.theme-dark .ntd-ws-option.active,
+#ntdSidebar.theme-dark .ntd-ws-option.active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.4);
+  color: #ffffff;
+}
+
+.ntd-ws-opt-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ntd-ws-opt-title {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.ntd-ws-opt-desc {
+  font-size: 10.5px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#ntdRightSidebar.theme-dark .ntd-ws-opt-desc,
+#ntdSidebar.theme-dark .ntd-ws-opt-desc {
+  color: #94a3b8;
+}
+
+.ntd-ws-opt-check {
+  font-size: 13px;
+  font-weight: 900;
+  color: #ea580c;
+  opacity: 0;
+  flex-shrink: 0;
+}
+
+#ntdRightSidebar.theme-dark .ntd-ws-opt-check,
+#ntdSidebar.theme-dark .ntd-ws-opt-check {
+  color: #60a5fa;
+}
+
+.ntd-ws-option.active .ntd-ws-opt-check {
+  opacity: 1;
 }
 
 /* ── Khi Sidebar Thu Gọn (Collapsed Mode) ── */
@@ -725,9 +962,32 @@ body.sidebar-collapsed .ntd-sb-user-info {
   display: none !important;
 }
 
+body.sidebar-collapsed .ntd-sb-bottom-actions {
+  flex-direction: column-reverse;
+  gap: 6px;
+}
+
+body.sidebar-collapsed .ntd-ws-switcher-btn {
+  width: 38px;
+  height: 32px;
+  padding: 0;
+  flex: none;
+}
+
+body.sidebar-collapsed .ntd-ws-btn-label {
+  display: none !important;
+}
+
+body.sidebar-collapsed .ntd-ws-popover {
+  left: calc(100% + 10px);
+  right: auto;
+  bottom: 8px;
+  width: 230px;
+}
+
 body.sidebar-collapsed .ntd-sb-logout-btn {
   padding: 6px 0;
-  width: 36px;
+  width: 38px;
   height: 32px;
   border-radius: 8px;
   justify-content: center;
@@ -798,8 +1058,8 @@ body.sidebar-collapsed .ntd-sb-footer .ntd-sb-status-text {
     width: 100% !important;
   }
 
-  body.has-sidebar:not(.sidebar-mobile-open) .ntd-sb-item,
-  body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-sb-item {
+  body.has-sidebar:not(.sidebar-mobile-open) .ntd-sb-item:not(.ntd-sb-hidden),
+  body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-sb-item:not(.ntd-sb-hidden) {
     width: 44px !important;
     height: 44px !important;
     min-width: 44px !important;
@@ -813,6 +1073,11 @@ body.sidebar-collapsed .ntd-sb-footer .ntd-sb-status-text {
     border-radius: 12px !important;
     box-sizing: border-box !important;
     transform: none !important;
+  }
+
+  body.has-sidebar:not(.sidebar-mobile-open) .ntd-sb-item.ntd-sb-hidden,
+  body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-sb-item.ntd-sb-hidden {
+    display: none !important;
   }
 
   body.has-sidebar:not(.sidebar-mobile-open) .ntd-sb-item.active,
@@ -853,6 +1118,12 @@ body.sidebar-collapsed .ntd-sb-footer .ntd-sb-status-text {
   body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-sb-item-title,
   body.has-sidebar:not(.sidebar-mobile-open) .ntd-sb-section-label,
   body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-sb-section-label,
+  body.has-sidebar:not(.sidebar-mobile-open) .ntd-sb-user-info,
+  body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-sb-user-info,
+  body.has-sidebar:not(.sidebar-mobile-open) .ntd-sb-logout-text,
+  body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-sb-logout-text,
+  body.has-sidebar:not(.sidebar-mobile-open) .ntd-ws-btn-label,
+  body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-ws-btn-label,
   body.has-sidebar:not(.sidebar-mobile-open) .ntd-sb-version,
   body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-sb-version {
     display: none !important;
@@ -863,6 +1134,37 @@ body.sidebar-collapsed .ntd-sb-footer .ntd-sb-status-text {
     margin: 0 !important;
     padding: 0 !important;
     overflow: hidden !important;
+  }
+
+  body.has-sidebar:not(.sidebar-mobile-open) .ntd-sb-account-box,
+  body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-sb-account-box {
+    padding: 8px 6px !important;
+    align-items: center !important;
+  }
+
+  body.has-sidebar:not(.sidebar-mobile-open) .ntd-sb-bottom-actions,
+  body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-sb-bottom-actions {
+    flex-direction: column-reverse !important;
+    gap: 6px !important;
+  }
+
+  body.has-sidebar:not(.sidebar-mobile-open) .ntd-ws-switcher-btn,
+  body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-ws-switcher-btn,
+  body.has-sidebar:not(.sidebar-mobile-open) .ntd-sb-logout-btn,
+  body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-sb-logout-btn {
+    width: 38px !important;
+    height: 32px !important;
+    padding: 0 !important;
+    flex: none !important;
+    justify-content: center !important;
+  }
+
+  body.has-sidebar:not(.sidebar-mobile-open) .ntd-ws-popover,
+  body.has-right-sidebar:not(.sidebar-mobile-open) .ntd-ws-popover {
+    left: calc(100% + 10px) !important;
+    right: auto !important;
+    bottom: 8px !important;
+    width: 230px !important;
   }
 }
 
@@ -3018,4 +3320,15 @@ html.ntd-dark-theme .inline-editor {
   background: #0b111e !important;
   border: 1px dashed rgba(255, 255, 255, 0.15) !important;
   color: #f8fafc !important;
+}
+
+/* Đảm bảo tuyệt đối các mục thuộc phân hệ khác luôn ẩn ở cả chế độ mở rộng lẫn thu gọn */
+#ntdRightSidebar .ntd-sb-nav .ntd-sb-item.ntd-sb-hidden,
+#ntdSidebar .ntd-sb-nav .ntd-sb-item.ntd-sb-hidden,
+#ntdRightSidebar .ntd-sb-nav .ntd-sb-item[hidden],
+#ntdSidebar .ntd-sb-nav .ntd-sb-item[hidden],
+body.sidebar-collapsed #ntdRightSidebar .ntd-sb-nav .ntd-sb-item.ntd-sb-hidden,
+body.has-sidebar #ntdRightSidebar .ntd-sb-nav .ntd-sb-item.ntd-sb-hidden {
+  display: none !important;
+  visibility: hidden !important;
 }
