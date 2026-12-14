@@ -6,6 +6,7 @@ import {
   normalizeFacebookTargetUrl,
   buildNotificationKey,
   normalizeNotificationItem,
+  markNotificationsDeleted,
   mergeFacebookNotifications,
   countUnreadNotifications,
   filterFacebookNotifications,
@@ -95,12 +96,32 @@ test('mergeFacebookNotifications dedupes, preserves handled/zaloNotifiedAt and f
   assert.equal(newlyAdded[0].accountId, 'acc2');
   assert.deepEqual(newlyAdded[0].phones, ['0987654321']);
 
-  assert.equal(merged.length, 2);
-  const kept = merged.find(x => x.id === 'n1');
+  const activeMerged = merged.filter(x => !x.deleted);
+  assert.equal(activeMerged.length, 2);
+  const kept = activeMerged.find(x => x.id === 'n1');
   assert.ok(kept);
   assert.equal(kept.status, 'handled');
   assert.equal(kept.zaloNotifiedAt, 1700000000000);
-  assert.equal(merged.some(x => x.id === 'n_del'), false);
+  const tomb = merged.find(x => x.id === 'n_del');
+  assert.ok(tomb && tomb.deleted === true);
+
+  // Rescan with the same deleted n_del must neither resurrect nor re-trigger Zalo Bot
+  const rescan = mergeFacebookNotifications(merged, [{
+    id: 'n_del',
+    type: 'message',
+    accountId: 'acc1',
+    accountName: 'Nick A',
+    senderName: 'Khách X',
+    snippet: 'Spam',
+    createdAt: 4000,
+    updatedAt: 4000
+  }]);
+  assert.equal(rescan.newlyAdded.length, 0);
+  assert.equal(filterFacebookNotifications(rescan.merged).some(x => x.id === 'n_del'), false);
+
+  const afterClear = markNotificationsDeleted(activeMerged, x => x.status === 'handled');
+  assert.equal(afterClear.find(x => x.id === 'n1')?.deleted, true);
+  assert.equal(filterFacebookNotifications(afterClear).length, 1);
 });
 
 test('filterFacebookNotifications, countUnreadNotifications and buildNotificationAccountSummaries work per nick', () => {

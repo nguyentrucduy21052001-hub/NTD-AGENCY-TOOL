@@ -85,6 +85,7 @@ export function normalizeNotificationItem(raw = {}, now = Date.now()) {
     hasPhone: phones.length > 0,
     status: raw.status === 'handled' ? 'handled' : 'unread',
     deleted: Boolean(raw.deleted),
+    deletedAt: raw.deleted ? (Number(raw.deletedAt) || now) : null,
     createdAt: Number(raw.createdAt) || now,
     updatedAt: Number(raw.updatedAt) || now,
     zaloNotifiedAt: raw.zaloNotifiedAt ? Number(raw.zaloNotifiedAt) : null
@@ -92,32 +93,57 @@ export function normalizeNotificationItem(raw = {}, now = Date.now()) {
   return item;
 }
 
+export function markNotificationsDeleted(list = [], predicateOrIds) {
+  const arr = Array.isArray(list) ? list : [];
+  const now = Date.now();
+  const isTarget = typeof predicateOrIds === 'function'
+    ? predicateOrIds
+    : (item) => (Array.isArray(predicateOrIds) ? predicateOrIds.includes(item?.id) : item?.id === predicateOrIds);
+
+  return arr.map(item => {
+    if (!item || !isTarget(item)) return item;
+    return {
+      id: item.id,
+      type: item.type || 'comment',
+      accountId: item.accountId || '',
+      senderName: item.senderName || '',
+      deleted: true,
+      deletedAt: item.deletedAt || now,
+      updatedAt: now
+    };
+  });
+}
+
+const DELETED_NOTIFICATION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
 /**
  * Gộp danh sách thông báo mới thu thập với danh sách đã lưu:
  * - Chống trùng theo `id`
- * - Nếu bản cũ đã `handled` hoặc `deleted`, không tự mở lại trừ khi nội dung snippet thay đổi rõ rệt
- * - Bảo toàn `zaloNotifiedAt` để không báo trùng qua Zalo Bot
+ * - Nếu bản cũ đã `handled` hoặc `deleted`, giữ nguyên trạng thái để không tự mở lại hoặc báo trùng Zalo
+ * - Giữ tombstone `deleted: true` (tối đa 14 ngày) để các lần quét/đồng bộ sau không hồi sinh mục đã xóa
  */
 export function mergeFacebookNotifications(existingList = [], incomingList = [], maxItems = MAX_FB_NOTIFICATIONS) {
   const existingArr = Array.isArray(existingList) ? existingList : [];
   const incomingArr = Array.isArray(incomingList) ? incomingList : [];
   const map = new Map();
   const newlyAdded = [];
+  const now = Date.now();
 
   for (const raw of existingArr) {
     if (!raw || typeof raw !== 'object') continue;
-    const item = normalizeNotificationItem(raw);
+    const item = normalizeNotificationItem(raw, now);
     map.set(item.id, item);
   }
 
   for (const raw of incomingArr) {
     if (!raw || typeof raw !== 'object') continue;
-    const item = normalizeNotificationItem(raw);
+    const item = normalizeNotificationItem(raw, now);
     const prev = map.get(item.id);
     if (!prev) {
       map.set(item.id, item);
       if (!item.deleted) newlyAdded.push(item);
     } else {
+      const nextDeleted = (prev.deleted && !raw.forceRestore) ? true : Boolean(item.deleted);
       const merged = {
         ...prev,
         accountName: item.accountName || prev.accountName,
@@ -131,7 +157,8 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
         phones: item.phones.length ? item.phones : prev.phones,
         hasPhone: item.hasPhone || prev.hasPhone,
         status: prev.status === 'handled' ? 'handled' : item.status,
-        deleted: prev.deleted && !raw.forceRestore ? true : Boolean(item.deleted),
+        deleted: nextDeleted,
+        deletedAt: nextDeleted ? (prev.deletedAt || item.deletedAt || now) : null,
         createdAt: Math.min(prev.createdAt, item.createdAt),
         updatedAt: Math.max(prev.updatedAt, item.updatedAt),
         zaloNotifiedAt: prev.zaloNotifiedAt || item.zaloNotifiedAt || null
@@ -140,12 +167,26 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
     }
   }
 
-  const mergedList = Array.from(map.values())
+  const allValues = Array.from(map.values());
+  const activeItems = allValues
     .filter(x => !x.deleted)
     .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
     .slice(0, maxItems);
 
-  return { merged: mergedList, newlyAdded };
+  const tombstones = allValues
+    .filter(x => x.deleted && (now - (x.deletedAt || x.updatedAt || x.createdAt || now)) <= DELETED_NOTIFICATION_TTL_MS)
+    .sort((a, b) => (b.deletedAt || b.updatedAt || 0) - (a.deletedAt || a.updatedAt || 0))
+    .slice(0, maxItems)
+    .map(x => ({
+      id: x.id,
+      type: x.type,
+      accountId: x.accountId,
+      deleted: true,
+      deletedAt: x.deletedAt || x.updatedAt || now,
+      updatedAt: x.updatedAt || now
+    }));
+
+  return { merged: [...activeItems, ...tombstones], newlyAdded };
 }
 
 export function countUnreadNotifications(list = []) {

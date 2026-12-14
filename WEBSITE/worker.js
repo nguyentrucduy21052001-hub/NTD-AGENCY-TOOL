@@ -2033,13 +2033,16 @@ async function advanceCampaign(accountId, { isError = false, isSkipped = false, 
         }).catch(() => {});
       }
     }
-  }
 
-  try {
-    if (shouldTriggerPassiveInteractionCheck(accountId)) {
+    // Chỉ kiểm tra tương tác thụ động sau khi chiến dịch nick này đã thực sự hoàn tất
+    // và không có chiến dịch nào khác sắp đổi cookie trong lúc tab ngầm đang quét
+    const hasOtherRunningCampaign = Object.entries(campaigns || {}).some(([otherId, other]) =>
+      otherId !== accountId && other && other.state === 'running'
+    );
+    if (!hasOtherRunningCampaign && shouldTriggerPassiveInteractionCheck(accountId)) {
       runPassiveInteractionCheckForAccount(accountId).catch(() => {});
     }
-  } catch (_) {}
+  }
 
   // Fast gap on error or skipped (5-8s), otherwise regular anti-spam gap
   const fastDelay = Math.floor(Math.random() * 3000) + 5000;
@@ -2924,6 +2927,16 @@ let fbNotifyScanStop = false;
 let fbNotifyScanTabId = null;
 let fbNotifyScanStatus = { running: false, currentIndex: 0, totalAccounts: 0, currentAccountName: '', foundCount: 0, lastScanAt: 0, error: null };
 
+// Reset trạng thái quét kẹt nếu Service Worker từng bị reload/tắt ngang giữa phiên
+if (typeof chrome !== 'undefined' && chrome.storage?.local?.get && !globalThis.__NTD_TEST_ENV__) {
+  chrome.storage.local.get('fbNotifyScanStatus').then(st => {
+    if (st?.fbNotifyScanStatus?.running) {
+      fbNotifyScanStatus = { ...st.fbNotifyScanStatus, running: false };
+      chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});
+    }
+  }).catch(() => {});
+}
+
 function broadcastFbNotifyEvent(payload) {
   if (isWebEmbeddedWorker) return;
   try {
@@ -3197,15 +3210,16 @@ async function handleMessengerPinOnTab(tabId, rawPin = '', waitSettle = true) {
   return { ...state, cleared: !state.hasPinPrompt };
 }
 
-function extractFbMessagesDomScript() {
+function extractFbMessagesDomScript(isRequestsPage = false) {
   try {
     const results = [];
     const seen = new Set();
     const TIME_RE = /(\d+\s*(?:phút|giờ|ngày|tuần|giây|min|hrs|h|m|d|w)|vừa xong|just now|hôm qua|yesterday|\d{1,2}:\d{2})/i;
-    const threads = [...document.querySelectorAll('a[href*="/messages/t/"], a[href*="/messages/e2ee/t/"], a[href*="/e2ee/t/"]')];
+    const SELF_MSG_RE = /^(?:Bạn:|You:|Bạn đã gửi|You sent|Bạn đã gọi|You called|Bạn đã trả lời|You replied|Bạn đã bày tỏ cảm xúc|You reacted)/i;
+    const threads = [...document.querySelectorAll('a[href*="/messages/t/"], a[href*="/messages/requests/t/"], a[href*="/messages/e2ee/t/"], a[href*="/e2ee/t/"]')];
 
     for (const a of threads) {
-      if (results.length >= 12) break;
+      if (results.length >= 15) break;
       const href = a.href || a.getAttribute('href') || '';
       if (!href || seen.has(href)) continue;
 
@@ -3216,28 +3230,33 @@ function extractFbMessagesDomScript() {
       if (!lines.length && !aria) continue;
 
       const senderName = lines[0] || aria.split(',')[0] || 'Khách hàng Messenger';
-      if (/^(Meta AI|Tin nhắn đang chờ|Message requests|Đoạn chat|Chats)$/i.test(senderName)) continue;
+      if (/^(Meta AI|Tin nhắn đang chờ|Message requests|Đoạn chat|Chats|Marketplace)$/i.test(senderName)) continue;
 
       const bodyLines = lines.slice(1).filter(l => !TIME_RE.test(l) || l.length > 16);
-      const snippet = bodyLines.join(' ').trim() || lines.slice(1).join(' ').trim() || aria;
-      if (/^(Bạn:|You:)\s*/i.test(snippet)) continue;
+      let snippet = bodyLines.join(' ').trim() || lines.slice(1).join(' ').trim() || aria;
+      if (SELF_MSG_RE.test(snippet)) continue;
 
       const isExplicitUnread = /chưa đọc|unread/i.test(aria) ||
         Boolean(row.querySelector('[aria-label*="chưa đọc" i], [aria-label*="unread" i], [data-testid*="unread"]'));
 
       let hasBoldText = false;
       try {
-        const textNodes = [...row.querySelectorAll('span')].slice(0, 6);
+        const textNodes = [...row.querySelectorAll('span, strong, b')].slice(0, 8);
         hasBoldText = textNodes.some(sp => {
+          const txt = (sp.innerText || '').trim();
+          if (txt.length <= 1 || TIME_RE.test(txt)) return false;
           const w = Number(getComputedStyle(sp).fontWeight) || 400;
-          return w >= 600 && (sp.innerText || '').trim().length > 1 && (sp.innerText || '').trim() !== senderName;
+          return w >= 600;
         });
       } catch (_) {}
 
-      if (!isExplicitUnread && !hasBoldText && results.length >= 4) continue;
+      if (!isRequestsPage && !isExplicitUnread && !hasBoldText) continue;
 
       seen.add(href);
       const timeMatch = rawText.match(TIME_RE);
+      if (isRequestsPage && !snippet.startsWith('[Tin nhắn đang chờ]')) {
+        snippet = `[Tin nhắn đang chờ] ${snippet}`;
+      }
       results.push({
         type: 'message',
         senderName: senderName.slice(0, 100),
@@ -3266,7 +3285,20 @@ async function waitForTabCompleteAndSettle(tabId, maxWaitMs = 15000, settleMs = 
   return true;
 }
 
-async function scanAccountInteractionsInTab(acc, tabId) {
+async function doesActiveFbCookieMatch(expectedCUser = '') {
+  const target = String(expectedCUser || '').trim();
+  if (!target || globalThis.__NTD_TEST_ENV__) return true;
+  try {
+    const cookies = await chrome.cookies.getAll({ domain: 'facebook.com' }).catch(() => []);
+    const live = cookies.find(c => c.name === 'c_user')?.value || '';
+    if (!live) return false;
+    return String(live).trim() === target;
+  } catch (_) {
+    return true;
+  }
+}
+
+async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '') {
   const collected = [];
   const baseAccountMeta = {
     accountId: acc.id,
@@ -3275,9 +3307,19 @@ async function scanAccountInteractionsInTab(acc, tabId) {
     accountFbId: String(acc.pageId || acc.fbId || '')
   };
 
+  if (!(await doesActiveFbCookieMatch(expectedCUser))) return collected;
+
   await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/notifications/', active: false }).catch(() => {});
   const readyNotif = await waitForTabCompleteAndSettle(tabId, 16000, 2200);
-  if (readyNotif && !fbNotifyScanStop) {
+  if (readyNotif && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
+    if (acc.type === 'fanpage' && (acc.pageId || acc.fbId) && typeof runPageProfileSwitcher === 'function') {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        func: runPageProfileSwitcher,
+        args: [String(acc.pageId || acc.fbId), String(acc.name || '')]
+      }).catch(() => {});
+      await sleepMs(1400);
+    }
     const notifRes = await chrome.scripting.executeScript({
       target: { tabId },
       func: extractFbNotificationsDomScript
@@ -3288,10 +3330,10 @@ async function scanAccountInteractionsInTab(acc, tabId) {
     }
   }
 
-  if (!fbNotifyScanStop) {
+  if (!fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
     await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/messages/', active: false }).catch(() => {});
     const readyMsg = await waitForTabCompleteAndSettle(tabId, 16000, 2600);
-    if (readyMsg && !fbNotifyScanStop) {
+    if (readyMsg && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
       const pinState = await handleMessengerPinOnTab(tabId, acc.messengerPin || '', true);
       if (pinState.hasPinPrompt && !pinState.cleared && !acc.messengerPin) {
         await sleepMs(900);
@@ -3299,11 +3341,29 @@ async function scanAccountInteractionsInTab(acc, tabId) {
 
       const msgRes = await chrome.scripting.executeScript({
         target: { tabId },
-        func: extractFbMessagesDomScript
+        func: extractFbMessagesDomScript,
+        args: [false]
       }).catch(() => []);
       const items = Array.isArray(msgRes?.[0]?.result) ? msgRes[0].result : [];
       for (const it of items) {
         collected.push({ ...baseAccountMeta, ...it });
+      }
+
+      // Quét thêm hộp thư Tin nhắn đang chờ (khách lạ từ bài spam group thường rơi vào đây)
+      if (!fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
+        await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/messages/requests/', active: false }).catch(() => {});
+        const readyReq = await waitForTabCompleteAndSettle(tabId, 12000, 2000);
+        if (readyReq && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
+          const reqRes = await chrome.scripting.executeScript({
+            target: { tabId },
+            func: extractFbMessagesDomScript,
+            args: [true]
+          }).catch(() => []);
+          const reqItems = Array.isArray(reqRes?.[0]?.result) ? reqRes[0].result : [];
+          for (const it of reqItems) {
+            collected.push({ ...baseAccountMeta, ...it });
+          }
+        }
       }
 
       if (pinState.hasPinPrompt && !pinState.cleared && (pinState.wrongPin || items.length === 0)) {
@@ -3339,16 +3399,22 @@ function shouldTriggerPassiveInteractionCheck(accountId) {
 
 async function runPassiveInteractionCheckForAccount(accountId) {
   _passiveInteractionCheckedAt.set(accountId, Date.now());
+  const campaigns = await readCampaigns().catch(() => ({}));
+  if (Object.values(campaigns || {}).some(c => c?.state === 'running')) return;
   const accounts = await readAccounts();
   const acc = accounts.find(a => a.id === accountId);
   if (!acc) return;
+  const parentAcc = (acc.type === 'fanpage' && acc.parentAccountId)
+    ? accounts.find(p => p.id === acc.parentAccountId)
+    : null;
+  const expectedCUser = parseUniversalCookies((acc.cookies && acc.cookies.trim()) ? acc.cookies : (parentAcc?.cookies || ''))['c_user'] || acc.fbId || '';
   let tabId = null;
   try {
     const tab = await chrome.tabs.create({ url: 'https://www.facebook.com/notifications/', active: false });
     tabId = tab?.id || null;
     if (!tabId) return;
     await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
-    const items = await scanAccountInteractionsInTab(acc, tabId);
+    const items = await scanAccountInteractionsInTab(acc, tabId, expectedCUser);
     if (items.length > 0) {
       await persistFbNotifications(items, { notifyZalo: true });
     }
@@ -3369,8 +3435,18 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
   }
 
   let accounts = await readAccounts();
-  if (Array.isArray(directAccounts) && directAccounts.length > 0 && accounts.length === 0) {
-    accounts = directAccounts;
+  if (Array.isArray(directAccounts) && directAccounts.length > 0) {
+    if (accounts.length === 0) {
+      accounts = directAccounts;
+    } else {
+      const mergedMap = new Map(accounts.map(a => [a.id, a]));
+      for (const da of directAccounts) {
+        if (!da?.id) continue;
+        const cur = mergedMap.get(da.id);
+        mergedMap.set(da.id, cur ? { ...cur, ...da, messengerPin: da.messengerPin || cur.messengerPin || null, cookies: da.cookies || cur.cookies || '' } : da);
+      }
+      accounts = Array.from(mergedMap.values());
+    }
   }
   const idSet = new Set(Array.isArray(targetAccountIds) ? targetAccountIds.filter(Boolean) : []);
   const targets = accounts.filter(a => {
@@ -3385,6 +3461,15 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
 
   if (!targets.length) {
     return { ok: false, error: 'Không có tài khoản Facebook nào có Cookie hợp lệ để quét.' };
+  }
+
+  // Ghi nhận session Facebook đang mở tay trước khi quét nhiều nick để khôi phục lại sau khi xong
+  let preScanFbCookies = [];
+  if (targets.length > 1 && !globalThis.__NTD_TEST_ENV__) {
+    try {
+      const existingCookies = await chrome.cookies.getAll({}).catch(() => []);
+      preScanFbCookies = existingCookies.filter(c => c.domain && (c.domain.includes('facebook.com') || c.domain.includes('fb.com')));
+    } catch (_) {}
   }
 
   fbNotifyScanRunning = true;
@@ -3455,7 +3540,7 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
           }
 
           if (!fbNotifyScanTabId) break;
-          const items = await scanAccountInteractionsInTab(acc, fbNotifyScanTabId);
+          const items = await scanAccountInteractionsInTab(acc, fbNotifyScanTabId, cookieObj.c_user);
           if (items.length > 0) {
             const { newlyAdded } = await persistFbNotifications(items, { notifyZalo: true });
             totalFound += newlyAdded.length;
@@ -3471,6 +3556,19 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
       if (fbNotifyScanTabId) {
         await safeRemoveFbTab(fbNotifyScanTabId);
         fbNotifyScanTabId = null;
+      }
+      if (preScanFbCookies.some(c => c.name === 'c_user')) {
+        try {
+          await clearFacebookCookiesOnly(false);
+          const restoreMap = {};
+          for (const ck of preScanFbCookies) {
+            if (!restoreMap[ck.name] || ck.domain.startsWith('.')) restoreMap[ck.name] = ck.value;
+          }
+          await injectCookies(sanitizeFacebookCookieObj(restoreMap));
+          if (restoreMap.i_user) {
+            await chrome.cookies.set({ url: 'https://www.facebook.com/', domain: '.facebook.com', name: 'i_user', value: restoreMap.i_user, path: '/', secure: true, sameSite: 'no_restriction' }).catch(() => {});
+          }
+        } catch (_) {}
       }
       await clearExtensionProxy().catch(() => {});
       fbNotifyScanRunning = false;
@@ -7544,7 +7642,8 @@ function handleRuntimeMessage(m, sender, reply) {
     return true;
   }
   if (m.type === 'FB_NOTIFY_SCAN_GET_STATUS') {
-    reply({ ok: true, running: fbNotifyScanRunning, status: fbNotifyScanStatus });
+    const safeStatus = { ...fbNotifyScanStatus, running: fbNotifyScanRunning };
+    reply({ ok: true, running: fbNotifyScanRunning, status: safeStatus });
     return true;
   }
 
@@ -8236,6 +8335,13 @@ function handleRuntimeMessage(m, sender, reply) {
                     func: runPageProfileSwitcher,
                     args: [String(pageId), String(acc.name || '')]
                   }).catch(() => {});
+                  if (customTarget) {
+                    await sleepMs(1400);
+                    const afterTab = await chrome.tabs.get(mainTab.id).catch(() => null);
+                    if (afterTab?.url && !afterTab.url.includes(customTarget.replace(/^https?:\/\/[^/]+/, '').split('?')[0])) {
+                      await chrome.tabs.update(mainTab.id, { url: customTarget }).catch(() => {});
+                    }
+                  }
                 } catch (_) {}
               })();
             }
@@ -9656,7 +9762,7 @@ async function buildExtensionStateResponse() {
   const dailyPostStats = (await chrome.storage.local.get('dailyPostStats')).dailyPostStats || {};
   const scheduledPostJobs = await readScheduledJobs();
   const { accounts = [], accountGroupsList = [], fbNotifications = [] } = await chrome.storage.local.get(['accounts', 'accountGroupsList', 'fbNotifications']);
-  return { ok: true, workerVersion: WORKER_VERSION, campaigns, coordinator, dailyPostStats, scheduledPostJobs, accounts, accountGroupsList, fbNotifications, fbNotifyScanStatus };
+  return { ok: true, workerVersion: WORKER_VERSION, campaigns, coordinator, dailyPostStats, scheduledPostJobs, accounts, accountGroupsList, fbNotifications, fbNotifyScanStatus: { ...fbNotifyScanStatus, running: fbNotifyScanRunning } };
 }
 
 function extractAccountIdentityKeys(acc) {

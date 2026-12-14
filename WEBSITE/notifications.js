@@ -9,8 +9,10 @@ await enforceLicenseGate();
 import {
   countUnreadNotifications,
   filterFacebookNotifications,
-  buildNotificationAccountSummaries
-} from './fb_notifications_helper.js?v=20261214_1950';
+  buildNotificationAccountSummaries,
+  mergeFacebookNotifications,
+  markNotificationsDeleted
+} from './fb_notifications_helper.js?v=20261214_2110';
 
 const $ = id => document.getElementById(id);
 
@@ -66,7 +68,7 @@ async function persistNotificationsUpdate(nextList) {
     }).catch(() => {});
   }
   try {
-    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js');
+    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261214_2110');
     const username = await getActiveSyncUsername();
     if (username) {
       pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: true, fbNotifications: nextList }).catch(() => {});
@@ -291,7 +293,7 @@ async function handleToggleStatus(id) {
 }
 
 async function handleDeleteItem(id) {
-  const next = notifications.filter(x => x.id !== id);
+  const next = markNotificationsDeleted(notifications, [id]);
   await persistNotificationsUpdate(next);
   renderAll();
   showToast('🗑️ Đã xóa thông báo.');
@@ -304,20 +306,51 @@ async function loadStateAndRender() {
   renderScanTargetDropdown();
   updateScanUI(st.fbNotifyScanStatus || null);
 
-  // Kéo thêm từ Extension nếu đang ở Webapp
+  // Kéo thêm từ Extension (gộp cả fbNotifications lẫn accounts & status quét live) nếu đang ở Webapp
   const isWeb = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
   if (isWeb && window.chrome?.runtime?.sendToExtension) {
     try {
       const extState = await window.chrome.runtime.sendToExtension({ type: 'GET_STATE', probe: true, timeoutMs: 2500 });
       if (extState?.ok) {
-        if (Array.isArray(extState.fbNotifications) && extState.fbNotifications.length > notifications.length) {
-          notifications = extState.fbNotifications;
-          await chrome.storage.local.set({ fbNotifications: notifications });
+        if (Array.isArray(extState.fbNotifications) && extState.fbNotifications.length > 0) {
+          const { merged } = mergeFacebookNotifications(notifications, extState.fbNotifications);
+          if (JSON.stringify(merged) !== JSON.stringify(notifications)) {
+            notifications = merged;
+            await chrome.storage.local.set({ fbNotifications: notifications });
+          }
+        }
+        if (Array.isArray(extState.accounts) && extState.accounts.length > 0) {
+          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261214_2110');
+          const { deletedAccounts = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
+          const mergedAccs = applyAccountDeletionTombstones(
+            mergeAccountLists(accounts, extState.accounts, false),
+            deletedAccounts
+          );
+          if (mergedAccs.length !== accounts.length || JSON.stringify(mergedAccs) !== JSON.stringify(accounts)) {
+            accounts = mergedAccs;
+            await chrome.storage.local.set({ accounts });
+            renderScanTargetDropdown();
+          }
         }
         if (extState.fbNotifyScanStatus) updateScanUI(extState.fbNotifyScanStatus);
       }
     } catch (_) {}
   }
+
+  // Đồng bộ ngầm từ Supabase Cloud nếu có
+  try {
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261214_2110');
+    const username = await getActiveSyncUsername();
+    if (username) {
+      const hRes = await hydrateLocalFromSupabase(username, { force: false });
+      if (hRes?.changed) {
+        const latest = await chrome.storage.local.get(['fbNotifications', 'accounts']);
+        if (Array.isArray(latest.fbNotifications)) notifications = latest.fbNotifications;
+        if (Array.isArray(latest.accounts)) accounts = latest.accounts;
+        renderScanTargetDropdown();
+      }
+    }
+  } catch (_) {}
 
   renderAll();
 }
@@ -352,21 +385,23 @@ $('nfStopScanBtn')?.addEventListener('click', async () => {
 });
 
 $('nfMarkAllReadBtn')?.addEventListener('click', async () => {
-  if (!notifications.length) return;
+  const hasUnread = notifications.some(x => x && !x.deleted && x.status !== 'handled');
+  if (!hasUnread) return;
   const now = Date.now();
-  const next = notifications.map(x => ({ ...x, status: 'handled', updatedAt: now }));
+  const next = notifications.map(x => (!x || x.deleted) ? x : { ...x, status: 'handled', updatedAt: now });
   await persistNotificationsUpdate(next);
   renderAll();
   showToast('✅ Đã đánh dấu tất cả thông báo là đã xử lý.');
 });
 
 $('nfClearHandledBtn')?.addEventListener('click', async () => {
-  const remaining = notifications.filter(x => x.status !== 'handled');
-  if (remaining.length === notifications.length) {
+  const hasHandled = notifications.some(x => x && !x.deleted && x.status === 'handled');
+  if (!hasHandled) {
     showToast('ℹ️ Không có mục nào đã xử lý để dọn.');
     return;
   }
-  await persistNotificationsUpdate(remaining);
+  const next = markNotificationsDeleted(notifications, x => !x.deleted && x.status === 'handled');
+  await persistNotificationsUpdate(next);
   renderAll();
   showToast('🧹 Đã dọn các thông báo đã xử lý.');
 });
