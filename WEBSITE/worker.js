@@ -3,6 +3,12 @@ import {validate, groups, getTodayDateStr, parseUniversalCookies, cookiesObjToSt
 import { checkCurrentLicense } from './license.js';
 import { mapsExtract } from './maps_extract.js';
 import {
+  isValidMapsJob,
+  normalizeMapsJob,
+  pickBestMapsJob,
+  extractMapsJobSnapshot
+} from './maps_job_state.js';
+import {
   SCHEDULE_ALARM_PREFIX,
   SCHEDULE_SWEEP_ALARM,
   formatLocalDateStr,
@@ -3270,18 +3276,32 @@ async function extractFromMapsWorker(mode, limit = 50) {
   throw Error('Tab Maps không trả dữ liệu sau 3 lần thử.');
 }
 
+async function persistWorkerMapsState(state) {
+  await chrome.storage.local.set({
+    rinMaps: state,
+    rinMapsJob: extractMapsJobSnapshot(state)
+  });
+}
+
 async function runMapsScraperLoop(jobParam, phoneTypesParam, seenKeysParam = null, scanOptions = {}) {
   if (mapsScanRunning) return;
   mapsScanRunning = true;
   mapsScanStop = false;
 
-  let { rinMaps } = await chrome.storage.local.get('rinMaps');
+  let { rinMaps, rinMapsJob } = await chrome.storage.local.get(['rinMaps', 'rinMapsJob']);
   let state = rinMaps || { rows: [], job: null, settings: null };
   if (!Array.isArray(state.rows) || scanOptions?.resetRows === true) state.rows = [];
   if (!state.seenKeys || typeof state.seenKeys !== 'object') state.seenKeys = {};
 
+  if (!isValidMapsJob(state.job) && isValidMapsJob(rinMapsJob?.job)) {
+    state.job = normalizeMapsJob(rinMapsJob.job);
+  }
+  if (!state.settings && rinMapsJob?.settings) {
+    state.settings = rinMapsJob.settings;
+  }
+
   if (jobParam) {
-    state.job = jobParam;
+    state.job = normalizeMapsJob(jobParam);
     if (!state.rows) state.rows = [];
   }
   if (scanOptions?.resetSeenKeys === true) {
@@ -3302,9 +3322,12 @@ async function runMapsScraperLoop(jobParam, phoneTypesParam, seenKeysParam = nul
     if (!state.job) state.job = {};
     state.job.phoneTypes = phoneTypesParam;
   }
+  if (state.job && typeof state.job === 'object') {
+    state.job.updatedAt = Date.now();
+  }
   state.isScanning = true;
   state.tabId = mapsCurrentTabId;
-  await chrome.storage.local.set({ rinMaps: state });
+  await persistWorkerMapsState(state);
   broadcastMapsStateSync(state);
 
   try {
@@ -3326,8 +3349,9 @@ async function runMapsScraperLoop(jobParam, phoneTypesParam, seenKeysParam = nul
         await openMapsScraperTab('https://www.google.com/maps/search/' + encodeURIComponent(query) + '?hl=vi');
         j.links = await extractFromMapsWorker('list', j.limit || 50);
         j.cursor = 0;
+        j.updatedAt = Date.now();
         state.tabId = mapsCurrentTabId;
-        await chrome.storage.local.set({ rinMaps: state });
+        await persistWorkerMapsState(state);
         broadcastMapsStateSync(state);
 
         if (j.links.length) {
@@ -3358,7 +3382,8 @@ async function runMapsScraperLoop(jobParam, phoneTypesParam, seenKeysParam = nul
           const typeName = category === 'hotline' ? 'tổng đài/cố định' : category === 'old' ? '11 số cũ' : 'ngoài đầu số lọc';
           broadcastMapsLog(`[Bỏ qua] "${row.name}" có SĐT ${typeName} (${sample}) không khớp bộ lọc đầu số.`);
           j.cursor++;
-          await chrome.storage.local.set({ rinMaps: state });
+          j.updatedAt = Date.now();
+          await persistWorkerMapsState(state);
           broadcastMapsStateSync(state);
           continue;
         }
@@ -3388,9 +3413,10 @@ async function runMapsScraperLoop(jobParam, phoneTypesParam, seenKeysParam = nul
           addMapsRowWorker(state.rows, finalRow);
         }
         j.cursor++;
+        j.updatedAt = Date.now();
         state.tabId = mapsCurrentTabId;
         state.lastScraped = { name: row.name, phone: matchedPhone, time: Date.now() };
-        await chrome.storage.local.set({ rinMaps: state });
+        await persistWorkerMapsState(state);
         broadcastMapsStateSync(state);
 
         let placeLog;
@@ -3413,7 +3439,8 @@ async function runMapsScraperLoop(jobParam, phoneTypesParam, seenKeysParam = nul
         j.index++;
         j.links = null;
         j.cursor = 0;
-        await chrome.storage.local.set({ rinMaps: state });
+        j.updatedAt = Date.now();
+        await persistWorkerMapsState(state);
         broadcastMapsStateSync(state);
       }
     }
@@ -3421,27 +3448,29 @@ async function runMapsScraperLoop(jobParam, phoneTypesParam, seenKeysParam = nul
     if (j.index >= j.queries.length) {
       state.job = null;
       state.isScanning = false;
-      await chrome.storage.local.set({ rinMaps: state });
+      await persistWorkerMapsState(state);
       broadcastMapsStateSync(state);
       broadcastMapsLog('🎉 Hoàn tất quét toàn bộ từ khóa Google Maps. Bạn có thể xuất file Excel ngay.');
       await sendMapsZaloNotify('done', 'Quét hoàn tất toàn bộ từ khóa', j, state.rows.length);
     } else {
+      j.updatedAt = Date.now();
       state.isScanning = false;
-      await chrome.storage.local.set({ rinMaps: state });
+      await persistWorkerMapsState(state);
       broadcastMapsStateSync(state);
       broadcastMapsLog('Đã dừng quét. Tiến trình đã được lưu lại, bạn có thể bấm Tiếp tục bất cứ lúc nào.');
       await sendMapsZaloNotify('stop', 'Người dùng đã bấm dừng', j, state.rows.length);
     }
   } catch (e) {
+    if (state.job && typeof state.job === 'object') state.job.updatedAt = Date.now();
     state.isScanning = false;
-    await chrome.storage.local.set({ rinMaps: state });
+    await persistWorkerMapsState(state);
     broadcastMapsStateSync(state);
     broadcastMapsLog('Tạm dừng do sự cố: ' + e.message);
     await sendMapsZaloNotify(mapsScanStop ? 'stop' : 'error', mapsScanStop ? 'Người dùng đã bấm dừng' : e.message, state.job, state.rows.length);
   } finally {
     mapsScanRunning = false;
     state.isScanning = false;
-    await chrome.storage.local.set({ rinMaps: state });
+    await persistWorkerMapsState(state);
     broadcastMapsStateSync(state);
     try {
       if (!warmupRunning) chrome.power?.releaseKeepAwake?.();
@@ -3491,16 +3520,24 @@ async function startMapsScan(jobParam, phoneTypesParam, seenKeysParam = null, sc
 
 async function stopMapsScan() {
   if (!mapsScanRunning) {
-    const { rinMaps } = await chrome.storage.local.get('rinMaps');
+    const { rinMaps, rinMapsJob } = await chrome.storage.local.get(['rinMaps', 'rinMapsJob']);
+    const savedJob = pickBestMapsJob(rinMaps?.job, rinMapsJob?.job);
     if (rinMaps && rinMaps.isScanning) {
       rinMaps.isScanning = false;
-      await chrome.storage.local.set({ rinMaps });
+      if (savedJob && !rinMaps.job) rinMaps.job = savedJob;
+      await persistWorkerMapsState(rinMaps);
       broadcastMapsStateSync(rinMaps);
     }
-    return { ok: true, stopped: true };
+    return { ok: true, stopped: true, job: savedJob || null };
   }
   mapsScanStop = true;
-  return { ok: true, stopping: true };
+  const deadline = Date.now() + 2500;
+  while (mapsScanRunning && Date.now() < deadline) {
+    await sleepMs(100);
+  }
+  const { rinMaps, rinMapsJob } = await chrome.storage.local.get(['rinMaps', 'rinMapsJob']);
+  const savedJob = pickBestMapsJob(rinMaps?.job, rinMapsJob?.job);
+  return { ok: true, stopping: mapsScanRunning, stopped: !mapsScanRunning, job: savedJob || null };
 }
 
 // ── Facebook Group Phone Scraper Background Loop ─────────────────────────────
@@ -6661,7 +6698,16 @@ function handleRuntimeMessage(m, sender, reply) {
       if (typeof m.dedupePhones === 'boolean') {
         await chrome.storage.local.set({ mapsDedupePhones: m.dedupePhones });
       }
-      return startMapsScan();
+      const { rinMaps, rinMapsJob } = await chrome.storage.local.get(['rinMaps', 'rinMapsJob']);
+      const extJob = pickBestMapsJob(rinMaps?.job, rinMapsJob?.job);
+      const bestJob = pickBestMapsJob(extJob, m.job);
+      if (!isValidMapsJob(bestJob)) {
+        return { ok: false, error: 'Không tìm thấy tiến trình quét Google Maps đã lưu để tiếp tục.' };
+      }
+      return startMapsScan(bestJob, m.phoneTypes || bestJob.phoneTypes, m.seenKeys || null, {
+        resetSeenKeys: false,
+        resetRows: false
+      });
     })().then(reply).catch(e => reply({ ok: false, error: e.message }));
     return true;
   }
@@ -6682,7 +6728,7 @@ function handleRuntimeMessage(m, sender, reply) {
           nextState.job = null;
           nextState.isScanning = false;
         }
-        await chrome.storage.local.set({ rinMaps: nextState });
+        await persistWorkerMapsState(nextState);
         broadcastMapsStateSync(nextState);
         reply({ ok: true, cleared: true, lastClearedAt: nextState.lastClearedAt });
       } catch (e) {
@@ -6694,18 +6740,21 @@ function handleRuntimeMessage(m, sender, reply) {
   if (m.type === 'MAPS_GET_STATUS') {
     (async () => {
       try {
-        const { rinMaps } = await chrome.storage.local.get('rinMaps');
+        const { rinMaps, rinMapsJob } = await chrome.storage.local.get(['rinMaps', 'rinMapsJob']);
         const allRows = Array.isArray(rinMaps?.rows) ? rinMaps.rows : [];
+        const resolvedJob = pickBestMapsJob(rinMaps?.job, rinMapsJob?.job);
+        const resolvedSettings = rinMaps?.settings || rinMapsJob?.settings || null;
         reply({
           ok: true,
           running: mapsScanRunning,
           tabId: mapsCurrentTabId,
           syncVersion: 2,
-          state: rinMaps ? {
-            job: rinMaps.job || null,
-            isScanning: Boolean(rinMaps.isScanning),
-            lastScraped: rinMaps.lastScraped || null,
-            lastClearedAt: Number(rinMaps.lastClearedAt) || 0,
+          state: (rinMaps || rinMapsJob) ? {
+            job: resolvedJob,
+            settings: resolvedSettings,
+            isScanning: Boolean(rinMaps?.isScanning),
+            lastScraped: rinMaps?.lastScraped || null,
+            lastClearedAt: Number(rinMaps?.lastClearedAt || rinMapsJob?.lastClearedAt || 0),
             totalRows: allRows.length,
             recentRows: m.includeAllRows ? allRows : allRows.slice(-1000)
           } : null

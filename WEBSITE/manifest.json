@@ -112,6 +112,7 @@
         "maps_batch.js",
         "maps_export.js",
         "maps_notify.js",
+        "maps_job_state.js",
         "settings.html",
         "settings.js",
         "warmup.html",

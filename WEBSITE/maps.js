@@ -6,7 +6,7 @@ import { enforceLicenseGate } from './license.js';
 await enforceLicenseGate();
 
 import { remoteController } from './remote_controller.js';
-import { supabaseClearReportScope, recordLocalTelemetryIncrement, getVietnamDateStr } from './supabase.js?v=20261125_1700';
+import { supabaseClearReportScope, recordLocalTelemetryIncrement, getVietnamDateStr } from './supabase.js?v=20261214_1050';
 
 const savedLicense = (await chrome.storage.local.get('license'))?.license;
 if (savedLicense?.username) {
@@ -37,6 +37,12 @@ import {
   setMapsPower,
   sendMapsNotify
 } from './maps_notify.js';
+import {
+  isValidMapsJob,
+  normalizeMapsJob,
+  pickBestMapsJob,
+  extractMapsJobSnapshot
+} from './maps_job_state.js';
 import { VIETNAM_UNITS } from './vietnam_units.js';
 
 const $ = id => document.getElementById(id);
@@ -536,7 +542,11 @@ function safeLink(url) {
 
 // ── Lưu trữ State ─────────────────────────────────────────────────────────────
 async function saveState() {
-  await chrome.storage.local.set({ rinMaps: state });
+  const snapshot = extractMapsJobSnapshot(state);
+  await chrome.storage.local.set({
+    rinMaps: state,
+    rinMapsJob: snapshot
+  });
 }
 
 // ── Nhật ký hoạt động ────────────────────────────────────────────────────────
@@ -1364,6 +1374,7 @@ async function runMapsScraperDirectly({ skipInitialTabOpen = false, extensionOut
 
           j.links = links;
           j.cursor = 0;
+          j.updatedAt = Date.now();
           await saveState();
 
           if (links.length) {
@@ -1412,6 +1423,7 @@ async function runMapsScraperDirectly({ skipInitialTabOpen = false, extensionOut
           }
 
           j.cursor++;
+          j.updatedAt = Date.now();
           state.lastScraped = { time: Date.now() };
           await saveState();
           renderUI();
@@ -1425,6 +1437,7 @@ async function runMapsScraperDirectly({ skipInitialTabOpen = false, extensionOut
           j.index++;
           j.links = null;
           j.cursor = 0;
+          j.updatedAt = Date.now();
           await saveState();
         }
       }
@@ -1495,6 +1508,7 @@ async function runMapsScraperDirectly({ skipInitialTabOpen = false, extensionOut
             }
 
             j.cursor = idx + 1;
+            j.updatedAt = Date.now();
             await saveState();
             renderUI();
 
@@ -1506,6 +1520,7 @@ async function runMapsScraperDirectly({ skipInitialTabOpen = false, extensionOut
 
         j.index++;
         j.cursor = 0;
+        j.updatedAt = Date.now();
         await saveState();
 
         // Không lặp vô hạn qua hàng nghìn từ khóa nếu trình duyệt Web không có Extension DOM Maps
@@ -2638,6 +2653,7 @@ function setupEventListeners() {
     }
 
     state.job = {
+      jobId: 'mpjob_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
       queries,
       index: 0,
       links: null,
@@ -2645,7 +2661,8 @@ function setupEventListeners() {
       limit: Math.max(1, Math.min(500, Number($('limit').value) || 50)),
       delay: Math.max(3, Math.min(120, Number($('delay').value) || 5)),
       phoneTypes,
-      dedupePhones: isDedupePhonesEnabled()
+      dedupePhones: isDedupePhonesEnabled(),
+      updatedAt: Date.now()
     };
 
     // 0. Chế độ Điều khiển từ xa (Remote Mode)
@@ -2689,22 +2706,49 @@ function setupEventListeners() {
 
   // Tiếp tục lượt đã lưu (Maps)
   $('resume').onclick = async () => {
-    if (!state.job || !Array.isArray(state.job.queries) || !state.job.queries.length) {
+    const extConnected = typeof document !== 'undefined' && document.documentElement?.dataset?.ntdExtensionConnected === 'true';
+    if (mapsExtSupportsSyncV2 || extConnected) {
+      const preStatus = await chrome.runtime.sendMessage({ type: 'MAPS_GET_STATUS' }).catch(() => null);
+      if (preStatus?.ok) {
+        mapsExtSupportsSyncV2 = Number(preStatus.syncVersion) >= 2 || mapsExtSupportsSyncV2;
+        await reconcileMapsStateFromExtension(preStatus, { includeRows: false });
+      }
+    }
+
+    if (!isValidMapsJob(state.job)) {
       log('Không tìm thấy tiến trình nào đang lưu để tiếp tục.');
+      renderUI();
       return;
     }
+
+    state.job = normalizeMapsJob(state.job);
     const currentQuery = state.job.queries[state.job.index] || state.job.queries[0];
-    log(`Tiếp tục lượt đã lưu (${state.job.index + 1}/${state.job.queries.length}): ${currentQuery}`);
+    const cursorNote = state.job.cursor > 0 ? ` — mục ${state.job.cursor + 1}` : '';
+    log(`Tiếp tục lượt đã lưu (${state.job.index + 1}/${state.job.queries.length}${cursorNote}): ${currentQuery}`);
     mapsStop = false;
     running = true;
+    state.isScanning = true;
+    await saveState();
     renderUI();
+
     try {
       const res = await chrome.runtime.sendMessage({
         type: 'MAPS_RESUME_SCAN',
+        job: state.job,
+        phoneTypes: state.job.phoneTypes || getActivePhoneTypes(),
+        seenKeys: state.seenKeys || {},
         dedupePhones: isDedupePhonesEnabled()
       });
       if (res && res.ok && !res.webFallback) {
         log('🚀 Tiến trình quét Google Maps đang tiếp tục chạy ngầm...');
+        return;
+      }
+      if (res && !res.ok && !res.webFallback) {
+        running = false;
+        state.isScanning = false;
+        await saveState();
+        renderUI();
+        log('⚠️ ' + (res.error || 'Không thể tiếp tục lượt quét đã lưu.'));
         return;
       }
     } catch (_) {}
@@ -2726,7 +2770,11 @@ function setupEventListeners() {
       return;
     }
     try {
-      await chrome.runtime.sendMessage({ type: 'MAPS_STOP_SCAN' });
+      const stopRes = await chrome.runtime.sendMessage({ type: 'MAPS_STOP_SCAN' });
+      if (stopRes?.job) {
+        state.job = pickBestMapsJob(state.job, stopRes.job);
+        await saveState();
+      }
     } catch (_) {}
     renderUI();
   };
@@ -3223,14 +3271,65 @@ function syncGroupRowFromWorker(r) {
   return true;
 }
 
+async function reconcileMapsStateFromExtension(extStatus, { includeRows = true } = {}) {
+  const extState = extStatus?.state;
+  if (!extState || typeof extState !== 'object') return false;
+
+  let changed = false;
+  if (includeRows && Array.isArray(extState.recentRows) && extState.recentRows.length) {
+    extState.recentRows.forEach(r => {
+      if (addRow(r, { forceIfNotInRows: true })) changed = true;
+    });
+  }
+
+  const localClearedAt = Number(state.lastClearedAt || 0);
+  const extJobUpdatedAt = Number(extState.job?.updatedAt || 0);
+  const extJobWasClearedLocally = !isValidMapsJob(state.job) && localClearedAt > 0 && extJobUpdatedAt <= localClearedAt;
+
+  if (!extJobWasClearedLocally && isValidMapsJob(extState.job)) {
+    const mergedJob = pickBestMapsJob(state.job, extState.job);
+    if (mergedJob && JSON.stringify(mergedJob) !== JSON.stringify(state.job)) {
+      state.job = mergedJob;
+      changed = true;
+    }
+  } else if (extStatus.running && extState.job !== undefined) {
+    state.job = extState.job;
+    changed = true;
+  }
+
+  if (!state.settings && extState.settings) {
+    state.settings = extState.settings;
+    changed = true;
+  }
+
+  if (changed) {
+    await saveState();
+  }
+  return changed;
+}
+
 // ── Khởi tạo ứng dụng ────────────────────────────────────────────────────────
 (async () => {
   setupEventListeners();
 
   try {
-    const store = await chrome.storage.local.get(['rinMaps', 'rinFbGroup', 'mapsActiveMode', 'mapsDedupePhones']);
+    const store = await chrome.storage.local.get(['rinMaps', 'rinMapsJob', 'rinFbGroup', 'mapsActiveMode', 'mapsDedupePhones']);
     if (store.rinMaps) {
       state = store.rinMaps;
+    }
+    if (!Array.isArray(state.rows)) state.rows = [];
+    if (!state.seenKeys || typeof state.seenKeys !== 'object') state.seenKeys = {};
+
+    const savedSnapshotJob = store.rinMapsJob?.job;
+    if (isValidMapsJob(savedSnapshotJob)) {
+      const localClearedAt = Number(state.lastClearedAt || 0);
+      const snapUpdatedAt = Number(savedSnapshotJob.updatedAt || store.rinMapsJob?.updatedAt || 0);
+      if (isValidMapsJob(state.job) || snapUpdatedAt > localClearedAt || localClearedAt === 0) {
+        state.job = pickBestMapsJob(state.job, savedSnapshotJob);
+      }
+    }
+    if (!state.settings && store.rinMapsJob?.settings) {
+      state.settings = store.rinMapsJob.settings;
     }
     if (store.rinFbGroup) {
       groupState = store.rinFbGroup;
@@ -3307,14 +3406,10 @@ function syncGroupRowFromWorker(r) {
       const keepJobOnExt = Boolean(state.job && Array.isArray(state.job.queries) && state.job.index < state.job.queries.length);
       syncClearedExtensionState(
         { type: 'MAPS_CLEAR_DATA', keepJob: keepJobOnExt, keepSeenKeys: keepJobOnExt, clearedAt: localMapsClearedAt },
-        { rinMaps: state }
+        { rinMaps: state, rinMapsJob: extractMapsJobSnapshot(state) }
       ).catch(() => {});
-    } else if (Array.isArray(mapsStatus?.state?.recentRows) && mapsStatus.state.recentRows.length) {
-      mapsStatus.state.recentRows.forEach(r => addRow(r, { forceIfNotInRows: true }));
-      if (mapsStatus.state.job !== undefined && mapsStatus.running) {
-        state.job = mapsStatus.state.job;
-      }
-      await saveState();
+    } else if (mapsStatus?.ok && mapsStatus?.state) {
+      await reconcileMapsStateFromExtension(mapsStatus, { includeRows: true });
     }
     running = Boolean(mapsStatus?.running);
     if (!running && state.isScanning) {
@@ -3384,7 +3479,7 @@ window.addEventListener('NTD_EXTENSION_READY', async () => {
       data: { mapsDedupePhones: isDedupePhonesEnabled() }
     }).catch(() => {});
   } catch (_) {}
-  const st = await chrome.runtime.sendMessage({ type: 'MAPS_GET_STATUS' }).catch(() => null);
+  const st = await chrome.runtime.sendMessage({ type: 'MAPS_GET_STATUS', includeAllRows: true }).catch(() => null);
   mapsExtSupportsSyncV2 = Boolean(st?.ok && Number(st?.syncVersion) >= 2);
   if (mapsExtSupportsSyncV2) {
     hideMapsWebNotice();
@@ -3394,8 +3489,11 @@ window.addEventListener('NTD_EXTENSION_READY', async () => {
       const keepJobOnExt = Boolean(state.job && Array.isArray(state.job.queries) && state.job.index < state.job.queries.length);
       syncClearedExtensionState(
         { type: 'MAPS_CLEAR_DATA', keepJob: keepJobOnExt, keepSeenKeys: keepJobOnExt, clearedAt: localMapsClearedAt },
-        { rinMaps: state }
+        { rinMaps: state, rinMapsJob: extractMapsJobSnapshot(state) }
       ).catch(() => {});
+    } else if (st?.state) {
+      const reconciled = await reconcileMapsStateFromExtension(st, { includeRows: true });
+      if (reconciled) renderUI();
     }
     const localGroupClearedAt = Number(groupState.lastClearedAt || 0);
     if (!groupRunning && (!Array.isArray(groupState.rows) || groupState.rows.length === 0) && localGroupClearedAt > 0) {
@@ -3420,8 +3518,21 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (changes.rinMaps) {
       const newVal = changes.rinMaps.newValue;
       if (newVal) {
+        const preservedJob = pickBestMapsJob(state.job, newVal.job);
         state = newVal;
+        if (!state.job && preservedJob && !newVal.lastClearedAt) {
+          state.job = preservedJob;
+        }
         running = Boolean(state.isScanning);
+      }
+    }
+    if (changes.rinMapsJob) {
+      const snap = changes.rinMapsJob.newValue;
+      if (snap?.job && isValidMapsJob(snap.job)) {
+        state.job = pickBestMapsJob(state.job, snap.job);
+      }
+      if (!state.settings && snap?.settings) {
+        state.settings = snap.settings;
       }
     }
     if (changes.rinFbGroup) {

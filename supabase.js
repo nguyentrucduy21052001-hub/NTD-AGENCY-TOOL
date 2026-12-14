@@ -4,6 +4,7 @@
  */
 
 import { sanitizeScheduledJobsForCloud } from './post_schedule_helper.js';
+import { isValidMapsJob, pickBestMapsJob, extractMapsJobSnapshot } from './maps_job_state.js';
 
 // Key lưu trữ cấu hình trong chrome.storage.local
 export const STORAGE_SUPABASE_URL = 'ntd_supabase_url';
@@ -1734,7 +1735,8 @@ export const SYNC_WORKSPACE_KEYS = [
   'postedGroupHistory',
   'scannedGroupHistory',
   'lastScannedGroups',
-  'lastSelectedCategory'
+  'lastSelectedCategory',
+  'rinMapsJob'
 ];
 
 export const DELETED_ACCOUNTS_KEY = 'deletedAccounts';
@@ -2808,8 +2810,31 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
     }
   }
 
-  // 5. SĐT Google Maps (`rinMaps.rows`)
+  // 5. SĐT Google Maps (`rinMaps.rows`) + Tiến trình quét Google Maps (`rinMapsJob`)
   if (!local.rinMaps?.isScanning && !pendingClearScopes.has('maps')) {
+    const remoteMapsSnap = wsMap.get('rinMapsJob');
+    const localMapsSnap = local.rinMapsJob;
+    const localMapsClearedAt = Math.max(Number(local.rinMaps?.lastClearedAt || 0), Number(localMapsSnap?.lastClearedAt || 0));
+    const remoteMapsJob = remoteMapsSnap?.job;
+    const remoteJobClearedBefore = localMapsClearedAt > 0 && Number(remoteMapsJob?.updatedAt || remoteMapsSnap?.updatedAt || 0) <= localMapsClearedAt;
+    const chosenMapsJob = pickBestMapsJob(
+      pickBestMapsJob(local.rinMaps?.job, localMapsSnap?.job),
+      remoteJobClearedBefore ? null : remoteMapsJob
+    );
+
+    if (chosenMapsJob) {
+      const mergedSettings = local.rinMaps?.settings || localMapsSnap?.settings || remoteMapsSnap?.settings || null;
+      const nextSnap = extractMapsJobSnapshot({
+        job: chosenMapsJob,
+        settings: mergedSettings,
+        lastClearedAt: localMapsClearedAt,
+        updatedAt: chosenMapsJob.updatedAt || Date.now()
+      });
+      if (JSON.stringify(nextSnap.job) !== JSON.stringify(localMapsSnap?.job || null)) {
+        toSet.rinMapsJob = nextSnap;
+      }
+    }
+
     const remoteMaps = phoneRows.filter(p => p.source === 'maps').map(p => ({
       name: p.name || '',
       phone: p.phone || '',
@@ -2818,18 +2843,26 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
       url: p.source_url || '',
       website: ''
     }));
+    const curState = local.rinMaps && typeof local.rinMaps === 'object' ? { ...local.rinMaps } : { job: null, isScanning: false, rows: [], seenKeys: {} };
+    const curRows = Array.isArray(curState.rows) ? curState.rows : [];
+    const seen = { ...(curState.seenKeys || {}) };
+    let mergedRows = curRows;
     if (remoteMaps.length > 0) {
-      const curState = local.rinMaps && typeof local.rinMaps === 'object' ? { ...local.rinMaps } : { job: null, isScanning: false, rows: [], seenKeys: {} };
-      const curRows = Array.isArray(curState.rows) ? curState.rows : [];
-      const seen = { ...(curState.seenKeys || {}) };
-      const mergedRows = mergeByKey(curRows, remoteMaps, r => String(r?.phone || '').replace(/[^\d+]/g, '') || r?.url || r?.name, force);
+      mergedRows = mergeByKey(curRows, remoteMaps, r => String(r?.phone || '').replace(/[^\d+]/g, '') || r?.url || r?.name, force);
       for (const mr of mergedRows) {
         const mk = String(mr?.phone || '').replace(/[^\d+]/g, '') || mr?.url || mr?.name;
         if (mk) seen[mk] = true;
       }
-      if (mergedRows.length > curRows.length || force) {
-        toSet.rinMaps = { ...curState, rows: mergedRows, seenKeys: seen };
-      }
+    }
+    const jobRecovered = Boolean(chosenMapsJob && (!isValidMapsJob(curState.job) || JSON.stringify(chosenMapsJob) !== JSON.stringify(curState.job)));
+    if ((remoteMaps.length > 0 && (mergedRows.length > curRows.length || force)) || jobRecovered) {
+      toSet.rinMaps = {
+        ...curState,
+        job: chosenMapsJob || curState.job || null,
+        settings: curState.settings || localMapsSnap?.settings || remoteMapsSnap?.settings || null,
+        rows: mergedRows,
+        seenKeys: seen
+      };
     }
   }
 
