@@ -369,6 +369,20 @@ body.contacts-page {
   border-color: rgba(16, 185, 129, 0.58);
   box-shadow: inset 0 2.5px 0 0 #10b981, var(--ct-shadow);
 }
+.ct-card.ct-overdue {
+  background: linear-gradient(180deg, rgba(239, 68, 68, 0.12), rgba(220, 38, 38, 0.04)), var(--ct-surface);
+  border-color: rgba(239, 68, 68, 0.82);
+  box-shadow: inset 0 3px 0 0 #ef4444, 0 4px 14px rgba(239, 68, 68, 0.16);
+}
+html.ntd-dark-theme .ct-card.ct-overdue {
+  background: linear-gradient(180deg, rgba(239, 68, 68, 0.2), rgba(127, 29, 29, 0.14)), var(--ct-surface);
+  border-color: rgba(248, 113, 113, 0.85);
+  box-shadow: inset 0 3px 0 0 #f87171, 0 6px 18px rgba(239, 68, 68, 0.22);
+}
+.ct-card.ct-overdue:hover {
+  border-color: #ef4444;
+  box-shadow: inset 0 3px 0 0 #ef4444, 0 8px 22px rgba(239, 68, 68, 0.28);
+}
 
 /* ── Claim / Người nhận Data Highlight Box ── */
 .ct-claim-btn {
@@ -636,6 +650,37 @@ html.ntd-dark-theme .ct-fanpage-row { color: #fcd34d; }
   background: rgba(16, 185, 129, 0.18);
   border-color: rgba(16, 185, 129, 0.45);
   color: #10b981;
+}
+.ct-badge.overdue-tag {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #dc2626;
+  font-weight: 800;
+}
+html.ntd-dark-theme .ct-badge.overdue-tag {
+  background: rgba(239, 68, 68, 0.26);
+  border-color: rgba(248, 113, 113, 0.65);
+  color: #fca5a5;
+}
+.ct-date-overdue {
+  color: #dc2626;
+  font-weight: 800;
+}
+html.ntd-dark-theme .ct-date-overdue {
+  color: #fca5a5;
+}
+.ct-overdue-modal-alert {
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #dc2626;
+  font-size: 12px;
+  font-weight: 700;
+}
+html.ntd-dark-theme .ct-overdue-modal-alert {
+  color: #fca5a5;
 }
 
 .ct-phone-box {

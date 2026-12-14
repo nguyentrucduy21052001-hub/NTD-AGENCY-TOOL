@@ -6,6 +6,37 @@
 export const CONTACTS_SHEET_ID = '17P7K3eokNreq_o5ATxU6oyeA004PDDu0SNNVOjikcPI';
 export const CONTACTS_SHEET_GID = '370486413';
 export const CONTACTS_SHEET_EDIT_URL = `https://docs.google.com/spreadsheets/d/${CONTACTS_SHEET_ID}/edit?gid=${CONTACTS_SHEET_GID}#gid=${CONTACTS_SHEET_GID}`;
+export const CONTACT_OVERDUE_DAYS = 3;
+
+function parseContactDateToUtcMs(input) {
+  const raw = (input && typeof input === 'object')
+    ? (input.dateIso || input.dateDisplay || input.rawDateNote || '')
+    : String(input || '');
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+  }
+  const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (dmy) {
+    return Date.UTC(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+  }
+  return null;
+}
+
+export function getContactAgeDays(contactOrDate, todayIso = '') {
+  const createdMs = parseContactDateToUtcMs(contactOrDate);
+  if (createdMs === null) return 0;
+  const todayStr = todayIso || new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+  const todayMs = parseContactDateToUtcMs(todayStr);
+  if (todayMs === null) return 0;
+  return Math.max(0, Math.floor((todayMs - createdMs) / 86400000));
+}
+
+export function isContactOverdue(contactOrDate, todayIso = '', thresholdDays = CONTACT_OVERDUE_DAYS) {
+  return getContactAgeDays(contactOrDate, todayIso) > thresholdDays;
+}
 
 export function buildContactsGvizUrl({
   sheetId = CONTACTS_SHEET_ID,
@@ -254,10 +285,12 @@ export function buildContactsSummary(contacts = [], todayIso = '', claimsMap = {
   const fanpageCounts = {};
   let todayCount = 0;
   let claimedCount = 0;
+  let overdueCount = 0;
 
   for (const c of list) {
     if (c.phone) uniquePhones.add(c.phone);
     if (c.dateIso && c.dateIso === todayStr) todayCount++;
+    if (isContactOverdue(c, todayStr)) overdueCount++;
     if (claims[c.key]?.claimedBy) claimedCount++;
     const owner = c.enteredBy || 'Chưa rõ';
     contributorCounts[owner] = (contributorCounts[owner] || 0) + 1;
@@ -273,6 +306,7 @@ export function buildContactsSummary(contacts = [], todayIso = '', claimsMap = {
     totalContacts: list.length,
     uniquePhones: uniquePhones.size,
     todayCount,
+    overdueCount,
     claimedCount,
     unclaimedCount: Math.max(0, list.length - claimedCount),
     contributorCount: Object.keys(contributorCounts).length,
@@ -296,6 +330,7 @@ export function filterContacts(contacts = [], filters = {}, claimsMap = {}) {
   const currentUser = String(filters.currentUser || '').trim().toLowerCase();
   const dateFrom = String(filters.dateFrom || '');
   const dateTo = String(filters.dateTo || '');
+  const todayIso = String(filters.todayIso || new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10));
 
   const out = contacts.filter(c => {
     const claim = claims[c.key];
@@ -303,6 +338,7 @@ export function filterContacts(contacts = [], filters = {}, claimsMap = {}) {
     if (claimStatus === 'unclaimed' && claim) return false;
     if (claimStatus === 'claimed' && !claim) return false;
     if (claimStatus === 'mine' && (!claim || !currentUser || claimantLower !== currentUser)) return false;
+    if (claimStatus === 'overdue' && !isContactOverdue(c, todayIso)) return false;
 
     if (contributor !== 'all' && c.enteredBy !== contributor) return false;
     if (province !== 'all' && c.province !== province) return false;

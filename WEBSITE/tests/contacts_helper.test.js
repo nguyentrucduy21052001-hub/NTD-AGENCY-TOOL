@@ -13,7 +13,9 @@ import {
   filterContactsByPermission,
   canDeleteContact,
   filterDeletedContacts,
-  buildContactsGvizUrl
+  buildContactsGvizUrl,
+  getContactAgeDays,
+  isContactOverdue
 } from '../contacts_helper.js';
 
 const SAMPLE_GVIZ = `/*O_o*/
@@ -129,4 +131,30 @@ __cb({"version":"0.6","status":"ok","sig":"2","table":{"cols":[{"id":"A","label"
   assert.equal(sumFp.fanpageCounts['Lắp WIFI Đà Nẵng'], 1);
   assert.equal(filterContacts(parsedFp.contacts, { fanpage: 'Lắp WIFI Đà Nẵng' }).length, 1);
   assert.equal(filterContacts(parsedFp.contacts, { query: 'gia lai' }).length, 1);
+});
+
+test('getContactAgeDays, isContactOverdue, summary overdueCount, and overdue filter flag entries older than 3 days', () => {
+  const todayIso = '2026-12-14';
+  const datedContacts = [
+    { key: 'd0', name: 'Hôm nay', phone: '0901000000', rawPhone: '0901000000', address: '', province: '', fanpage: '', enteredBy: 'a', batchId: 'd0', stt: 1, dateIso: '2026-12-14', dateDisplay: '14/12/2026' },
+    { key: 'd3', name: 'Đúng 3 ngày', phone: '0902000000', rawPhone: '0902000000', address: '', province: '', fanpage: '', enteredBy: 'a', batchId: 'd3', stt: 2, dateIso: '2026-12-11', dateDisplay: '11/12/2026' },
+    { key: 'd4', name: 'Quá 3 ngày (4d)', phone: '0903000000', rawPhone: '0903000000', address: '', province: '', fanpage: '', enteredBy: 'a', batchId: 'd4', stt: 3, dateIso: '2026-12-10', dateDisplay: '10/12/2026' },
+    { key: 'd5', name: 'Quá 3 ngày (DMY)', phone: '0904000000', rawPhone: '0904000000', address: '', province: '', fanpage: '', enteredBy: 'a', batchId: 'd5', stt: 4, dateIso: '', dateDisplay: '09/12/2026' }
+  ];
+
+  assert.equal(getContactAgeDays(datedContacts[0], todayIso), 0);
+  assert.equal(getContactAgeDays(datedContacts[1], todayIso), 3);
+  assert.equal(getContactAgeDays(datedContacts[2], todayIso), 4);
+  assert.equal(getContactAgeDays(datedContacts[3], todayIso), 5);
+
+  assert.equal(isContactOverdue(datedContacts[0], todayIso), false);
+  assert.equal(isContactOverdue(datedContacts[1], todayIso), false);
+  assert.equal(isContactOverdue(datedContacts[2], todayIso), true);
+  assert.equal(isContactOverdue(datedContacts[3], todayIso), true);
+
+  const summary = buildContactsSummary(datedContacts, todayIso, {});
+  assert.equal(summary.overdueCount, 2);
+
+  const overdueList = filterContacts(datedContacts, { claimStatus: 'overdue', todayIso }, {});
+  assert.deepEqual(overdueList.map(c => c.key), ['d4', 'd5']);
 });

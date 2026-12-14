@@ -17,15 +17,18 @@ import {
 import {
   CONTACTS_SHEET_ID,
   CONTACTS_SHEET_GID,
+  CONTACT_OVERDUE_DAYS,
   buildContactsGvizUrl,
   normalizeGvizPayload,
   parseGvizResponseText,
+  getContactAgeDays,
+  isContactOverdue,
   buildContactsSummary,
   filterContacts,
   filterContactsByPermission,
   filterDeletedContacts,
   canDeleteContact
-} from './contacts_helper.js?v=20261214_1520';
+} from './contacts_helper.js?v=20261214_1930';
 
 const $ = id => document.getElementById(id);
 
@@ -387,7 +390,8 @@ function getCurrentFilters() {
     carrier: $('ctCarrierFilter')?.value || 'all',
     sort: $('ctSortSelect')?.value || 'newest',
     dateFrom: $('ctDateFrom')?.value || '',
-    dateTo: $('ctDateTo')?.value || ''
+    dateTo: $('ctDateTo')?.value || '',
+    todayIso: getVietnamDateStr()
   };
 }
 
@@ -458,7 +462,10 @@ function renderFilterOptions(summary, visibleContacts) {
 function renderKPIs(summary, filteredCount) {
   if ($('ctKpiTotal')) $('ctKpiTotal').textContent = summary.totalContacts.toLocaleString('vi-VN');
   if ($('ctKpiUniquePhones')) {
-    $('ctKpiUniquePhones').textContent = `${summary.unclaimedCount.toLocaleString('vi-VN')} chưa nhận · ${summary.claimedCount.toLocaleString('vi-VN')} đã nhận`;
+    const baseText = `${summary.unclaimedCount.toLocaleString('vi-VN')} chưa nhận · ${summary.claimedCount.toLocaleString('vi-VN')} đã nhận`;
+    $('ctKpiUniquePhones').innerHTML = summary.overdueCount > 0
+      ? `${baseText} · <span style="color:#f87171;font-weight:700">🔴 ${summary.overdueCount.toLocaleString('vi-VN')} quá ${CONTACT_OVERDUE_DAYS} ngày</span>`
+      : baseText;
   }
   if ($('ctKpiToday')) $('ctKpiToday').textContent = summary.todayCount.toLocaleString('vi-VN');
   if ($('ctKpiFilteredSub')) $('ctKpiFilteredSub').textContent = `Đang hiển thị: ${filteredCount.toLocaleString('vi-VN')} liên hệ`;
@@ -484,6 +491,10 @@ function openDetailModal(contact) {
   const { isAdmin } = resolveActiveActor();
   if ($('ctModalName')) $('ctModalName').textContent = contact.name;
   if ($('ctModalSub')) $('ctModalSub').textContent = `STT #${contact.stt} • Nhập bởi ${contact.enteredBy}`;
+
+  const todayIso = getVietnamDateStr();
+  const ageDays = getContactAgeDays(contact, todayIso);
+  const overdue = isContactOverdue(contact, todayIso);
 
   if ($('ctModalBody')) {
     const claimBoxHtml = claim?.claimedBy
@@ -532,6 +543,7 @@ function openDetailModal(contact) {
       <div class="ct-detail-item">
         <div class="ct-detail-lbl">Ngày nhập</div>
         <div class="ct-detail-val">${escapeHtml(contact.dateDisplay || contact.rawDateNote || '--')}</div>
+        ${overdue ? `<div class="ct-overdue-modal-alert">🔴 Đã cập nhật ${ageDays} ngày trước (quá ${CONTACT_OVERDUE_DAYS} ngày) — Cần kiểm tra và đưa ra phương án giải quyết.</div>` : ''}
       </div>
       <div class="ct-detail-item">
         <div class="ct-detail-lbl">Mã lần lưu (Google Sheet)</div>
@@ -617,14 +629,17 @@ function renderContactsList(list, todayIso) {
     const claim = claimsMap[c.key];
     const isClaimed = Boolean(claim?.claimedBy);
     const isNew = newlyArrivedKeys.has(c.key) || (c.dateIso && c.dateIso === todayIso);
+    const ageDays = getContactAgeDays(c, todayIso);
+    const isOverdue = isContactOverdue(c, todayIso);
     const flashClass = newlyArrivedKeys.has(c.key) ? 'ct-new-flash' : '';
     const claimedClass = isClaimed ? 'ct-claimed' : '';
+    const overdueClass = isOverdue ? 'ct-overdue' : '';
     const cleanPhone = c.phone || '';
     const shortDate = c.dateDisplay ? c.dateDisplay.slice(0, 5) : '--';
     const allowDelete = canDeleteContact(c, actor);
     const isDeleting = deletingKeys.has(c.key);
     return `
-      <article class="ct-card ${flashClass} ${claimedClass}" data-key="${escapeHtml(c.key)}">
+      <article class="ct-card ${flashClass} ${claimedClass} ${overdueClass}" data-key="${escapeHtml(c.key)}">
         <div class="ct-card-top">
           <div class="ct-person">
             <div class="ct-avatar" style="background:${hashColor(c.name)}">${escapeHtml(c.initials)}</div>
@@ -634,7 +649,7 @@ function renderContactsList(list, todayIso) {
                 <span>#${c.stt}</span>
                 ${c.province ? `<span class="ct-badge province">${escapeHtml(c.province)}</span>` : ''}
                 ${c.carrier ? `<span class="ct-badge carrier">${escapeHtml(c.carrier)}</span>` : ''}
-                ${isNew ? `<span class="ct-badge new-tag">Mới</span>` : ''}
+                ${isOverdue ? `<span class="ct-badge overdue-tag" title="Đã cập nhật ${ageDays} ngày trước (quá ${CONTACT_OVERDUE_DAYS} ngày) — cần phương án giải quyết">⚠️ Quá ${ageDays} ngày</span>` : (isNew ? `<span class="ct-badge new-tag">Mới</span>` : '')}
               </div>
             </div>
           </div>
@@ -661,7 +676,7 @@ function renderContactsList(list, todayIso) {
 
         <div class="ct-card-meta">
           <span title="Người nhập: ${escapeHtml(c.enteredBy)}">👤 <strong>${escapeHtml(c.enteredBy)}</strong></span>
-          <span title="Ngày nhập: ${escapeHtml(c.dateDisplay || '--')}">${escapeHtml(shortDate)}</span>
+          <span class="${isOverdue ? 'ct-date-overdue' : ''}" title="${isOverdue ? `Ngày nhập: ${escapeHtml(c.dateDisplay || '--')} (Đã quá ${ageDays} ngày)` : `Ngày nhập: ${escapeHtml(c.dateDisplay || '--')}`}">${isOverdue ? '🔴 ' : ''}${escapeHtml(shortDate)}</span>
         </div>
 
         <div class="ct-card-actions">
