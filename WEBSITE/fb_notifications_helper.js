@@ -45,10 +45,14 @@ export function normalizeFacebookTargetUrl(url) {
 
 export function buildNotificationKey(item = {}) {
   const accId = String(item.accountId || item.accountFbId || '').trim();
-  const type = item.type === 'message' ? 'message' : 'comment';
+  const type = item.type === 'message' ? 'message' : (item.type === 'pin' ? 'pin' : 'comment');
   const cleanTarget = normalizeFacebookTargetUrl(item.targetUrl || item.postUrl || '');
   const sender = String(item.senderName || '').trim().toLowerCase().replace(/\s+/g, ' ');
   const snippetNorm = String(item.snippet || '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 90);
+  if (type === 'pin') {
+    const pinKind = String(item.pinStatus || 'missing_pin').trim();
+    return `pin|${accId}|${pinKind}`;
+  }
   if (cleanTarget) {
     return `${type}|${accId}|url:${cleanTarget}|${sender}|${snippetNorm.slice(0, 40)}`;
   }
@@ -56,24 +60,25 @@ export function buildNotificationKey(item = {}) {
 }
 
 export function normalizeNotificationItem(raw = {}, now = Date.now()) {
-  const type = raw.type === 'message' ? 'message' : 'comment';
+  const type = raw.type === 'message' ? 'message' : (raw.type === 'pin' ? 'pin' : 'comment');
   const snippet = String(raw.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 400);
   const targetUrl = normalizeFacebookTargetUrl(raw.targetUrl || raw.postUrl || '');
   const postUrl = normalizeFacebookTargetUrl(raw.postUrl || '');
   const phones = Array.isArray(raw.phones) && raw.phones.length > 0
     ? raw.phones
-    : extractPhonesFromText(`${raw.senderName || ''} ${snippet}`);
+    : (type === 'pin' ? [] : extractPhonesFromText(`${raw.senderName || ''} ${snippet}`));
 
   const item = {
     id: String(raw.id || '').trim() || buildNotificationKey({ ...raw, type, targetUrl, postUrl, snippet }),
     type,
+    pinStatus: String(raw.pinStatus || '').trim(),
     accountId: String(raw.accountId || '').trim(),
     accountName: String(raw.accountName || 'Tài khoản Facebook').trim(),
     accountType: raw.accountType === 'fanpage' ? 'fanpage' : 'personal',
     accountFbId: String(raw.accountFbId || '').trim(),
     senderName: String(raw.senderName || 'Khách hàng Facebook').trim().slice(0, 120),
     snippet,
-    targetUrl: targetUrl || postUrl || (type === 'message' ? 'https://www.facebook.com/messages/' : 'https://www.facebook.com/notifications/'),
+    targetUrl: targetUrl || postUrl || ((type === 'message' || type === 'pin') ? 'https://www.facebook.com/messages/' : 'https://www.facebook.com/notifications/'),
     postUrl,
     timeLabel: String(raw.timeLabel || '').trim().slice(0, 60),
     phones,
@@ -204,7 +209,8 @@ export function buildNotificationAccountSummaries(list = [], accounts = []) {
     entry.total++;
     if (item.status !== 'handled') entry.unread++;
     if (item.type === 'message') entry.messages++;
-    else entry.comments++;
+    else if (item.type === 'comment') entry.comments++;
+    else entry.pinAlerts = (entry.pinAlerts || 0) + 1;
   }
 
   return Array.from(accMap.values())
@@ -218,21 +224,23 @@ export function formatInteractionZaloMessage(items = []) {
 
   const msgCount = list.filter(i => i.type === 'message').length;
   const cmtCount = list.filter(i => i.type === 'comment').length;
+  const pinCount = list.filter(i => i.type === 'pin').length;
   const parts = [];
   if (msgCount > 0) parts.push(`${msgCount} tin nhắn`);
   if (cmtCount > 0) parts.push(`${cmtCount} bình luận`);
+  if (pinCount > 0) parts.push(`${pinCount} cảnh báo Mã PIN`);
 
   const lines = [
-    `🔔 NTD AGENCY — CÓ ${parts.join(' & ').toUpperCase()} MỚI TỪ KHÁCH HÀNG`,
+    `🔔 NTD AGENCY — CÓ ${parts.join(' & ').toUpperCase()} MỚI TỪ FACEBOOK`,
     ''
   ];
 
   const previewItems = list.slice(0, 6);
   for (const it of previewItems) {
-    const icon = it.type === 'message' ? '💬 Tin nhắn' : '💭 Bình luận';
+    const icon = it.type === 'message' ? '💬 Tin nhắn' : (it.type === 'pin' ? '🔐 Kẹt Mã PIN' : '💭 Bình luận');
     const typeTag = it.accountType === 'fanpage' ? 'Page' : 'Nick';
     lines.push(`${icon} • ${typeTag}: ${it.accountName}`);
-    lines.push(`👤 Khách: ${it.senderName}`);
+    lines.push(`👤 ${it.type === 'pin' ? 'Trạng thái' : 'Khách'}: ${it.senderName}`);
     if (it.snippet) {
       lines.push(`📝 "${it.snippet.slice(0, 140)}${it.snippet.length > 140 ? '...' : ''}"`);
     }

@@ -195,4 +195,23 @@ test('buildNotificationKey creates stable fallback key and formatInteractionZalo
   assert.match(msg, /Nick: Nick A/);
   assert.match(msg, /Page: Page B/);
   assert.match(msg, /0912345678/);
+
+  const pinItem = normalizeNotificationItem({
+    type: 'pin',
+    pinStatus: 'missing_pin',
+    accountId: 'acc_pin_1',
+    accountName: 'Nick E2EE',
+    senderName: 'Messenger yêu cầu Mã PIN',
+    snippet: 'Vào Quản lý tài khoản để lưu Mã PIN 6 số.'
+  });
+  assert.equal(pinItem.id, 'pin|acc_pin_1|missing_pin');
+  assert.equal(pinItem.type, 'pin');
+  assert.equal(pinItem.targetUrl, 'https://www.facebook.com/messages/');
+  const pinSummary = buildNotificationAccountSummaries([pinItem]);
+  assert.equal(pinSummary[0].pinAlerts, 1);
+  assert.equal(pinSummary[0].messages, 0);
+  const pinZaloMsg = formatInteractionZaloMessage([pinItem]);
+  assert.match(pinZaloMsg, /1 CẢNH BÁO MÃ PIN MỚI/);
+  assert.match(pinZaloMsg, /Kẹt Mã PIN/);
+  assert.match(pinZaloMsg, /Nick E2EE/);
 });

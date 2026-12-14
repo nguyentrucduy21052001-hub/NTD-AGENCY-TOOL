@@ -2677,6 +2677,7 @@ function mergeAccountObjects(localAcc, remoteAcc) {
     lastCookieSync: Math.max(localSync, remoteSync) || Date.now(),
     password: localAcc.password || remoteAcc.password || '',
     twoFactor: localAcc.twoFactor || remoteAcc.twoFactor || '',
+    messengerPin: localAcc.messengerPin || remoteAcc.messengerPin || '',
     proxy: localAcc.proxy || remoteAcc.proxy || '',
     token: localAcc.token || remoteAcc.token || '',
     fbId: localAcc.fbId || remoteAcc.fbId || '',

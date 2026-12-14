@@ -28,6 +28,11 @@ import { recordAccountDiffTombstones } from './supabase.js?v=20261126_1635';
 
 const $ = id => document.getElementById(id);
 
+function normalizeMessengerPin(val) {
+  const s = String(val || '').replace(/\s+/g, '').trim();
+  return s ? s.slice(0, 12) : null;
+}
+
 if ($('backBtn')) $('backBtn').href = chrome.runtime.getURL('panel.html');
 
 // ── Msg helper ────────────────────────────────────────────────────────────────
@@ -449,12 +454,13 @@ async function getCurrentFacebookSession() {
 let _activeLoginFlowState = null;
 
 // ── Helper: Lưu hoặc cập nhật tài khoản vào cơ sở dữ liệu ───────────────────
-async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, twoFactor, proxy, cookies, token, cUser, groups, accountGroup = '' }) {
+async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, twoFactor, messengerPin, proxy, cookies, token, cUser, groups, accountGroup = '' }) {
   const accounts = await loadAccounts();
   const cleanEmail = (email || '').trim().toLowerCase();
   const cleanCUser = String(cUser || '').trim();
   const cleanAccId = String(accountId || '').trim();
   const cleanAccGroup = String(accountGroup || '').trim();
+  const cleanMessengerPin = normalizeMessengerPin(messengerPin);
 
   // CHỈ tìm trong tài khoản cá nhân (a.type !== 'fanpage') để tuyệt đối không lưu đè vào bản ghi Fanpage bị ẩn!
   const existingIdx = accounts.findIndex(a =>
@@ -473,6 +479,7 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
     if (email) cur.email = email;
     if (pass) cur.password = pass;
     if (twoFactor) cur.twoFactor = twoFactor;
+    if (cleanMessengerPin) cur.messengerPin = cleanMessengerPin;
     if (proxy !== null && proxy !== undefined) cur.proxy = proxy;
     if (cookies) cur.cookies = cookies;
     if (token) cur.token = token;
@@ -498,6 +505,7 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
       email: email || '',
       password: pass || '',
       twoFactor: twoFactor || null,
+      messengerPin: cleanMessengerPin,
       proxy: proxy || null,
       cookies: cookies || '',
       token: token || null,
@@ -527,6 +535,7 @@ $('loginBtn').onclick = async () => {
   const email  = $('fbEmail').value.trim();
   const pass   = $('fbPass').value;
   const twoFactor = $('fb2FA')?.value?.trim() || null;
+  const messengerPin = normalizeMessengerPin($('fbMessengerPin')?.value);
   const proxyRaw  = $('fbProxy')?.value?.trim() || null;
   const normalizedProxy = proxyRaw ? normalizeProxyString(proxyRaw) : null;
   const groups = $('accGroups')?.value?.trim() || '';
@@ -595,6 +604,7 @@ $('loginBtn').onclick = async () => {
       email,
       pass,
       twoFactor,
+      messengerPin,
       proxy: normalizedProxy,
       cookies,
       token,
@@ -617,6 +627,7 @@ $('loginBtn').onclick = async () => {
     $('fbEmail').value = '';
     $('fbPass').value  = '';
     if ($('fb2FA')) $('fb2FA').value = '';
+    if ($('fbMessengerPin')) $('fbMessengerPin').value = '';
     if ($('fbProxy')) $('fbProxy').value = '';
     if ($('passProxyStatus')) $('passProxyStatus').style.display = 'none';
     if ($('accGroups')) $('accGroups').value = '';
@@ -712,6 +723,7 @@ $('loginBtn').onclick = async () => {
       email,
       password: pass,
       twoFactor,
+      messengerPin,
       proxy: normalizedProxy,
       groups,
       autoSaveNewAccount: true,
@@ -759,6 +771,7 @@ $('loginBtn').onclick = async () => {
         accounts[existingIdx].name = name || accounts[existingIdx].name;
         accounts[existingIdx].password = pass;
         if (twoFactor) accounts[existingIdx].twoFactor = twoFactor;
+        if (messengerPin) accounts[existingIdx].messengerPin = messengerPin;
         if (normalizedProxy !== null) accounts[existingIdx].proxy = normalizedProxy;
         if (groups) accounts[existingIdx].groups = groups;
         if (accountGroup) accounts[existingIdx].accountGroup = accountGroup;
@@ -772,6 +785,7 @@ $('loginBtn').onclick = async () => {
           email,
           password: pass,
           twoFactor: twoFactor || null,
+          messengerPin: messengerPin || null,
           proxy: normalizedProxy,
           cookies: '',
           token: null,
@@ -808,6 +822,8 @@ $('loginBtn').onclick = async () => {
 $('clearPassFormBtn').onclick = () => {
   $('fbEmail').value = '';
   $('fbPass').value  = '';
+  if ($('fb2FA')) $('fb2FA').value = '';
+  if ($('fbMessengerPin')) $('fbMessengerPin').value = '';
   if ($('fbProxy')) $('fbProxy').value = '';
   if ($('passProxyStatus')) $('passProxyStatus').style.display = 'none';
   if ($('accGroups')) $('accGroups').value = '';
@@ -1053,6 +1069,7 @@ $('addCookieBtn').onclick = async () => {
     let finalCookieStr = parsed.cookies || '';
     const password = parsed.password || null;
     const twoFactor = parsed.twoFactor || null;
+    const messengerPin = normalizeMessengerPin($('cookieMessengerPin')?.value);
     const proxyRaw = $('accProxy')?.value?.trim() || parsed.proxy || null;
     const normalizedProxy = proxyRaw ? normalizeProxyString(proxyRaw) : null;
 
@@ -1127,6 +1144,7 @@ $('addCookieBtn').onclick = async () => {
       if (token) accounts[existingIdx].token = token;
       if (password) accounts[existingIdx].password = password;
       if (twoFactor) accounts[existingIdx].twoFactor = twoFactor;
+      if (messengerPin) accounts[existingIdx].messengerPin = messengerPin;
       if (normalizedProxy !== null) accounts[existingIdx].proxy = normalizedProxy;
       if (cUser) accounts[existingIdx].fbId = cUser;
       if (cUser || parsed.email) accounts[existingIdx].email = cUser || parsed.email || accounts[existingIdx].email;
@@ -1151,6 +1169,7 @@ $('addCookieBtn').onclick = async () => {
         email: cUser || parsed.email || '',
         password: password,
         twoFactor: twoFactor,
+        messengerPin: messengerPin,
         proxy: normalizedProxy,
         cookies: finalCookieStr || '',
         token: token || null,
@@ -1202,6 +1221,7 @@ $('addCookieBtn').onclick = async () => {
 
     $('accName').value = '';
     $('accCookies').value = '';
+    if ($('cookieMessengerPin')) $('cookieMessengerPin').value = '';
     if ($('accProxy')) $('accProxy').value = '';
     if ($('cookieProxyStatus')) $('cookieProxyStatus').style.display = 'none';
     if ($('accGroups')) $('accGroups').value = '';
@@ -1225,6 +1245,7 @@ $('addCookieBtn').onclick = async () => {
 
 $('clearCookieFormBtn').onclick = () => {
   $('accCookies').value = '';
+  if ($('cookieMessengerPin')) $('cookieMessengerPin').value = '';
   if ($('accProxy')) $('accProxy').value = '';
   if ($('cookieProxyStatus')) $('cookieProxyStatus').style.display = 'none';
   if ($('accGroups')) $('accGroups').value  = '';
@@ -1692,6 +1713,9 @@ async function render() {
     const proxyBadge = acc.proxy
       ? `<span class="badge badge-proxy" title="Tài khoản này sử dụng Proxy riêng: ${acc.proxy}">🌐 Proxy: ${formatProxyDisplay(acc.proxy)}</span>`
       : `<span class="badge badge-direct" title="Tài khoản này kết nối trực tiếp qua IP máy của bạn">🌐 IP máy</span>`;
+    const pinBadge = acc.messengerPin
+      ? ` <span class="badge" style="background:#f3e8ff;color:#7e22ce;border:1px solid #d8b4fe;font-weight:700" title="Đã lưu Mã PIN Messenger để tự mở khóa kiểm tra tin nhắn">🔐 PIN Messenger</span>`
+      : '';
 
     const groupLines = acc.groups?.trim().split('\n').filter(Boolean) || [];
     const groupInfo  = groupLines.length ? `${groupLines.length} nhóm riêng` : `<span style="color:#059669;font-weight:600">Dùng chung nhóm</span>`;
@@ -1721,7 +1745,7 @@ async function render() {
               <span class="acc-rename-hint" title="Đổi tên">✏️</span>
             </span>
             ${acc.accountGroup ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;font-weight:700" title="Nhóm tài khoản: ${acc.accountGroup}">📁 ${acc.accountGroup}</span>` : ''}
-            ${statusBadge} ${proxyBadge}
+            ${statusBadge} ${proxyBadge}${pinBadge}
           </div>
           <div class="acc-meta">
             FB ID: <code class="acc-id-code">${cUser || '???'}</code>${emailInfo}${syncTimeInfo}
@@ -1762,6 +1786,10 @@ async function render() {
         <label style="margin-bottom:10px">
           <span style="font-size:12px;font-weight:600;color:var(--text)">Mã bảo mật 2FA Secret Key (để tự động giải mã không cần nhập tay):</span>
           <input type="text" class="edit-2fa" placeholder="Ví dụ: JBSWY3DPEHPK3PXP..." value="${acc.twoFactor || ''}" style="margin-top:4px">
+        </label>
+        <label style="margin-bottom:10px">
+          <span style="font-size:12px;font-weight:600;color:var(--text)">Mã PIN Messenger (6 số - tự động mở khóa khi kiểm tra tin nhắn mã hóa đầu cuối):</span>
+          <input type="text" class="edit-messenger-pin" inputmode="numeric" maxlength="12" placeholder="Ví dụ: 123456 (để trống nếu nick không bật mã PIN)" value="${(acc.messengerPin || '').replace(/"/g, '&quot;')}" style="margin-top:4px">
         </label>
         <label style="margin-bottom:10px">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
@@ -1858,6 +1886,7 @@ async function render() {
       const newEmail = box.querySelector('.edit-email')?.value?.trim() || '';
       const newPass = box.querySelector('.edit-pass')?.value || '';
       const new2FA = box.querySelector('.edit-2fa')?.value?.trim() || '';
+      const newMessengerPin = normalizeMessengerPin(box.querySelector('.edit-messenger-pin')?.value);
       const newProxyRaw = box.querySelector('.edit-proxy')?.value?.trim() || '';
       const newProxy = newProxyRaw ? normalizeProxyString(newProxyRaw) : null;
       if (newProxyRaw && !newProxy) {
@@ -1886,6 +1915,7 @@ async function render() {
       if (newEmail) acc.email = newEmail;
       if (newPass) acc.password = newPass;
       acc.twoFactor = new2FA || null;
+      acc.messengerPin = newMessengerPin;
       acc.proxy = newProxy;
       acc.groups = newGroups;
       const newAccGroup = box.querySelector('.edit-acc-group')?.value || '';

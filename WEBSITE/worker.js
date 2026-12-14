@@ -2941,6 +2941,27 @@ function broadcastFbNotifyEvent(payload) {
   try { chrome.runtime.sendMessage(payload).catch(() => {}); } catch (_) {}
 }
 
+async function resolveAccountPinAlerts(accountId) {
+  if (!accountId) return;
+  const { fbNotifications: existing = [] } = await chrome.storage.local.get('fbNotifications');
+  if (!Array.isArray(existing) || !existing.length) return;
+  let changed = false;
+  const next = existing.map(item => {
+    if (item && item.type === 'pin' && item.accountId === accountId && item.status !== 'handled') {
+      changed = true;
+      return { ...item, status: 'handled', updatedAt: Date.now() };
+    }
+    return item;
+  });
+  if (!changed) return;
+  await chrome.storage.local.set({ fbNotifications: next });
+  broadcastFbNotifyEvent({
+    type: 'FB_NOTIFICATIONS_UPDATED',
+    fbNotifications: next,
+    newlyAddedCount: 0
+  });
+}
+
 async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true } = {}) {
   const { fbNotifications: existing = [] } = await chrome.storage.local.get('fbNotifications');
   const { merged, newlyAdded } = mergeFacebookNotifications(existing, rawIncomingItems);
@@ -3035,6 +3056,145 @@ function extractFbNotificationsDomScript() {
   } catch (_) {
     return [];
   }
+}
+
+function detectAndHandleMessengerPinDomScript(pinValue = '') {
+  try {
+    const cleanPin = String(pinValue || '').replace(/\s+/g, '').trim();
+    const PIN_PROMPT_RE = /(nhập mã pin|tạo mã pin|mã pin của bạn|khôi phục tin nhắn|khôi phục đoạn chat|bộ nhớ an toàn|mã hóa đầu cuối|enter your pin|enter pin|use your pin|secure storage|end-to-end encrypted|restore your chat history|sync your chat history|cannot read|couldn't load encrypted)/i;
+    const WRONG_PIN_RE = /(mã pin không đúng|sai mã pin|pin không hợp lệ|không khớp|incorrect pin|wrong pin|invalid pin|didn't match)/i;
+
+    const isVisible = (el) => {
+      if (!el) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+
+    const setNativeInputValue = (el, val) => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      el.focus();
+      if (setter) setter.call(el, val);
+      else el.value = val;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: val.slice(-1) || '0' }));
+    };
+
+    const dialogs = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].filter(isVisible);
+    const containers = dialogs.length ? dialogs : [document.querySelector('[role="main"]') || document.body].filter(Boolean);
+
+    let promptBox = null;
+    for (const box of containers) {
+      const txt = (box.innerText || '').trim();
+      if (PIN_PROMPT_RE.test(txt)) {
+        promptBox = box;
+        break;
+      }
+    }
+    if (!promptBox) {
+      return { hasPinPrompt: false, attempted: false, wrongPin: false, missingPin: false };
+    }
+
+    const promptText = (promptBox.innerText || '').trim();
+    const wrongPin = WRONG_PIN_RE.test(promptText);
+
+    const allInputs = [...promptBox.querySelectorAll('input')].filter(inp => {
+      const t = (inp.type || 'text').toLowerCase();
+      return t !== 'hidden' && t !== 'checkbox' && t !== 'radio' && !inp.disabled && isVisible(inp);
+    });
+    const digitBoxes = allInputs.filter(inp => inp.maxLength === 1);
+    const pinInput = allInputs.find(inp => {
+      const meta = `${inp.type} ${inp.inputMode} ${inp.autocomplete} ${inp.getAttribute('aria-label') || ''} ${inp.placeholder || ''}`.toLowerCase();
+      return /password|numeric|one-time-code|pin|code/.test(meta);
+    }) || allInputs[0] || null;
+
+    if (!digitBoxes.length && !pinInput && cleanPin) {
+      const entryBtn = [...promptBox.querySelectorAll('button, [role="button"], a')].find(btn => {
+        if (!isVisible(btn)) return false;
+        const t = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+        return /^(?:nhập mã pin|dùng mã pin|sử dụng mã pin|enter pin|use pin)$/i.test(t);
+      });
+      if (entryBtn) {
+        entryBtn.click();
+        return { hasPinPrompt: true, clickedEntry: true, attempted: false, wrongPin, missingPin: false };
+      }
+    }
+
+    if (cleanPin && !wrongPin && (digitBoxes.length >= 4 || pinInput)) {
+      if (digitBoxes.length >= 4) {
+        const chars = cleanPin.split('');
+        for (let i = 0; i < Math.min(digitBoxes.length, chars.length); i++) {
+          setNativeInputValue(digitBoxes[i], chars[i]);
+        }
+      } else if (pinInput) {
+        setNativeInputValue(pinInput, cleanPin);
+      }
+
+      const submitBtn = [...promptBox.querySelectorAll('button, [role="button"]')].find(btn => {
+        if (!isVisible(btn) || btn.disabled) return false;
+        const t = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+        return /^(?:tiếp tục|xác nhận|mở khóa|đồng bộ|continue|confirm|submit|verify|unlock)$/i.test(t);
+      });
+      if (submitBtn) {
+        submitBtn.click();
+      } else {
+        const targetInp = digitBoxes[digitBoxes.length - 1] || pinInput;
+        targetInp?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', code: 'Enter', keyCode: 13 }));
+        targetInp?.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', code: 'Enter', keyCode: 13 }));
+      }
+      return { hasPinPrompt: true, attempted: true, wrongPin: false, missingPin: false };
+    }
+
+    if (!cleanPin) {
+      const dismissBtn = [...promptBox.querySelectorAll('button, [role="button"]')].find(btn => {
+        if (!isVisible(btn)) return false;
+        const t = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+        return /^(?:để sau|không phải bây giờ|bỏ qua|đóng|not now|skip|close|later)$/i.test(t);
+      });
+      if (dismissBtn) dismissBtn.click();
+    }
+
+    return {
+      hasPinPrompt: true,
+      attempted: false,
+      wrongPin,
+      missingPin: !cleanPin
+    };
+  } catch (_) {
+    return { hasPinPrompt: false, attempted: false, wrongPin: false, missingPin: false };
+  }
+}
+
+async function handleMessengerPinOnTab(tabId, rawPin = '', waitSettle = true) {
+  const cleanPin = String(rawPin || '').replace(/\s+/g, '').trim();
+  const execCheck = async (pinArg) => {
+    const r = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: detectAndHandleMessengerPinDomScript,
+      args: [pinArg]
+    }).catch(() => []);
+    return r?.[0]?.result || { hasPinPrompt: false, attempted: false, wrongPin: false, missingPin: false };
+  };
+
+  let state = await execCheck(cleanPin);
+  if (state.clickedEntry && !fbNotifyScanStop) {
+    await sleepMs(1200);
+    state = await execCheck(cleanPin);
+  }
+  if (state.attempted && waitSettle && !fbNotifyScanStop) {
+    await sleepMs(3500);
+    const after = await execCheck('');
+    return {
+      hasPinPrompt: after.hasPinPrompt,
+      attempted: true,
+      wrongPin: after.wrongPin || (after.hasPinPrompt && Boolean(cleanPin)),
+      missingPin: false,
+      cleared: !after.hasPinPrompt
+    };
+  }
+  return { ...state, cleared: !state.hasPinPrompt };
 }
 
 function extractFbMessagesDomScript() {
@@ -3132,6 +3292,11 @@ async function scanAccountInteractionsInTab(acc, tabId) {
     await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/messages/', active: false }).catch(() => {});
     const readyMsg = await waitForTabCompleteAndSettle(tabId, 16000, 2600);
     if (readyMsg && !fbNotifyScanStop) {
+      const pinState = await handleMessengerPinOnTab(tabId, acc.messengerPin || '', true);
+      if (pinState.hasPinPrompt && !pinState.cleared && !acc.messengerPin) {
+        await sleepMs(900);
+      }
+
       const msgRes = await chrome.scripting.executeScript({
         target: { tabId },
         func: extractFbMessagesDomScript
@@ -3139,6 +3304,25 @@ async function scanAccountInteractionsInTab(acc, tabId) {
       const items = Array.isArray(msgRes?.[0]?.result) ? msgRes[0].result : [];
       for (const it of items) {
         collected.push({ ...baseAccountMeta, ...it });
+      }
+
+      if (pinState.hasPinPrompt && !pinState.cleared && (pinState.wrongPin || items.length === 0)) {
+        const isWrong = Boolean(pinState.wrongPin);
+        collected.push({
+          ...baseAccountMeta,
+          id: `pin|${acc.id}|${isWrong ? 'wrong_pin' : 'missing_pin'}`,
+          type: 'pin',
+          pinStatus: isWrong ? 'wrong_pin' : 'missing_pin',
+          senderName: isWrong ? 'Sai Mã PIN Messenger' : 'Messenger yêu cầu Mã PIN',
+          snippet: isWrong
+            ? 'Mã PIN Messenger đã lưu không mở khóa được đoạn chat mã hóa đầu cuối. Hãy kiểm tra lại Mã PIN trong Quản lý tài khoản (⚙️).'
+            : 'Nick đang bật Mã PIN khôi phục tin nhắn (E2EE) và chưa lưu Mã PIN. Vào Quản lý tài khoản bấm ⚙️ để lưu Mã PIN 6 số cho nick này.',
+          targetUrl: 'https://www.facebook.com/messages/',
+          postUrl: '',
+          timeLabel: 'Vừa kiểm tra'
+        });
+      } else if (!pinState.hasPinPrompt || pinState.cleared) {
+        await resolveAccountPinAlerts(acc.id).catch(() => {});
       }
     }
   }
@@ -6883,6 +7067,7 @@ async function performFacebookLogin(m) {
         if (m.email) cur.email = m.email;
         if (m.password) cur.password = m.password;
         if (m.twoFactor) cur.twoFactor = m.twoFactor;
+        if (m.messengerPin) cur.messengerPin = m.messengerPin;
         if (m.proxy !== null && m.proxy !== undefined) cur.proxy = m.proxy;
         if (m.groups) cur.groups = m.groups;
         cur.cookies = cookieStr;
@@ -6901,6 +7086,7 @@ async function performFacebookLogin(m) {
           email: m.email || '',
           password: m.password || '',
           twoFactor: m.twoFactor || null,
+          messengerPin: m.messengerPin || null,
           proxy: m.proxy || null,
           cookies: cookieStr,
           token: activeToken || null,
@@ -8044,6 +8230,17 @@ function handleRuntimeMessage(m, sender, reply) {
                     func: runPageProfileSwitcher,
                     args: [String(pageId), String(acc.name || '')]
                   }).catch(() => {});
+                } catch (_) {}
+              })();
+            }
+
+            // Nếu nick có lưu Mã PIN Messenger và đang mở link Messenger -> tự điền PIN sau khi trang tải
+            if (acc.messengerPin && mainTab?.id && /\/(?:messages|e2ee)\b/i.test(targetUrl)) {
+              (async () => {
+                try {
+                  await waitForTabLoadComplete(mainTab.id, 15000);
+                  await sleepMs(1800);
+                  await handleMessengerPinOnTab(mainTab.id, acc.messengerPin, false);
                 } catch (_) {}
               })();
             }

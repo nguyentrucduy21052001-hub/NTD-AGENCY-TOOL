@@ -631,6 +631,9 @@
       <label><span>Mã 2FA Secret Key (tùy chọn - tự động giải mã không cần nhập tay)</span>
         <input type="text" id="fb2FA" placeholder="Ví dụ: JBSWY3DPEHPK3PXP... (hoặc để trống)" autocomplete="off">
       </label>
+      <label><span>Mã PIN Messenger (6 số - tùy chọn, để tự mở khóa &amp; kiểm tra tin nhắn)</span>
+        <input type="text" id="fbMessengerPin" inputmode="numeric" maxlength="12" placeholder="Ví dụ: 123456 (để trống nếu nick không bật mã PIN)" autocomplete="off">
+      </label>
       <label>
         <span style="display:flex;align-items:center;justify-content:space-between">
           <span>Proxy riêng cho nick (tùy chọn - IP:Port hoặc IP:Port:User:Pass):</span>
@@ -712,6 +715,10 @@
         <input type="text" id="accProxy" placeholder="VD: 160.250.59.145:30146:user:pass hoặc IP:Port (để trống = IP máy)" autocomplete="off">
       </label>
       <div id="cookieProxyStatus" style="display:none;font-size:12px;margin-top:-6px;margin-bottom:10px;padding:6px 10px;border-radius:8px"></div>
+
+      <label><span>Mã PIN Messenger (6 số - tùy chọn, để tự mở khóa &amp; kiểm tra tin nhắn)</span>
+        <input type="text" id="cookieMessengerPin" inputmode="numeric" maxlength="12" placeholder="Ví dụ: 123456 (để trống nếu nick không bật mã PIN)" autocomplete="off">
+      </label>
 
       <div style="margin-bottom:12px;display:flex;align-items:center;gap:8px">
         <input type="checkbox" id="autoLoginAfterAdd" checked style="width:16px;height:16px;accent-color:#f97316;cursor:pointer">

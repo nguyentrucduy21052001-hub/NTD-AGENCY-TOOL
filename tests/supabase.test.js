@@ -40,7 +40,8 @@ const {
   pushLocalChangesToSupabase,
   hydrateLocalFromSupabase,
   supabaseResetUserAccountCounts,
-  syncLocalTelemetryToSupabase
+  syncLocalTelemetryToSupabase,
+  mergeAccountLists
 } = await import('../supabase.js');
 
 test('fetchSharedContentLibrary uses metadata check and avoids re-downloading payload when unchanged', async () => {
@@ -505,4 +506,18 @@ test('supabaseResetUserAccountCounts preserves devices, adds subsequent posts af
   assert.equal(serverTel.devices.ext_1.posts, 13);
   const usersAfter = await supabaseListUsers();
   assert.equal(usersAfter[0].todayPosts, 5); // 2 (override) + (13 - 10) = 5
+});
+
+test('mergeAccountLists preserves messengerPin across local and remote account merges', () => {
+  const mergedFromRemote = mergeAccountLists(
+    [{ id: 'a1', name: 'Nick 1', cookies: 'c_user=1; xs=a', lastCookieSync: 2000 }],
+    [{ id: 'a1', name: 'Nick 1', cookies: 'c_user=1; xs=a', messengerPin: '123456', lastCookieSync: 1000 }]
+  );
+  assert.equal(mergedFromRemote[0].messengerPin, '123456');
+
+  const mergedFromLocal = mergeAccountLists(
+    [{ id: 'a2', name: 'Nick 2', cookies: 'c_user=2; xs=b', messengerPin: '654321', lastCookieSync: 1000 }],
+    [{ id: 'a2', name: 'Nick 2', cookies: 'c_user=2; xs=b', lastCookieSync: 2000 }]
+  );
+  assert.equal(mergedFromLocal[0].messengerPin, '654321');
 });

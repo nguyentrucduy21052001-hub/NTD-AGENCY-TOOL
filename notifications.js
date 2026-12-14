@@ -166,15 +166,17 @@ function renderList() {
   listEl.innerHTML = filtered.map(item => {
     const isUnread = item.status !== 'handled';
     const isMsg = item.type === 'message';
-    const typeLabel = isMsg ? '💬 Tin nhắn' : '💭 Bình luận';
-    const typeCls = isMsg ? 'msg' : 'cmt';
+    const isPin = item.type === 'pin';
+    const typeLabel = isMsg ? '💬 Tin nhắn' : (isPin ? (item.pinStatus === 'wrong_pin' ? '🔐 Sai Mã PIN' : '🔐 Cần Mã PIN') : '💭 Bình luận');
+    const typeCls = isMsg ? 'msg' : (isPin ? 'pin' : 'cmt');
+    const typeEmoji = isMsg ? '💬' : (isPin ? '🔐' : '💭');
     const phoneBadge = item.hasPhone
       ? `<button type="button" class="nf-badge phone" data-copy-phone="${escapeHtml(item.phones[0])}" title="Bấm để copy SĐT">📞 ${escapeHtml(item.phones.join(', '))}</button>`
       : '';
 
     return `
       <article class="nf-item ${isUnread ? 'unread' : 'handled'}" data-id="${escapeHtml(item.id)}">
-        <div class="nf-type-icon ${typeCls}">${isMsg ? '💬' : '💭'}</div>
+        <div class="nf-type-icon ${typeCls}">${typeEmoji}</div>
 
         <div class="nf-item-body">
           <div class="nf-item-top">
