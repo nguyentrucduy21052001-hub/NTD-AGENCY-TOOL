@@ -30,6 +30,9 @@
     if (window.__ntd_graphql_hooked) return;
     window.__ntd_graphql_hooked = true;
 
+    const RATE_LIMIT_CODES = new Set([368, 1376025, 1376021, 1675004, 1404078, 1404102, 2069019, 2069032]);
+    const RATE_LIMIT_MSG_RE = /(we limit how often|limit how often|protect the community from spam|we restrict how often|to prevent misuse|temporarily blocked|temporarily restricted|you can.?t use this feature|you cannot use this feature|you can.?t post right now|you cannot post right now|action blocked|this action was blocked|going too fast|too many requests|slow down|try again later|giới hạn tần suất|hạn chế tần suất|bảo vệ cộng đồng khỏi thư rác|ngăn chặn hành vi lạm dụng|tạm thời bị chặn|bị chặn tạm thời|tạm thời bị hạn chế|tài khoản(?: của bạn)?(?: hiện| đang)? bị hạn chế|không thể (?:dùng|sử dụng) tính năng này|không thể đăng(?: bài)?(?: ngay)? lúc này|hành động(?: này)?(?: đã)? bị chặn|thao tác quá nhanh|quá nhiều yêu cầu|thử lại sau)/i;
+
     function checkGraphQLForPostCreated(txt, reqBody, reqUrl) {
      if (!txt || typeof txt !== 'string') return;
      try {
@@ -38,9 +41,29 @@
                           (reqUrl && /CometGroupPostCreateMutation|CometGroupPendingPostCreateMutation|ComposerStoryCreateMutation/i.test(reqUrl));
       const isCreateRes = /"group_post_create"|"pending_post_create"|"CometGroupPostCreateMutation"/i.test(txt);
 
-      if (!isCreateReq && !isCreateRes) return;
-
       const unescaped = txt.replace(/\\u00253A/g, ':').replace(/\\u00252F/g, '/').replace(/\\u002F/g, '/').replace(/\\\//g, '/');
+
+      // Kiểm tra lỗi GraphQL (kể cả khi response kèm code 368 / 1376025 hoặc thông báo rate limit trong mutation)
+      if (isCreateReq || isCreateRes || /"errors"\s*:|error_code|errorCode|errorSummary|errorDescription/i.test(unescaped)) {
+       const codeMatch = unescaped.match(/"(?:code|error_code|errorCode)"\s*:\s*(\d+)/);
+       const errCode = codeMatch ? Number(codeMatch[1]) : 0;
+       const summaryMatch = unescaped.match(/"(?:description|errorDescription|summary|errorSummary|message)"\s*:\s*"([^"]{3,400})"/i);
+       const errText = summaryMatch ? summaryMatch[1] : '';
+       const hasErrorEnvelope = /"errors"\s*:\s*\[/i.test(unescaped) || errCode > 0;
+       if (hasErrorEnvelope && (RATE_LIMIT_CODES.has(errCode) || ((isCreateReq || isCreateRes) && RATE_LIMIT_MSG_RE.test(unescaped)))) {
+        const reasonMsg = errText || ('Facebook GraphQL từ chối đăng bài (Spam Rate Limit' + (errCode ? ', mã ' + errCode : '') + ').');
+        try {
+         document.documentElement.dataset.ntdCapturedPostError = reasonMsg;
+         document.documentElement.dataset.ntdCapturedPostErrorCode = errCode ? String(errCode) : '';
+        } catch (_) {}
+        window.dispatchEvent(new CustomEvent('__ntd_fb_post_error', {
+         detail: { message: reasonMsg, code: errCode || null, rateLimited: true }
+        }));
+        return;
+       }
+      }
+
+      if (!isCreateReq && !isCreateRes) return;
       let full = '';
       let isPending = /pending approval|chờ phê duyệt|chờ duyệt|"pending_post_create"|"pending_post"/i.test(unescaped);
 
@@ -123,14 +146,41 @@
   sc.remove();
  } catch (_) {}
 
- // Lắng nghe link bài viết được bắt trực tiếp từ GraphQL của Facebook
+ // Lắng nghe link bài viết & lỗi Spam Rate Limit được bắt trực tiếp từ GraphQL của Facebook
  let networkCapturedPostUrl = '';
  let networkCapturedIsPending = false;
+ let networkCapturedPostError = '';
+ let networkCapturedPostErrorCode = null;
+ const SPAM_RATE_LIMIT_RE = /(we limit how often you can|limit how often|protect the community from spam|we restrict how often|to prevent misuse|you can.?t use this feature|you cannot use this feature|this feature is temporarily blocked|you.?re temporarily restricted|you.?re temporarily blocked|you are temporarily restricted|you are temporarily blocked|you.?re currently restricted|temporarily restricted|temporarily blocked|blocked from posting|restricted from posting|you can.?t post right now|you cannot post right now|action blocked|this action was blocked|going too fast|too many requests|slow down|misusing this feature|giới hạn tần suất|hạn chế tần suất|chúng tôi hạn chế|bảo vệ cộng đồng khỏi thư rác|ngăn chặn hành vi lạm dụng|thao tác quá nhanh|đăng quá nhanh|đăng bài quá nhanh|quá nhiều yêu cầu|tạm thời bị chặn|bị chặn tạm thời|bạn đã bị chặn|tạm thời bị hạn chế|tạm thời hạn chế|chặn tạm thời|tạm chặn tính năng|tính năng này tạm thời bị khóa|tính năng này hiện không khả dụng|hạn chế tính năng|tài khoản(?: của bạn)?(?: hiện| đang)? bị hạn chế|bạn(?: hiện| tạm thời)? không thể (?:dùng|sử dụng) tính năng này|không thể (?:dùng|sử dụng) tính năng này|bạn(?: hiện| tạm thời)? không thể đăng bài|không thể đăng(?: bài)?(?: ngay)? lúc này|hạn chế đăng bài|bị chặn đăng bài|hành động(?: này)?(?: đã)? bị chặn|dùng nhầm tính năng|facebook cảnh báo spam|facebook giới hạn đăng bài|spam rate limit|rate limit)/i;
+ const SPAM_ALERT_SOFT_RE = /(try again later|thử lại sau|vui lòng thử lại sau|misuse|violation)/i;
+ const RATE_LIMIT_GRAPHQL_CODES = new Set([368, 1376025, 1376021, 1675004, 1404078, 1404102, 2069019, 2069032]);
+
+ function getNetworkCapturedRateLimitError() {
+  const errMsg = networkCapturedPostError || document.documentElement?.dataset?.ntdCapturedPostError || '';
+  const errCodeRaw = networkCapturedPostErrorCode || document.documentElement?.dataset?.ntdCapturedPostErrorCode || '';
+  const errCode = errCodeRaw ? Number(errCodeRaw) : 0;
+  if (!errMsg && !errCode) return null;
+  if (RATE_LIMIT_GRAPHQL_CODES.has(errCode) || SPAM_RATE_LIMIT_RE.test(errMsg) || SPAM_ALERT_SOFT_RE.test(errMsg)) {
+   return {
+    isBlocked: true,
+    errorCode: errCode || undefined,
+    reason: '🛑 Facebook giới hạn đăng bài (Spam Rate Limit): ' + (errMsg || ('Mã lỗi ' + errCode)) + ' Đã dừng chiến dịch để bảo vệ tài khoản.'
+   };
+  }
+  return null;
+ }
+
  try {
   window.addEventListener('__ntd_fb_post_created', (e) => {
    if (e.detail?.url) {
     networkCapturedPostUrl = e.detail.url;
     if (e.detail.isPending) networkCapturedIsPending = true;
+   }
+  });
+  window.addEventListener('__ntd_fb_post_error', (e) => {
+   if (e.detail?.rateLimited || e.detail?.message || e.detail?.code) {
+    networkCapturedPostError = String(e.detail.message || 'Facebook chặn đăng bài (Spam Rate Limit)');
+    if (e.detail.code) networkCapturedPostErrorCode = Number(e.detail.code);
    }
   });
  } catch (_) {}
@@ -549,13 +599,15 @@
     }
     throw Error('Trang không còn đúng nhóm đã chọn.');
   }
-  const SPAM_RATE_LIMIT_RE = /(we limit how often you can post|protect the community from spam|you can.?t use this feature right now|this feature is temporarily blocked|you.?re temporarily restricted|you.?re temporarily blocked|temporarily restricted|temporarily blocked|going too fast|misusing this feature|giới hạn tần suất|bảo vệ cộng đồng khỏi thư rác|bạn đang thao tác quá nhanh|tạm thời bị chặn|tạm thời bị hạn chế|tạm thời hạn chế tài khoản|tính năng này tạm thời bị khóa|hạn chế tính năng|bạn không thể dùng tính năng này|bạn tạm thời không thể đăng bài|bạn không thể đăng bài ngay lúc này|dùng nhầm tính năng|facebook cảnh báo spam|facebook giới hạn đăng bài|spam rate limit)/i;
-
+  const netSpamPre = getNetworkCapturedRateLimitError();
+  if (netSpamPre?.isBlocked) {
+   throw Error('FACEBOOK_RATE_LIMIT_BLOCKED: ' + netSpamPre.reason);
+  }
   const alerts = [
-   ...document.querySelectorAll('[role="alert"]'),
+   ...document.querySelectorAll('[role="alert"], [role="status"], div[aria-live="assertive"], div[aria-live="polite"]'),
    ...[...document.querySelectorAll('[role="dialog"]')].filter(d => !d.querySelector?.('[contenteditable="true"]'))
   ].filter(visible).map(x => x.innerText || x.textContent || '').join(' ');
-  if (SPAM_RATE_LIMIT_RE.test(alerts)) {
+  if (SPAM_RATE_LIMIT_RE.test(alerts) || SPAM_ALERT_SOFT_RE.test(alerts)) {
    throw Error('FACEBOOK_RATE_LIMIT_BLOCKED: Facebook cảnh báo spam hoặc tạm thời hạn chế tài khoản.');
   }
   if (/captcha/i.test(alerts)) {
@@ -713,8 +765,6 @@
   };
  }
 
- const SPAM_RATE_LIMIT_RE = /(we limit how often you can post|protect the community from spam|you can.?t use this feature right now|this feature is temporarily blocked|you.?re temporarily restricted|you.?re temporarily blocked|temporarily restricted|temporarily blocked|going too fast|misusing this feature|giới hạn tần suất|bảo vệ cộng đồng khỏi thư rác|bạn đang thao tác quá nhanh|tạm thời bị chặn|tạm thời bị hạn chế|tạm thời hạn chế tài khoản|tính năng này tạm thời bị khóa|hạn chế tính năng|bạn không thể dùng tính năng này|bạn tạm thời không thể đăng bài|bạn không thể đăng bài ngay lúc này|dùng nhầm tính năng|facebook cảnh báo spam|facebook giới hạn đăng bài|spam rate limit)/i;
-
  function collectNonEditorDialogText(dialogEl) {
   if (!dialogEl) return '';
   const parts = [];
@@ -742,24 +792,54 @@
  }
 
  function detectFacebookSpamRateLimit(dialogEl) {
+  const netSpam = getNetworkCapturedRateLimitError();
+  if (netSpam?.isBlocked) return netSpam;
+
   const textsToCheck = [];
+  const alertOnlyTexts = [];
   if (dialogEl) {
    const dialogText = collectNonEditorDialogText(dialogEl);
    if (dialogText) textsToCheck.push(dialogText);
+   const dialogAlerts = [...(dialogEl.querySelectorAll?.('[role="alert"], [role="status"]') || [])].filter(visible).map(a => a.innerText || a.textContent || '').filter(Boolean);
+   if (dialogAlerts.length) alertOnlyTexts.push(dialogAlerts.join(' \n '));
   }
-  const alerts = document.querySelectorAll('[role="alert"], [role="status"], [role="dialog"], div[data-pagelet*="Toast"], div[aria-live="polite"]');
+  const alerts = document.querySelectorAll('[role="alert"], [role="status"], [role="dialog"], div[data-pagelet*="Toast"], div[aria-live="polite"], div[aria-live="assertive"]');
   for (const a of alerts) {
    if (!visible(a) || a === dialogEl) continue;
-   if (a.getAttribute?.('role') === 'dialog') {
+   if (a.getAttribute?.('role') === 'dialog' || a.querySelector?.('[contenteditable="true"]')) {
     const txt = collectNonEditorDialogText(a);
-    if (txt) textsToCheck.push(txt);
+    if (txt) {
+     textsToCheck.push(txt);
+     if (!a.querySelector?.('[contenteditable="true"]')) alertOnlyTexts.push(txt);
+    }
    } else {
-    textsToCheck.push(a.innerText || a.textContent || '');
+    const t = a.innerText || a.textContent || '';
+    if (t) {
+     textsToCheck.push(t);
+     alertOnlyTexts.push(t);
+    }
    }
   }
-  const fullText = textsToCheck.join(' \n ');
+  // Kiểm tra banner cảnh báo trực tiếp trong [role="main"] bên ngoài feed/bài viết/ô soạn thảo
+  try {
+   const mainContainers = document.querySelectorAll?.('[role="main"]') || [];
+   for (const mainEl of mainContainers) {
+    if (!visible(mainEl)) continue;
+    const noticeEls = [...(mainEl.querySelectorAll?.('h1, h2, h3, [role="heading"], [role="banner"], div[role="region"], span, p') || [])].filter(el => {
+     if (!visible(el)) return false;
+     if (el.closest?.('div[role="feed"], [role="article"], [contenteditable="true"]')) return false;
+     return (el.innerText || '').trim().length > 0 && (el.innerText || '').trim().length < 500;
+    });
+    if (noticeEls.length > 0) {
+     textsToCheck.push(noticeEls.map(e => e.innerText || e.textContent || '').join(' \n '));
+    }
+   }
+  } catch (_) {}
 
-  if (SPAM_RATE_LIMIT_RE.test(fullText)) {
+  const fullText = textsToCheck.join(' \n ');
+  const alertText = alertOnlyTexts.join(' \n ');
+
+  if (SPAM_RATE_LIMIT_RE.test(fullText) || SPAM_ALERT_SOFT_RE.test(alertText)) {
    return {
     isBlocked: true,
     reason: '🛑 Facebook giới hạn đăng bài (Spam Rate Limit): "We limit how often you can post...". Đã dừng chiến dịch để bảo vệ tài khoản.'
@@ -922,7 +1002,10 @@
    return 'Trang nhóm không tồn tại, đã bị xóa hoặc đổi địa chỉ.';
   }
 
-  if (/Bạn đã bị chặn đăng bài|Bạn tạm thời không thể đăng bài|You cannot post/i.test(pageText)) {
+  if (/Bạn đã bị chặn đăng bài|Bạn tạm thời không thể đăng bài|Bạn không thể đăng bài ngay lúc này|Bạn hiện không thể sử dụng tính năng này/i.test(pageText)) {
+   return 'FACEBOOK_RATE_LIMIT_BLOCKED: Tài khoản bị Facebook hạn chế đăng bài / Spam Rate Limit.';
+  }
+  if (/You cannot post/i.test(pageText)) {
    return 'Tài khoản bị hạn chế đăng bài trong nhóm này.';
   }
 
@@ -1067,6 +1150,9 @@
    if (Date.now() > openerTimeout - 25000) {
     const ineligibility = checkGroupEligibility(job);
     if (ineligibility) {
+     if (ineligibility.startsWith('FACEBOOK_RATE_LIMIT_BLOCKED:')) {
+      return { status: 'blocked', rateLimited: true, closeTab: true, note: ineligibility.replace(/^FACEBOOK_RATE_LIMIT_BLOCKED:\s*/, '') };
+     }
      if (ineligibility.startsWith('AUTH_EXPIRED:')) {
       return { status: 'error', authExpired: true, note: ineligibility.replace(/^AUTH_EXPIRED:\s*/, '') };
      }
@@ -1083,6 +1169,9 @@
    }
    const finalReason = checkGroupEligibility(job);
    if (finalReason) {
+    if (finalReason.startsWith('FACEBOOK_RATE_LIMIT_BLOCKED:')) {
+     return { status: 'blocked', rateLimited: true, closeTab: true, note: finalReason.replace(/^FACEBOOK_RATE_LIMIT_BLOCKED:\s*/, '') };
+    }
     if (finalReason.startsWith('AUTH_EXPIRED:')) {
      return { status: 'error', authExpired: true, note: finalReason.replace(/^AUTH_EXPIRED:\s*/, '') };
     }
@@ -1133,6 +1222,9 @@
      return { status: 'blocked', note: spamAfterRules.reason, rateLimited: true, closeTab: true };
     }
     const reason = checkGroupEligibility(job);
+    if (reason && reason.startsWith('FACEBOOK_RATE_LIMIT_BLOCKED:')) {
+     return { status: 'blocked', rateLimited: true, closeTab: true, note: reason.replace(/^FACEBOOK_RATE_LIMIT_BLOCKED:\s*/, '') };
+    }
     return { status: 'skipped', note: reason ? ('Bỏ qua: ' + reason) : 'Đã bỏ qua: Không mở được hộp thoại tạo bài.' };
    }
   }
@@ -1972,12 +2064,16 @@
    throw Error('FACEBOOK_RATE_LIMIT_BLOCKED: ' + spamPreClick.reason);
   }
 
-  // Reset biến bắt URL từ mạng GraphQL trước khi bấm Đăng
+  // Reset biến bắt URL & lỗi từ mạng GraphQL trước khi bấm Đăng
   networkCapturedPostUrl = '';
   networkCapturedIsPending = false;
+  networkCapturedPostError = '';
+  networkCapturedPostErrorCode = null;
   try {
    delete document.documentElement.dataset.ntdCapturedPostUrl;
    delete document.documentElement.dataset.ntdCapturedIsPending;
+   delete document.documentElement.dataset.ntdCapturedPostError;
+   delete document.documentElement.dataset.ntdCapturedPostErrorCode;
   } catch (_) {}
 
   // Chụp nhanh danh sách các link bài viết đã có sẵn trên trang nhóm trước khi bấm Đăng
@@ -2015,16 +2111,21 @@
   // Kiểm tra ngay các cảnh báo lỗi hoặc chặn từ Facebook
   const spamAfterWait = detectFacebookSpamRateLimit(dialog);
   if (spamAfterWait.isBlocked) {
-   return { status: 'blocked', note: spamAfterWait.reason, rateLimited: true, closeTab: true };
+   return { status: 'blocked', note: spamAfterWait.reason, errorCode: spamAfterWait.errorCode, rateLimited: true, closeTab: true };
   }
 
-  const getAlertsText = () => [...document.querySelectorAll('[role="alert"],[role="status"]')].filter(visible).map(e => e.innerText || e.textContent || '').join(' ');
+  const getAlertsText = () => [...document.querySelectorAll('[role="alert"],[role="status"],div[data-pagelet*="Toast"],div[aria-live="assertive"],div[aria-live="polite"]')].filter(visible).map(e => e.innerText || e.textContent || '').join(' ');
   let alerts = getAlertsText();
+  let genericPostErrorAlert = false;
 
-  if (SPAM_RATE_LIMIT_RE.test(alerts) || /misuse|violation/i.test(alerts)) {
+  if (SPAM_RATE_LIMIT_RE.test(alerts) || SPAM_ALERT_SOFT_RE.test(alerts)) {
    return { status: 'blocked', note: '🛑 Facebook cảnh báo spam hoặc thao tác nhanh! Đã dừng chiến dịch để bảo vệ tài khoản.', rateLimited: true, closeTab: true };
   }
   if (/couldn.t post|could not post|unable to post|something went wrong|không thể đăng|đã xảy ra lỗi/i.test(alerts)) {
+   const netErr = getNetworkCapturedRateLimitError();
+   if (netErr?.isBlocked) {
+    return { status: 'blocked', note: netErr.reason, errorCode: netErr.errorCode, rateLimited: true, closeTab: true };
+   }
    return { status: 'unknown', note: 'Facebook báo lỗi sau khi gửi. Kiểm tra nhóm trước khi tiếp tục.' };
   }
 
@@ -2145,12 +2246,23 @@
    alerts = getAlertsText();
    const spamInLoop = detectFacebookSpamRateLimit(dialog);
    if (spamInLoop.isBlocked) {
-    return { status: 'blocked', note: spamInLoop.reason, rateLimited: true, closeTab: true };
+    return { status: 'blocked', note: spamInLoop.reason, errorCode: spamInLoop.errorCode, rateLimited: true, closeTab: true };
    }
    if (/pending approval|chờ phê duyệt|chờ duyệt|submitted for approval/i.test(alerts)) isPending = true;
-   if (SPAM_RATE_LIMIT_RE.test(alerts) || /misuse|violation/i.test(alerts)) {
+   if (SPAM_RATE_LIMIT_RE.test(alerts) || SPAM_ALERT_SOFT_RE.test(alerts)) {
     return { status: 'blocked', note: '🛑 Facebook cảnh báo spam hoặc thao tác nhanh! Đã dừng chiến dịch để bảo vệ tài khoản.', rateLimited: true, closeTab: true };
    }
+   if (/couldn.t post|could not post|unable to post|something went wrong|không thể đăng|đã xảy ra lỗi/i.test(alerts)) {
+    genericPostErrorAlert = true;
+   }
+  }
+
+  const finalNetErr = getNetworkCapturedRateLimitError();
+  if (finalNetErr?.isBlocked) {
+   return { status: 'blocked', note: finalNetErr.reason, errorCode: finalNetErr.errorCode, rateLimited: true, closeTab: true };
+  }
+  if (genericPostErrorAlert && !postUrl) {
+   return { status: 'unknown', note: 'Facebook báo lỗi sau khi gửi. Kiểm tra nhóm trước khi tiếp tục.' };
   }
 
   // Link dự phòng trực tiếp đến bài viết của người dùng trong nhóm này nếu không lấy được permalink tuyệt đối
@@ -2205,10 +2317,11 @@
    if (/^Bỏ qua:|^Đã bỏ qua/i.test(msg)) {
     return {status: 'skipped', note: msg};
    }
-   const isBlocked=/FACEBOOK_RATE_LIMIT_BLOCKED|we limit how often|protect the community from spam|try again later|thử lại sau|giới hạn tần suất|bảo vệ cộng đồng khỏi thư rác|tạm thời bị chặn|tạm thời bị hạn chế|tạm thời hạn chế|bạn đang thao tác quá nhanh|going too fast|temporarily restricted|temporarily blocked|tính năng này tạm thời bị khóa|hạn chế tính năng|bạn tạm thời không thể đăng bài|facebook cảnh báo spam|facebook giới hạn đăng bài|spam rate limit/i.test(msg);
+   const isBlocked = /FACEBOOK_RATE_LIMIT_BLOCKED/i.test(msg) || SPAM_RATE_LIMIT_RE.test(msg) || SPAM_ALERT_SOFT_RE.test(msg);
    return {
     status: isBlocked ? 'blocked' : (clicked ? 'unknown' : 'error'),
     note: isBlocked ? (msg.replace(/^FACEBOOK_RATE_LIMIT_BLOCKED:\s*/, '') || '🛑 Facebook giới hạn đăng bài (Spam Rate Limit). Đã dừng hẳn chiến dịch để bảo vệ tài khoản.') : msg,
+    errorCode: networkCapturedPostErrorCode || undefined,
     rateLimited: isBlocked,
     closeTab: isBlocked
    };
@@ -2256,13 +2369,14 @@
         }).catch(() => {});
         return;
       }
-      const isBlocked = /FACEBOOK_RATE_LIMIT_BLOCKED|we limit how often|protect the community from spam|try again later|thử lại sau|giới hạn tần suất|bảo vệ cộng đồng khỏi thư rác|tạm thời bị chặn|tạm thời bị hạn chế|tạm thời hạn chế|bạn đang thao tác quá nhanh|going too fast|temporarily restricted|temporarily blocked|tính năng này tạm thời bị khóa|hạn chế tính năng|bạn tạm thời không thể đăng bài|facebook cảnh báo spam|facebook giới hạn đăng bài|spam rate limit/i.test(msg);
+      const isBlocked = /FACEBOOK_RATE_LIMIT_BLOCKED/i.test(msg) || SPAM_RATE_LIMIT_RE.test(msg) || SPAM_ALERT_SOFT_RE.test(msg);
       await chrome.runtime.sendMessage({
         type: 'RESULT',
         token: m.job.token,
         accountId: m.job.accountId,
         status: isBlocked ? 'blocked' : 'error',
         note: isBlocked ? (msg.replace(/^FACEBOOK_RATE_LIMIT_BLOCKED:\s*/, '') || '🛑 Facebook giới hạn đăng bài (Spam Rate Limit). Đã dừng hẳn chiến dịch để bảo vệ tài khoản.') : (msg || 'Lỗi xử lý bài viết'),
+        errorCode: networkCapturedPostErrorCode || undefined,
         rateLimited: isBlocked,
         closeTab: isBlocked
       }).catch(() => {});

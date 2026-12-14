@@ -1,5 +1,5 @@
 // worker.js – Background service worker (multi-account parallel)
-import {validate, groups, getTodayDateStr, parseUniversalCookies, cookiesObjToStr, hasCompleteFacebookCookies, findBannedWords, activateAccountSessionDirectly, generate2FACode, fetchTokenEAAG, fetchTokenEAAB, getAccountDailyLimit, normalizeAccountDailyLimits, recordPostedGroupUrl, resolveAssignedPostForAccount, shouldAttemptSessionRelogin, parseProxyString, formatProxyDisplay, normalizeProxyString} from './core.js';
+import {validate, groups, getTodayDateStr, parseUniversalCookies, cookiesObjToStr, hasCompleteFacebookCookies, findBannedWords, activateAccountSessionDirectly, generate2FACode, fetchTokenEAAG, fetchTokenEAAB, getAccountDailyLimit, normalizeAccountDailyLimits, recordPostedGroupUrl, resolveAssignedPostForAccount, shouldAttemptSessionRelogin, parseProxyString, formatProxyDisplay, normalizeProxyString, isRateLimitErrorPayload, isAccountRateLimitActive} from './core.js';
 import { checkCurrentLicense } from './license.js';
 import { mapsExtract } from './maps_extract.js';
 import {
@@ -2478,6 +2478,9 @@ async function dispatch(accountId, tabId) {
               if (window.__ntd_graphql_hooked) return;
               window.__ntd_graphql_hooked = true;
 
+              const RATE_LIMIT_CODES = new Set([368, 1376025, 1376021, 1675004, 1404078, 1404102, 2069019, 2069032]);
+              const RATE_LIMIT_MSG_RE = /(we limit how often|limit how often|protect the community from spam|we restrict how often|to prevent misuse|temporarily blocked|temporarily restricted|you can.?t use this feature|you cannot use this feature|you can.?t post right now|you cannot post right now|action blocked|this action was blocked|going too fast|too many requests|slow down|try again later|giới hạn tần suất|hạn chế tần suất|bảo vệ cộng đồng khỏi thư rác|ngăn chặn hành vi lạm dụng|tạm thời bị chặn|bị chặn tạm thời|tạm thời bị hạn chế|tài khoản(?: của bạn)?(?: hiện| đang)? bị hạn chế|không thể (?:dùng|sử dụng) tính năng này|không thể đăng(?: bài)?(?: ngay)? lúc này|hành động(?: này)?(?: đã)? bị chặn|thao tác quá nhanh|quá nhiều yêu cầu|thử lại sau)/i;
+
               function checkGraphQLForPostCreated(txt, reqBody, reqUrl) {
                 if (!txt || typeof txt !== 'string') return;
                 try {
@@ -2485,9 +2488,28 @@ async function dispatch(accountId, tabId) {
                                       (reqUrl && /CometGroupPostCreateMutation|CometGroupPendingPostCreateMutation|ComposerStoryCreateMutation/i.test(reqUrl));
                   const isCreateRes = /"group_post_create"|"pending_post_create"|"CometGroupPostCreateMutation"/i.test(txt);
 
-                  if (!isCreateReq && !isCreateRes) return;
-
                   const unescaped = txt.replace(/\\u00253A/g, ':').replace(/\\u00252F/g, '/').replace(/\\u002F/g, '/').replace(/\\\//g, '/');
+
+                  if (isCreateReq || isCreateRes || /"errors"\s*:|error_code|errorCode|errorSummary|errorDescription/i.test(unescaped)) {
+                    const codeMatch = unescaped.match(/"(?:code|error_code|errorCode)"\s*:\s*(\d+)/);
+                    const errCode = codeMatch ? Number(codeMatch[1]) : 0;
+                    const summaryMatch = unescaped.match(/"(?:description|errorDescription|summary|errorSummary|message)"\s*:\s*"([^"]{3,400})"/i);
+                    const errText = summaryMatch ? summaryMatch[1] : '';
+                    const hasErrorEnvelope = /"errors"\s*:\s*\[/i.test(unescaped) || errCode > 0;
+                    if (hasErrorEnvelope && (RATE_LIMIT_CODES.has(errCode) || ((isCreateReq || isCreateRes) && RATE_LIMIT_MSG_RE.test(unescaped)))) {
+                      const reasonMsg = errText || ('Facebook GraphQL từ chối đăng bài (Spam Rate Limit' + (errCode ? ', mã ' + errCode : '') + ').');
+                      try {
+                        document.documentElement.dataset.ntdCapturedPostError = reasonMsg;
+                        document.documentElement.dataset.ntdCapturedPostErrorCode = errCode ? String(errCode) : '';
+                      } catch (_) {}
+                      window.dispatchEvent(new CustomEvent('__ntd_fb_post_error', {
+                        detail: { message: reasonMsg, code: errCode || null, rateLimited: true }
+                      }));
+                      return;
+                    }
+                  }
+
+                  if (!isCreateReq && !isCreateRes) return;
                   let full = '';
                   let isPending = /pending approval|chờ phê duyệt|chờ duyệt|"pending_post_create"|"pending_post"/i.test(unescaped);
 
@@ -5248,22 +5270,6 @@ try {
 } catch (_) {}
 
 // ── QUẢN LÝ CÁCH LY TÀI KHOẢN KHI BỊ SPAM RATE LIMIT (3 NGÀY) ──────────────────
-/**
- * Tự động kiểm tra và mở khóa cho các tài khoản đã hết hạn 3 ngày cách ly Spam Rate Limit.
- * Tự động đưa tài khoản ra khỏi nhóm "Acc nuôi" và trả về nhóm ban đầu, cho phép đăng bài lại.
- * @param {Array} accounts
- * @returns {{ changed: boolean, accounts: Array, releasedAccounts: Array }}
- */
-function isWorkerRateLimitActive(acc, now = Date.now()) {
-  if (!acc || typeof acc !== 'object') return false;
-  const restrictedAt = Number(acc.rateLimitRestrictedAt) || 0;
-  const releasedAt = Number(acc.rateLimitReleasedAt) || 0;
-  if (releasedAt > 0 && releasedAt >= restrictedAt) return false;
-  const until = Number(acc.rateLimitRestrictedUntil) || 0;
-  if (until > 0) return now < until;
-  return acc.rateLimitRestricted === true;
-}
-
 function getWorkerAccountMatchKey(acc) {
   if (!acc || typeof acc !== 'object') return '';
   if (acc.id) return `id:${String(acc.id).trim()}`;
@@ -5291,8 +5297,8 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
     const exAcc = (inAcc.id && byId.get(String(inAcc.id))) || byAltKey.get(getWorkerAccountMatchKey(inAcc));
     if (!exAcc) return inAcc;
 
-    const exActive = isWorkerRateLimitActive(exAcc, now);
-    const inActive = isWorkerRateLimitActive(inAcc, now);
+    const exActive = isAccountRateLimitActive(exAcc, now);
+    const inActive = isAccountRateLimitActive(inAcc, now);
     const inReleasedAt = Number(inAcc.rateLimitReleasedAt) || 0;
     const exRestrictedAt = Number(exAcc.rateLimitRestrictedAt) || 0;
 
@@ -5313,15 +5319,22 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
   });
 }
 
-async function persistRateLimitAccountsToCloud(accountsList) {
+async function persistRateLimitAccountsToCloud(accountsList, accountGroupsList = null) {
   if (globalThis.__NTD_TEST_ENV__) return;
   try {
-    const username = await resolveActiveSyncUsername();
+    let username = await resolveActiveSyncUsername();
+    if (!username) {
+      const store = await chrome.storage.local.get(['ntd_license', 'license']).catch(() => ({}));
+      username = String(store?.license?.username || store?.ntd_license?.username || '').trim().toLowerCase();
+    }
     if (!username || !Array.isArray(accountsList)) return;
-    await pushLocalChangesToSupabase(username, ['accounts'], {
+    const syncKeys = Array.isArray(accountGroupsList) ? ['accounts', 'accountGroupsList'] : ['accounts'];
+    const payload = {
       allowReduce: false,
-      accounts: accountsList
-    });
+      accounts: accountsList,
+      ...(Array.isArray(accountGroupsList) ? { accountGroupsList } : {})
+    };
+    await pushLocalChangesToSupabase(username, syncKeys, payload);
   } catch (_) {}
 }
 
@@ -5378,7 +5391,11 @@ async function autoReleaseRateLimitAccountsInStorage() {
 async function isolateAccountForSpamRateLimit(accountId, reason = '') {
   const { accounts = [], accountGroupsList = [] } = await chrome.storage.local.get(['accounts', 'accountGroupsList']);
   const accList = Array.isArray(accounts) ? [...accounts] : [];
-  const accIdx = accList.findIndex(a => a.id === accountId);
+  let accIdx = accList.findIndex(a => a.id === accountId);
+  if (accIdx === -1 && accountId) {
+    const strId = String(accountId).trim();
+    accIdx = accList.findIndex(a => String(a?.fbId || '') === strId || String(a?.pageId || '') === strId);
+  }
   if (accIdx === -1) return;
 
   const acc = { ...accList[accIdx] };
@@ -5395,6 +5412,7 @@ async function isolateAccountForSpamRateLimit(accountId, reason = '') {
   acc.rateLimitRestrictedAt = now;
   acc.rateLimitRestrictedUntil = restrictedUntil;
   acc.rateLimitReason = reason || 'Facebook cảnh báo Spam Rate Limit khi đăng bài';
+  delete acc.rateLimitReleasedAt;
 
   accList[accIdx] = acc;
   await chrome.storage.local.set({ accounts: accList });
@@ -5440,7 +5458,7 @@ async function isolateAccountForSpamRateLimit(accountId, reason = '') {
     sendWorkerTelemetry(true).catch(() => {});
   } catch (_) {}
 
-  await persistRateLimitAccountsToCloud(accList);
+  await persistRateLimitAccountsToCloud(accList, cleanGroups);
 }
 
 // ── Global alarm: tick all running campaigns ──────────────────────────────────
@@ -8704,7 +8722,7 @@ function handleRuntimeMessage(m, sender, reply) {
 
         const allowed = ['preview', 'submitted', 'pending', 'sent_unverified', 'unknown', 'blocked', 'error', 'skipped'];
         let status = allowed.includes(m.status) ? m.status : 'unknown';
-        if (m.rateLimited || ((status === 'error' || status === 'unknown' || status === 'skipped') && /limit how often|protect the community from spam|giới hạn tần suất|bảo vệ cộng đồng khỏi thư rác|tạm thời bị chặn|tạm thời bị hạn chế|tạm thời hạn chế|cảnh báo spam|giới hạn đăng bài|spam rate limit|rate limit|thao tác quá nhanh|going too fast|tính năng này tạm thời bị khóa|hạn chế tính năng|tài khoản bị hạn chế|không thể dùng tính năng này|tạm thời không thể đăng bài|cannot use this feature|misusing this feature|dùng nhầm tính năng|temporarily restricted|temporarily blocked/i.test(m.note || ''))) {
+        if (isRateLimitErrorPayload(status, m.note, m.rateLimited, m.errorCode)) {
           status = 'blocked';
         }
 
@@ -8995,7 +9013,7 @@ async function applySyncDataToExtension(requestData, allowClearLicense = false) 
   if (Array.isArray(sanitized.accounts)) {
     const { accounts: existingAccounts = [] } = await chrome.storage.local.get('accounts');
     sanitized.accounts = mergeIncomingAccountsWithExistingRateLimit(sanitized.accounts, existingAccounts);
-    const hasRestrictedInMerged = sanitized.accounts.some(a => a?.accountGroup === 'Acc nuôi' || isWorkerRateLimitActive(a));
+    const hasRestrictedInMerged = sanitized.accounts.some(a => a?.accountGroup === 'Acc nuôi' || isAccountRateLimitActive(a));
     if (hasRestrictedInMerged) {
       const baseGroups = Array.isArray(sanitized.accountGroupsList)
         ? [...sanitized.accountGroupsList]

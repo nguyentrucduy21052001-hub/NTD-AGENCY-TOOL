@@ -2846,6 +2846,20 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
     if (merged.length > localCats.length || force) toSet.groupCategories = merged;
   }
 
+  // 2.5. Danh sách nhóm tài khoản (accountGroupsList) — bảo đảm có 'Acc nuôi' nếu có tài khoản cách ly
+  const remoteAccountGroups = wsMap.get('accountGroupsList');
+  const localAccountGroups = Array.isArray(local.accountGroupsList) ? local.accountGroupsList : [];
+  const mergedAccList = toSet.accounts || localAccs;
+  const hasAccNuoiAccount = Array.isArray(mergedAccList) && mergedAccList.some(a => a?.accountGroup === 'Acc nuôi' || isAccountActivelyRateLimited(a));
+  const combinedAccGroups = Array.from(new Set([
+    ...localAccountGroups,
+    ...(Array.isArray(remoteAccountGroups) ? remoteAccountGroups : []),
+    ...(hasAccNuoiAccount ? ['Acc nuôi'] : [])
+  ].map(g => String(g || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'vi'));
+  if (combinedAccGroups.length > 0 && (JSON.stringify(combinedAccGroups) !== JSON.stringify(localAccountGroups) || force)) {
+    toSet.accountGroupsList = combinedAccGroups;
+  }
+
   // 3. Các key cấu hình / nhật ký đơn lẻ
   const simpleKeys = ['draft', 'scheduledPostJobs', 'dailyPostStats', 'warmupConfig', 'warmupReports', 'rinZalo', 'postedGroupHistory', 'scannedGroupHistory', 'lastSelectedCategory'];
   for (const k of simpleKeys) {

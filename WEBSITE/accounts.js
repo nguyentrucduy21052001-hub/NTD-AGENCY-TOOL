@@ -21,7 +21,8 @@ import {
   injectCookies,
   parseProxyString,
   formatProxyDisplay,
-  normalizeProxyString
+  normalizeProxyString,
+  mergeIsolatedAccountsFromSource
 } from './core.js';
 import { recordAccountDiffTombstones } from './supabase.js?v=20261126_1635';
 
@@ -2273,6 +2274,25 @@ if (clearAllAccountsBtn) {
 handleProxyTestUi($('testPassProxyBtn'), $('fbProxy'), $('passProxyStatus'));
 handleProxyTestUi($('testCookieProxyBtn'), $('accProxy'), $('cookieProxyStatus'));
 
+async function syncExtensionRateLimitIntoLocal() {
+  const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
+  if (!isWebPlatform || !window.chrome?.runtime?.sendToExtension) return false;
+  try {
+    const extState = await window.chrome.runtime.sendToExtension({ type: 'GET_STATE', probe: true, timeoutMs: 2500 });
+    if (!extState?.ok || !Array.isArray(extState.accounts) || extState.accounts.length === 0) return false;
+    const { accounts = [], accountGroupsList = [] } = await chrome.storage.local.get(['accounts', 'accountGroupsList']);
+    const { changed, accounts: mergedAccounts } = mergeIsolatedAccountsFromSource(accounts, extState.accounts);
+    if (!changed) return false;
+    const cleanGroups = Array.isArray(accountGroupsList) ? [...accountGroupsList] : [];
+    if (!cleanGroups.includes('Acc nuôi')) cleanGroups.push('Acc nuôi');
+    await chrome.storage.local.set({ accounts: mergedAccounts, accountGroupsList: cleanGroups });
+    syncAccountsToCloudImmediately(mergedAccounts).catch(() => {});
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 // ── Init (Tối ưu hiệu năng: Debounce & Lọc sự kiện thay đổi liên quan) ────────
 render();
 
@@ -2288,11 +2308,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
 (async () => {
   try {
+    const extUpdated = await syncExtensionRateLimitIntoLocal();
     const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261126_1635');
     const username = await getActiveSyncUsername();
     if (username) {
       await hydrateLocalFromSupabase(username, { force: false });
     }
+    if (extUpdated) await render();
   } catch (_) {}
 })();
 
@@ -2303,8 +2325,9 @@ if (forceSyncBtn) {
     forceSyncBtn.disabled = true;
     forceSyncBtn.textContent = '⏳ Đang quét & đồng bộ...';
     try {
-      // 1. Quét cookies từ Chrome
+      // 1. Quét cookies từ Chrome & kéo trạng thái Acc nuôi từ Extension
       const res = await chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => null);
+      await syncExtensionRateLimitIntoLocal();
 
       // 2. Kéo và gộp tài khoản từ Supabase Cloud về máy (force: true)
       let cloudRes = null;

@@ -1,4 +1,4 @@
-import {validate, groups, spinText, getTodayDateStr, findBannedWords, highlightBannedWordsHtml, removeBannedWords, getGroupKey, getAllPostedGroupKeys, getAccountDailyLimit, normalizeAccountDailyLimits} from './core.js';
+import {validate, groups, spinText, getTodayDateStr, findBannedWords, highlightBannedWordsHtml, removeBannedWords, getGroupKey, getAllPostedGroupKeys, getAccountDailyLimit, normalizeAccountDailyLimits, FACEBOOK_RATE_LIMIT_NOTE_RE, mergeIsolatedAccountsFromSource} from './core.js';
 import {validateKey, getMachineId, checkCurrentLicense, enforceLicenseGate} from './license.js';
 import {initSyncModal, parseJsonFile, applyRestoredData, exportJsonBackup} from './sync_helper.js';
 import {
@@ -3028,6 +3028,7 @@ if (startAllEl) {
       if (isWebPlatform && window.__ntdExtensionActive && window.chrome?.runtime?.sendToExtension) {
         const allStorage = {
           accounts: (await chrome.storage.local.get('accounts')).accounts || [],
+          accountGroupsList: (await chrome.storage.local.get('accountGroupsList')).accountGroupsList || [],
           groupCategories: (await chrome.storage.local.get('groupCategories')).groupCategories || [],
           draft: curDraft,
           license: (await chrome.storage.local.get('license')).license || null,
@@ -3589,30 +3590,11 @@ async function _renderImpl() {
         }
 
         // Đồng bộ tài khoản và nhóm từ extension nếu extension có tài khoản cách ly / cập nhật
-        if (Array.isArray(extState.accounts) && extState.accounts.some(a => a.rateLimitRestricted || a.accountGroup === 'Acc nuôi' || (a.rateLimitRestrictedUntil && Date.now() < Number(a.rateLimitRestrictedUntil)))) {
+        if (Array.isArray(extState.accounts) && extState.accounts.length > 0) {
           const currentWebAccs = (await chrome.storage.local.get('accounts')).accounts || [];
-          let needUpdate = false;
-          extState.accounts.forEach(extAcc => {
-            const extActive = Boolean(extAcc.rateLimitRestricted || (extAcc.rateLimitRestrictedUntil && Date.now() < Number(extAcc.rateLimitRestrictedUntil)));
-            if (extActive || extAcc.accountGroup === 'Acc nuôi') {
-              const target = currentWebAccs.find(a => a.id === extAcc.id);
-              if (target && (target.accountGroup !== 'Acc nuôi' || (extActive && !target.rateLimitRestricted))) {
-                if (!target.previousAccountGroup && target.accountGroup !== 'Acc nuôi') {
-                  target.previousAccountGroup = target.accountGroup || '';
-                }
-                target.accountGroup = 'Acc nuôi';
-                if (extActive) {
-                  target.rateLimitRestricted = true;
-                  target.rateLimitRestrictedAt = extAcc.rateLimitRestrictedAt || Date.now();
-                  target.rateLimitRestrictedUntil = extAcc.rateLimitRestrictedUntil || (Date.now() + 3 * 24 * 60 * 60 * 1000);
-                  target.rateLimitReason = extAcc.rateLimitReason || 'Facebook cảnh báo Spam Rate Limit';
-                }
-                needUpdate = true;
-              }
-            }
-          });
+          const { changed: needUpdate, accounts: mergedWebAccs } = mergeIsolatedAccountsFromSource(currentWebAccs, extState.accounts);
           if (needUpdate) {
-            await safeStorageSet({ accounts: currentWebAccs });
+            await safeStorageSet({ accounts: mergedWebAccs });
             const { accountGroupsList = [] } = await chrome.storage.local.get('accountGroupsList');
             const cleanGrps = Array.isArray(accountGroupsList) ? [...accountGroupsList] : [];
             if (!cleanGrps.includes('Acc nuôi')) {
@@ -3623,7 +3605,7 @@ async function _renderImpl() {
               const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js');
               const username = await getActiveSyncUsername();
               if (username) {
-                await pushLocalChangesToSupabase(username, ['accounts'], { allowReduce: false, accounts: currentWebAccs });
+                await pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], { allowReduce: false, accounts: mergedWebAccs, accountGroupsList: cleanGrps });
               }
             } catch (_) {}
           }
@@ -3688,7 +3670,7 @@ async function _renderImpl() {
   // Tự động kiểm tra nếu có campaign nào bị blocked do Spam Rate Limit thì cách ly và chuyển vào nhóm "Acc nuôi" ngay
   let needStorageSync = false;
   for (const [accId, camp] of Object.entries(cMap)) {
-    const hasBlocked = camp?.jobs?.some(j => j.status === 'blocked') || (camp?.breakNote && /spam rate limit|giới hạn tính năng|giới hạn đăng bài|cảnh báo spam|tạm thời bị chặn|tạm thời bị hạn chế/i.test(camp.breakNote));
+    const hasBlocked = camp?.jobs?.some(j => j.status === 'blocked' || FACEBOOK_RATE_LIMIT_NOTE_RE.test(j.note || '')) || (camp?.breakNote && FACEBOOK_RATE_LIMIT_NOTE_RE.test(camp.breakNote));
     if (hasBlocked) {
       const target = accs.find(a => a.id === accId);
       if (target && (!target.rateLimitRestricted || target.accountGroup !== 'Acc nuôi')) {
@@ -3701,6 +3683,7 @@ async function _renderImpl() {
         target.rateLimitRestrictedAt = target.rateLimitRestrictedAt || now;
         target.rateLimitRestrictedUntil = target.rateLimitRestrictedUntil || (now + 3 * 24 * 60 * 60 * 1000);
         target.rateLimitReason = 'Facebook cảnh báo Spam Rate Limit khi đăng bài';
+        delete target.rateLimitReleasedAt;
         needStorageSync = true;
       }
     }
@@ -3726,7 +3709,7 @@ async function _renderImpl() {
       const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js');
       const username = await getActiveSyncUsername();
       if (username) {
-        await pushLocalChangesToSupabase(username, ['accounts'], { allowReduce: false, accounts: accs });
+        await pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], { allowReduce: false, accounts: accs, accountGroupsList: cleanGrps });
       }
     } catch (_) {}
   }
@@ -4130,6 +4113,7 @@ async function _renderImpl() {
         if (isWebPlatform && window.__ntdExtensionActive && window.chrome?.runtime?.sendToExtension) {
           const allStorage = {
             accounts: (await chrome.storage.local.get('accounts')).accounts || [],
+            accountGroupsList: (await chrome.storage.local.get('accountGroupsList')).accountGroupsList || [],
             groupCategories: (await chrome.storage.local.get('groupCategories')).groupCategories || [],
             draft: curDraft,
             license: (await chrome.storage.local.get('license')).license || null,

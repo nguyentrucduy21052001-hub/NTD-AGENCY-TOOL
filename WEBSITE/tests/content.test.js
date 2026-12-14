@@ -265,6 +265,8 @@ function harness(initial = '', mutate = false, notice = 'post published', media 
     send,
     editor,
     dialog,
+    docEl: emptyDocEl,
+    post,
     results,
     get insertions() { return insertions; },
     get clicks() { return clicks; },
@@ -516,4 +518,80 @@ test('pre-composer temporarily-restricted alert stops as blocked instead of erro
   assert.equal(r.status, 'blocked');
   assert.equal(r.rateLimited, true);
   assert.equal(h.clicks, 0);
+});
+
+test('Vietnamese feature-restriction notice stops as blocked instead of unknown or submitted', async () => {
+  const h = harness('', false, 'Bạn hiện không thể sử dụng tính năng này. Vui lòng thử lại sau.');
+  const r = await h.send({ mode: 'auto' });
+  assert.equal(r.status, 'blocked');
+  assert.equal(r.rateLimited, true);
+  assert.equal(h.clicks, 0);
+});
+
+test('GraphQL rate-limit error 368 overrides generic Something went wrong toast as blocked', async () => {
+  const h = harness('', false, 'Something went wrong');
+  const origClick = h.post.click.bind(h.post);
+  h.post.click = () => {
+    origClick();
+    h.docEl.dataset.ntdCapturedPostError = 'We limit how often you can post';
+    h.docEl.dataset.ntdCapturedPostErrorCode = '368';
+  };
+  const r = await h.send({ mode: 'auto' });
+  assert.equal(r.status, 'blocked');
+  assert.equal(r.rateLimited, true);
+  assert.equal(r.errorCode, 368);
+});
+
+test('full-page [role="main"] restriction banner stops as blocked instead of skipped', async () => {
+  const subSource = fs.readFileSync(new URL('../content.js', import.meta.url), 'utf8');
+  let listener = null;
+  const makeNode = (extra = {}) => ({
+    isConnected: true, hidden: false, tagName: 'DIV', children: [], dataset: {},
+    innerText: '', textContent: '', closest: () => null, getAttribute: () => null,
+    setAttribute() {}, appendChild() {}, remove() {}, focus() {}, scrollIntoView() {},
+    compareDocumentPosition: () => 0, contains: () => false, querySelector: () => null,
+    querySelectorAll: () => [], getClientRects: () => [{ top: 100, left: 100, width: 300, height: 40 }],
+    getBoundingClientRect: () => ({ top: 100, left: 100, width: 300, height: 40 }),
+    offsetWidth: 300, offsetHeight: 40, offsetParent: {}, dispatchEvent() {}, ...extra
+  });
+  const docEl = makeNode({ dataset: {} });
+  const mainBannerHeading = makeNode({
+    tagName: 'H2',
+    innerText: 'Tài khoản của bạn hiện đang bị hạn chế đăng bài để bảo vệ cộng đồng khỏi thư rác.'
+  });
+  const mainEl = makeNode({
+    querySelectorAll: s => s.includes('h1, h2') ? [mainBannerHeading] : []
+  });
+  const doc = {
+    cookie: 'c_user=1000123456; xs=ok', title: 'Group', body: { innerText: '' },
+    head: docEl, documentElement: docEl, createElement: () => makeNode(),
+    createRange: () => ({ selectNodeContents() {}, collapse() {} }), hasFocus: () => true,
+    querySelector: () => null,
+    querySelectorAll: s => s === '[role="main"]' ? [mainEl] : [],
+    execCommand: () => true
+  };
+  const results = [];
+  class FakeEvent { constructor(t, a = {}) { this.type = t; Object.assign(this, a); } }
+  let clock = 1000;
+  class FakeDate extends Date { static now() { return clock; } }
+  vm.runInNewContext(subSource, {
+    document: doc, location: { origin: 'https://www.facebook.com', pathname: '/groups/test/', href: 'https://www.facebook.com/groups/test/' },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    Date: FakeDate, setTimeout: (f, ms = 0) => { clock += ms; return setTimeout(f, 0); }, clearTimeout,
+    atob, File, URL, crypto: globalThis.crypto, Node: { DOCUMENT_POSITION_PRECEDING: 2 },
+    Event: FakeEvent, MouseEvent: FakeEvent, PointerEvent: FakeEvent, KeyboardEvent: FakeEvent,
+    CustomEvent: FakeEvent, ClipboardEvent: FakeEvent, InputEvent: FakeEvent,
+    DataTransfer: class { constructor() { this.data = {}; this.files = []; this.items = { add: () => {} }; } setData(k, v) { this.data[k] = v; } getData(k) { return this.data[k] || ''; } },
+    scrollTo() {}, scrollBy() {}, innerWidth: 1280, HTMLInputElement: class {},
+    addEventListener() {}, dispatchEvent() {}, hasFocus: () => true,
+    getSelection: () => ({ rangeCount: 0, removeAllRanges() {}, addRange() {} }),
+    chrome: { runtime: { onMessage: { addListener: f => { listener = f; } }, async sendMessage(m) { if (m.type === 'RESULT') results.push(m); return { ok: true }; } } }
+  });
+  await new Promise(resolve => listener({
+    type: 'RUN',
+    job: { token: 'main-block-1', url: 'https://www.facebook.com/groups/test/', text: 'Test post', mode: 'auto', accountId: 'acc1' }
+  }, {}, resolve));
+  for (let i = 0; i < 60 && !results.length; i++) await new Promise(r => setTimeout(r, 15));
+  assert.equal(results[0].status, 'blocked');
+  assert.equal(results[0].rateLimited, true);
 });

@@ -1,5 +1,5 @@
 // warmup.js – Quản lý giao diện và điều phối tiến trình nuôi tài khoản Facebook
-import { getTodayDateStr } from './core.js';
+import { getTodayDateStr, mergeIsolatedAccountsFromSource } from './core.js';
 import { checkCurrentLicense } from './license.js';
 import { remoteController } from './remote_controller.js';
 import {
@@ -3380,6 +3380,23 @@ document.addEventListener('DOMContentLoaded', async () => {
   renderSecurityDashboard();
   renderAuditLogsDashboard();
   await renderSharedContentLibrary();
+
+  // Tự động kéo trạng thái Acc nuôi mới nhất từ Extension (nếu người dùng không mở panel khi rate limit xảy ra)
+  if (window.chrome?.runtime?.sendToExtension) {
+    window.chrome.runtime.sendToExtension({ type: 'GET_STATE', probe: true, timeoutMs: 2500 })
+      .then(async (extState) => {
+        if (!extState?.ok || !Array.isArray(extState.accounts) || extState.accounts.length === 0) return;
+        const { accounts = [], accountGroupsList = [] } = await chrome.storage.local.get(['accounts', 'accountGroupsList']);
+        const { changed, accounts: merged } = mergeIsolatedAccountsFromSource(accounts, extState.accounts);
+        if (changed) {
+          const cleanGroups = Array.isArray(accountGroupsList) ? [...accountGroupsList] : [];
+          if (!cleanGroups.includes('Acc nuôi')) cleanGroups.push('Acc nuôi');
+          await chrome.storage.local.set({ accounts: merged, accountGroupsList: cleanGroups });
+          await loadAccounts();
+        }
+      })
+      .catch(() => {});
+  }
 
   // Tự động kết nối Cloud Supabase để kiểm tra cập nhật mới nhất cho Kho nội dung dùng chung
   fetchSharedContentLibrary().then(lib => {

@@ -425,3 +425,66 @@ test('rate-limited RESULT isolates account into Acc nuoi and stale SYNC_DATA_TO_
 
   await send('STOP_ALL');
 });
+
+test('RESULT with errorCode 368 or Vietnamese feature block phrase isolates into Acc nuoi and core merge helper respects releases', async () => {
+  resetMockState();
+  data.accounts = [
+    {
+      id: 'acc2',
+      name: 'Account 2',
+      type: 'personal',
+      accountGroup: 'Kinh Doanh',
+      cookies: 'c_user=1000123456; xs=valid_xs_cookie_value_123456',
+      groups: 'https://facebook.com/groups/a'
+    }
+  ];
+  data.accountGroupsList = ['Kinh Doanh'];
+
+  await send('START_ONE', { accountId: 'acc2', data: baseConfig });
+  await chrome.alarms.onAlarm.fn({ name: 'tick_acc2' });
+  for (let i = 0; i < 250 && !data.campaigns?.acc2?.active?.tabId; i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  const active = structuredClone(data.campaigns.acc2.active);
+  assert.ok(active && active.token && active.tabId);
+
+  await send(
+    'RESULT',
+    {
+      accountId: 'acc2',
+      token: active.token,
+      status: 'unknown',
+      errorCode: 368,
+      note: 'Bạn hiện không thể sử dụng tính năng này.'
+    },
+    { id: 'test', tab: { id: active.tabId } }
+  );
+
+  assert.equal(data.campaigns.acc2.state, 'stopped');
+  assert.equal(data.campaigns.acc2.jobs[0].status, 'blocked');
+  assert.equal(data.accounts[0].accountGroup, 'Acc nuôi');
+  assert.equal(data.accounts[0].previousAccountGroup, 'Kinh Doanh');
+  assert.equal(data.accounts[0].rateLimitRestricted, true);
+  assert.equal(data.accountGroupsList.includes('Acc nuôi'), true);
+
+  const { mergeIsolatedAccountsFromSource } = await import('../core.js');
+  const now = Date.now();
+  const merged = mergeIsolatedAccountsFromSource(
+    [{ id: 'acc2', name: 'Account 2', accountGroup: 'Kinh Doanh' }],
+    data.accounts,
+    now
+  );
+  assert.equal(merged.changed, true);
+  assert.equal(merged.accounts[0].accountGroup, 'Acc nuôi');
+  assert.equal(merged.accounts[0].rateLimitRestricted, true);
+
+  const alreadyReleased = mergeIsolatedAccountsFromSource(
+    [{ id: 'acc2', name: 'Account 2', accountGroup: 'Kinh Doanh', rateLimitReleasedAt: data.accounts[0].rateLimitRestrictedAt + 5000 }],
+    data.accounts,
+    now
+  );
+  assert.equal(alreadyReleased.changed, false);
+  assert.equal(alreadyReleased.accounts[0].accountGroup, 'Kinh Doanh');
+
+  await send('STOP_ALL');
+});

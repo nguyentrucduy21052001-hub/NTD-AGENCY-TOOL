@@ -1680,6 +1680,90 @@ export async function applyExtensionProxyDirectly(proxyStr) {
   });
 }
 
+// ── Shared Spam Rate Limit detection & "Acc nuôi" isolation helpers ──────────
+export const FACEBOOK_RATE_LIMIT_ERROR_CODES = new Set([
+  368,
+  1376025,
+  1376021,
+  1675004,
+  1404078,
+  1404102,
+  2069019,
+  2069032
+]);
+
+export const FACEBOOK_RATE_LIMIT_NOTE_RE = /(we limit how often you can|limit how often|protect the community from spam|we restrict how often|to prevent misuse|you can.?t use this feature|you cannot use this feature|this feature is temporarily blocked|you.?re temporarily restricted|you.?re temporarily blocked|you are temporarily restricted|you are temporarily blocked|you.?re currently restricted|temporarily restricted|temporarily blocked|blocked from posting|restricted from posting|you can.?t post right now|you cannot post right now|action blocked|this action was blocked|going too fast|too fast|too many requests|slow down|misusing this feature|try again later|giới hạn tần suất|hạn chế tần suất|chúng tôi hạn chế|bảo vệ cộng đồng khỏi thư rác|ngăn chặn hành vi lạm dụng|thao tác quá nhanh|đăng quá nhanh|đăng bài quá nhanh|quá nhiều yêu cầu|tạm thời bị chặn|bị chặn tạm thời|bạn đã bị chặn|tạm thời bị hạn chế|tạm thời hạn chế|chặn tạm thời|tạm chặn tính năng|tính năng này tạm thời bị khóa|tính năng này hiện không khả dụng|hạn chế tính năng|tài khoản(?: của bạn)?(?: hiện| đang)? bị hạn chế|bạn(?: hiện| tạm thời)? không thể (?:dùng|sử dụng) tính năng này|không thể (?:dùng|sử dụng) tính năng này|bạn(?: hiện| tạm thời)? không thể đăng bài|không thể đăng(?: bài)?(?: ngay)? lúc này|hạn chế đăng bài|bị chặn đăng bài|hành động(?: này)?(?: đã)? bị chặn|dùng nhầm tính năng|cảnh báo spam|giới hạn đăng bài|spam rate limit|rate limit|vui lòng thử lại sau|thử lại sau)/i;
+
+export function isRateLimitErrorPayload(status, note = '', rateLimited = false, errorCode = null) {
+  if (rateLimited) return true;
+  if (errorCode && FACEBOOK_RATE_LIMIT_ERROR_CODES.has(Number(errorCode))) return true;
+  if (status === 'blocked') return true;
+  if (status === 'error' || status === 'unknown' || status === 'skipped') {
+    return FACEBOOK_RATE_LIMIT_NOTE_RE.test(String(note || ''));
+  }
+  return false;
+}
+
+export function isAccountRateLimitActive(acc, now = Date.now()) {
+  if (!acc || typeof acc !== 'object') return false;
+  const restrictedAt = Number(acc.rateLimitRestrictedAt) || 0;
+  const releasedAt = Number(acc.rateLimitReleasedAt) || 0;
+  if (releasedAt > 0 && releasedAt >= restrictedAt) return false;
+  const until = Number(acc.rateLimitRestrictedUntil) || 0;
+  if (until > 0) return now < until;
+  return acc.rateLimitRestricted === true;
+}
+
+/**
+ * Merge active rate-limit ("Acc nuôi") isolation from Extension/Worker state into Web accounts list
+ * while respecting newer manual/auto releases (`rateLimitReleasedAt >= rateLimitRestrictedAt`).
+ */
+export function mergeIsolatedAccountsFromSource(targetAccounts, sourceAccounts, now = Date.now()) {
+  const targetList = Array.isArray(targetAccounts) ? targetAccounts.map(a => ({ ...a })) : [];
+  const sourceList = Array.isArray(sourceAccounts) ? sourceAccounts : [];
+  if (!targetList.length || !sourceList.length) return { changed: false, accounts: targetList };
+
+  let changed = false;
+  const findTarget = (srcAcc) => targetList.find(a =>
+    (srcAcc.id && a.id === srcAcc.id) ||
+    (srcAcc.fbId && a.fbId && String(srcAcc.fbId) === String(a.fbId) && (srcAcc.type || 'personal') === (a.type || 'personal'))
+  );
+
+  for (const srcAcc of sourceList) {
+    if (!srcAcc || typeof srcAcc !== 'object') continue;
+    const srcRestrictedAt = Number(srcAcc.rateLimitRestrictedAt) || 0;
+    const srcActive = isAccountRateLimitActive(srcAcc, now);
+    if (!srcActive && srcAcc.accountGroup !== 'Acc nuôi') continue;
+
+    const target = findTarget(srcAcc);
+    if (!target) continue;
+
+    const targetReleasedAt = Number(target.rateLimitReleasedAt) || 0;
+    if (targetReleasedAt > 0 && targetReleasedAt >= srcRestrictedAt) {
+      continue;
+    }
+
+    const needGroup = target.accountGroup !== 'Acc nuôi';
+    const needFlags = srcActive && (!target.rateLimitRestricted || Number(target.rateLimitRestrictedUntil || 0) < Number(srcAcc.rateLimitRestrictedUntil || 0));
+    if (needGroup || needFlags) {
+      if (!target.previousAccountGroup && target.accountGroup !== 'Acc nuôi') {
+        target.previousAccountGroup = target.accountGroup || '';
+      }
+      target.accountGroup = 'Acc nuôi';
+      if (srcActive) {
+        target.rateLimitRestricted = true;
+        target.rateLimitRestrictedAt = srcRestrictedAt || target.rateLimitRestrictedAt || now;
+        target.rateLimitRestrictedUntil = Math.max(Number(target.rateLimitRestrictedUntil || 0), Number(srcAcc.rateLimitRestrictedUntil || 0)) || (now + 3 * 24 * 60 * 60 * 1000);
+        target.rateLimitReason = srcAcc.rateLimitReason || target.rateLimitReason || 'Facebook cảnh báo Spam Rate Limit khi đăng bài';
+        delete target.rateLimitReleasedAt;
+      }
+      changed = true;
+    }
+  }
+  return { changed, accounts: targetList };
+}
+
+
 
 
 
