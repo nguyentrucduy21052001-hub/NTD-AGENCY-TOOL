@@ -6,11 +6,14 @@ await enforceLicenseGate();
 
 import { downloadXlsx } from './maps_export.js';
 import {
+  CONTACTS_SCRIPT_URL,
   getVietnamDateStr,
   supabaseListContactClaims,
   supabaseClaimContact,
-  supabaseReleaseContactClaim
-} from './supabase.js?v=20261214_1150';
+  supabaseReleaseContactClaim,
+  supabaseListDeletedContacts,
+  supabaseDeleteContactRecord
+} from './supabase.js?v=20261214_1450';
 import {
   CONTACTS_SHEET_ID,
   CONTACTS_SHEET_GID,
@@ -18,27 +21,33 @@ import {
   normalizeGvizPayload,
   parseGvizResponseText,
   buildContactsSummary,
-  filterContacts
-} from './contacts_helper.js';
+  filterContacts,
+  filterContactsByPermission,
+  filterDeletedContacts,
+  canDeleteContact
+} from './contacts_helper.js?v=20261214_1450';
 
 const $ = id => document.getElementById(id);
 
 const CACHE_STORAGE_KEY = 'ntd_contacts_sheet_cache_v1';
 const CLAIMS_CACHE_KEY = 'ntd_contacts_claims_cache_v1';
+const DELETED_CACHE_KEY = 'ntd_contacts_deleted_cache_v1';
 const POLL_INTERVAL_MS = 8000;
+
+let runtimeLicense = null;
 
 function resolveActiveActor() {
   try {
     const raw = localStorage.getItem('ntd_store_license') || localStorage.getItem('dg_license_cache');
-    const lic = raw ? JSON.parse(raw) : null;
+    const lic = runtimeLicense || (raw ? JSON.parse(raw) : null);
     const username = String(lic?.username || '').trim();
     const uLow = username.toLowerCase();
     const isAdmin = String(lic?.role || '').toLowerCase() === 'admin' ||
       uLow.startsWith('nguyentrucduy') ||
       ['admin', 'admin_test'].includes(uLow);
-    return { username: username || 'Nhân viên', isAdmin };
+    return { username: username || '', isAdmin };
   } catch (_) {
-    return { username: 'Nhân viên', isAdmin: false };
+    return { username: '', isAdmin: false };
   }
 }
 
@@ -53,7 +62,9 @@ const AVATAR_PALETTES = [
 
 let allContacts = [];
 let claimsMap = {};
+let deletedMap = {};
 let claimingKeys = new Set();
+let deletingKeys = new Set();
 let lastSig = '';
 let lastSyncAt = 0;
 let selectedContributor = 'all';
@@ -61,6 +72,11 @@ let newlyArrivedKeys = new Set();
 let pollTimer = null;
 let isSyncing = false;
 let toastTimer = null;
+
+function getVisibleContacts() {
+  const activeOnly = filterDeletedContacts(allContacts, deletedMap);
+  return filterContactsByPermission(activeOnly, resolveActiveActor());
+}
 
 function hashColor(str) {
   const s = String(str || '');
@@ -183,9 +199,26 @@ function saveContactsCache(sig, contacts) {
       contacts,
       updatedAt: Date.now()
     }));
-    localStorage.setItem('ntd_contacts_cache_count', String(contacts.length));
-    window.dispatchEvent(new CustomEvent('ntd_contacts_updated', { detail: { count: contacts.length } }));
+    const visibleCount = getVisibleContacts().length;
+    localStorage.setItem('ntd_contacts_cache_count', String(visibleCount));
+    window.dispatchEvent(new CustomEvent('ntd_contacts_updated', { detail: { count: visibleCount } }));
   } catch (_) {}
+}
+
+function saveDeletedCache(map) {
+  try {
+    localStorage.setItem(DELETED_CACHE_KEY, JSON.stringify(map || {}));
+  } catch (_) {}
+}
+
+function loadDeletedCache() {
+  try {
+    const raw = localStorage.getItem(DELETED_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    return {};
+  }
 }
 
 function loadContactsCache() {
@@ -224,7 +257,7 @@ function formatClaimTime(isoStr) {
 }
 
 async function handleClaimContact(contactKey) {
-  const contact = allContacts.find(c => c.key === contactKey);
+  const contact = getVisibleContacts().find(c => c.key === contactKey);
   if (!contact) return;
   if (claimsMap[contactKey]?.claimedBy) {
     showToast(`🔒 Data này đã được ${claimsMap[contactKey].claimedBy} nhận trước đó!`);
@@ -233,7 +266,8 @@ async function handleClaimContact(contactKey) {
   }
   if (claimingKeys.has(contactKey)) return;
 
-  const { username } = resolveActiveActor();
+  const actor = resolveActiveActor();
+  const username = actor.username || 'Nhân viên';
   claimingKeys.add(contactKey);
   renderAll();
 
@@ -278,11 +312,74 @@ async function handleAdminReleaseClaim(contactKey) {
   }
 }
 
+async function handleDeleteContact(contactKey) {
+  const actor = resolveActiveActor();
+  const contact = getVisibleContacts().find(c => c.key === contactKey);
+  if (!contact) return;
+
+  if (!canDeleteContact(contact, actor)) {
+    showToast('⛔ Bạn chỉ có quyền xóa data do tài khoản của mình nhập!');
+    return;
+  }
+  if (deletingKeys.has(contactKey)) return;
+
+  const phoneText = contact.phoneFormatted || contact.rawPhone || 'Chưa có SĐT';
+  if (!confirm(`Xóa data "${contact.name}" (${phoneText})?\n\nDữ liệu sẽ bị xóa khỏi Danh bạ của hệ thống.`)) {
+    return;
+  }
+
+  deletingKeys.add(contactKey);
+  renderAll();
+
+  try {
+    const res = await supabaseDeleteContactRecord({
+      contactKey,
+      deletedBy: actor.username || 'admin',
+      phone: contact.phone || contact.rawPhone || '',
+      name: contact.name || ''
+    });
+
+    deletedMap[contactKey] = res.deleted || {
+      contactKey,
+      deletedBy: actor.username || 'admin',
+      deletedAt: new Date().toISOString()
+    };
+    delete claimsMap[contactKey];
+    allContacts = allContacts.filter(c => c.key !== contactKey);
+    saveDeletedCache(deletedMap);
+    saveClaimsCache(claimsMap);
+    saveContactsCache(lastSig, allContacts);
+
+    $('ctDetailModal')?.classList.remove('open');
+    showToast(`🗑️ Đã xóa data "${contact.name}".`);
+
+    // Đồng bộ xóa luôn dòng tương ứng trên Google Sheet (nếu Apps Script đã cập nhật action delete)
+    fetch(CONTACTS_SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      credentials: 'omit',
+      body: JSON.stringify({
+        action: 'delete',
+        actorUsername: actor.username || '',
+        contactKey,
+        batchId: contact.batchId || '',
+        phone: contact.phone || contact.rawPhone || '',
+        name: contact.name || ''
+      })
+    }).catch(() => {});
+  } catch (err) {
+    showToast(`⚠️ Lỗi khi xóa data: ${err?.message || err}`);
+  } finally {
+    deletingKeys.delete(contactKey);
+    renderAll();
+  }
+}
+
 function getCurrentFilters() {
-  const { username } = resolveActiveActor();
+  const { username, isAdmin } = resolveActiveActor();
   return {
     query: $('ctSearchInput')?.value || '',
-    contributor: selectedContributor,
+    contributor: isAdmin ? selectedContributor : 'all',
     claimStatus: $('ctClaimFilter')?.value || 'all',
     currentUser: username,
     province: $('ctProvinceFilter')?.value || 'all',
@@ -293,30 +390,40 @@ function getCurrentFilters() {
   };
 }
 
-function renderFilterOptions(summary) {
+function renderFilterOptions(summary, visibleContacts) {
+  const { username, isAdmin } = resolveActiveActor();
   const chipsWrap = $('ctContributorChips');
   if (chipsWrap) {
-    const entries = Object.entries(summary.contributorCounts).sort((a, b) => b[1] - a[1]);
-    if (selectedContributor !== 'all' && !summary.contributorCounts[selectedContributor]) {
+    if (!isAdmin) {
       selectedContributor = 'all';
+      const labelName = username || 'tài khoản của bạn';
+      chipsWrap.innerHTML = `
+        <span class="ct-chips-label">Phạm vi xem:</span>
+        <span class="ct-chip active">🔒 Chỉ data của ${escapeHtml(labelName)} <span class="ct-chip-count">${visibleContacts.length}</span></span>
+      `;
+    } else {
+      const entries = Object.entries(summary.contributorCounts).sort((a, b) => b[1] - a[1]);
+      if (selectedContributor !== 'all' && !summary.contributorCounts[selectedContributor]) {
+        selectedContributor = 'all';
+      }
+      const pillsHtml = [
+        `<button type="button" class="ct-chip ${selectedContributor === 'all' ? 'active' : ''}" data-contributor="all">Tất cả <span class="ct-chip-count">${summary.totalContacts}</span></button>`,
+        ...entries.map(([name, cnt]) => `
+          <button type="button" class="ct-chip ${selectedContributor === name ? 'active' : ''}" data-contributor="${escapeHtml(name)}">
+            <span style="width:8px;height:8px;border-radius:50%;background:${hashColor(name)}"></span>
+            <span>${escapeHtml(name)}</span>
+            <span class="ct-chip-count">${cnt}</span>
+          </button>
+        `)
+      ].join('');
+      chipsWrap.innerHTML = `<span class="ct-chips-label">Người nhập:</span>${pillsHtml}`;
+      chipsWrap.querySelectorAll('.ct-chip').forEach(btn => {
+        btn.onclick = () => {
+          selectedContributor = btn.getAttribute('data-contributor') || 'all';
+          renderAll();
+        };
+      });
     }
-    const pillsHtml = [
-      `<button type="button" class="ct-chip ${selectedContributor === 'all' ? 'active' : ''}" data-contributor="all">Tất cả <span class="ct-chip-count">${summary.totalContacts}</span></button>`,
-      ...entries.map(([name, cnt]) => `
-        <button type="button" class="ct-chip ${selectedContributor === name ? 'active' : ''}" data-contributor="${escapeHtml(name)}">
-          <span style="width:8px;height:8px;border-radius:50%;background:${hashColor(name)}"></span>
-          <span>${escapeHtml(name)}</span>
-          <span class="ct-chip-count">${cnt}</span>
-        </button>
-      `)
-    ].join('');
-    chipsWrap.innerHTML = `<span class="ct-chips-label">Người nhập:</span>${pillsHtml}`;
-    chipsWrap.querySelectorAll('.ct-chip').forEach(btn => {
-      btn.onclick = () => {
-        selectedContributor = btn.getAttribute('data-contributor') || 'all';
-        renderAll();
-      };
-    });
   }
 
   const provSel = $('ctProvinceFilter');
@@ -331,7 +438,7 @@ function renderFilterOptions(summary) {
   const carrierSel = $('ctCarrierFilter');
   if (carrierSel) {
     const prev = carrierSel.value || 'all';
-    const carriers = Array.from(new Set(allContacts.map(c => c.carrier).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'vi'));
+    const carriers = Array.from(new Set(visibleContacts.map(c => c.carrier).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'vi'));
     carrierSel.innerHTML = `<option value="all">📶 Tất cả nhà mạng</option>` +
       carriers.map(cr => `<option value="${escapeHtml(cr)}">${escapeHtml(cr)}</option>`).join('');
     carrierSel.value = carriers.includes(prev) ? prev : 'all';
@@ -419,19 +526,23 @@ function openDetailModal(contact) {
     `;
     $('ctModalClaimBtn')?.addEventListener('click', async () => {
       await handleClaimContact(contact.key);
-      const updatedContact = allContacts.find(x => x.key === contact.key);
+      const updatedContact = getVisibleContacts().find(x => x.key === contact.key);
       if (updatedContact) openDetailModal(updatedContact);
     });
   }
 
   if ($('ctModalActions')) {
     const cleanPhone = contact.phone || '';
+    const actor = resolveActiveActor();
+    const allowDelete = canDeleteContact(contact, actor);
+    const isDeleting = deletingKeys.has(contact.key);
     $('ctModalActions').innerHTML = `
       ${cleanPhone ? `<a class="ct-act-link zalo" href="https://zalo.me/${encodeURIComponent(cleanPhone)}" target="_blank" rel="noopener">💬 Nhắn Zalo</a>` : ''}
       ${cleanPhone ? `<a class="ct-act-link call" href="tel:${encodeURIComponent(cleanPhone)}">📞 Gọi ngay</a>` : ''}
       <button type="button" class="ct-act-link" id="ctModalCopyPhoneBtn">📋 Copy SĐT</button>
       ${contact.address ? `<a class="ct-act-link" href="${buildMapsUrl(contact)}" target="_blank" rel="noopener">🗺️ Bản đồ</a>` : ''}
       ${(isAdmin && claim?.claimedBy) ? `<button type="button" class="ct-act-link" id="ctModalUnlockClaimBtn" style="color:#f59e0b;border-color:rgba(245,158,11,0.4)">🔓 Mở khóa (Admin)</button>` : ''}
+      ${allowDelete ? `<button type="button" class="ct-act-link danger" id="ctModalDeleteBtn" ${isDeleting ? 'disabled' : ''}>${isDeleting ? '⏳ Đang xóa...' : '🗑️ Xóa data'}</button>` : ''}
     `;
     $('ctModalCopyPhoneBtn')?.addEventListener('click', async () => {
       if (await copyText(contact.phone || contact.rawPhone)) {
@@ -439,6 +550,7 @@ function openDetailModal(contact) {
       }
     });
     $('ctModalUnlockClaimBtn')?.addEventListener('click', () => handleAdminReleaseClaim(contact.key));
+    $('ctModalDeleteBtn')?.addEventListener('click', () => handleDeleteContact(contact.key));
   }
 
   modal.classList.add('open');
@@ -486,6 +598,7 @@ function renderContactsList(list, todayIso) {
   emptyEl.hidden = true;
   cardsEl.hidden = false;
 
+  const actor = resolveActiveActor();
   cardsEl.innerHTML = list.map(c => {
     const claim = claimsMap[c.key];
     const isClaimed = Boolean(claim?.claimedBy);
@@ -494,6 +607,8 @@ function renderContactsList(list, todayIso) {
     const claimedClass = isClaimed ? 'ct-claimed' : '';
     const cleanPhone = c.phone || '';
     const shortDate = c.dateDisplay ? c.dateDisplay.slice(0, 5) : '--';
+    const allowDelete = canDeleteContact(c, actor);
+    const isDeleting = deletingKeys.has(c.key);
     return `
       <article class="ct-card ${flashClass} ${claimedClass}" data-key="${escapeHtml(c.key)}">
         <div class="ct-card-top">
@@ -532,6 +647,7 @@ function renderContactsList(list, todayIso) {
           ${cleanPhone ? `<a class="ct-act-link zalo" href="https://zalo.me/${encodeURIComponent(cleanPhone)}" target="_blank" rel="noopener" title="Nhắn Zalo">💬 Zalo</a>` : ''}
           ${cleanPhone ? `<a class="ct-act-link call" href="tel:${encodeURIComponent(cleanPhone)}" title="Gọi ngay" style="flex:0 0 auto">📞</a>` : ''}
           <button type="button" class="ct-act-link" data-detail-key="${escapeHtml(c.key)}" title="Xem chi tiết" style="flex:0 0 auto">👁️</button>
+          ${allowDelete ? `<button type="button" class="ct-act-link danger" data-delete-key="${escapeHtml(c.key)}" title="Xóa data này" ${isDeleting ? 'disabled' : ''} style="flex:0 0 auto">${isDeleting ? '⏳' : '🗑️'}</button>` : ''}
         </div>
       </article>
     `;
@@ -563,17 +679,25 @@ function renderContactsList(list, todayIso) {
   cardsEl.querySelectorAll('[data-detail-key]').forEach(btn => {
     btn.addEventListener('click', () => {
       const key = btn.getAttribute('data-detail-key');
-      const contact = allContacts.find(x => x.key === key);
+      const contact = getVisibleContacts().find(x => x.key === key);
       if (contact) openDetailModal(contact);
+    });
+  });
+
+  cardsEl.querySelectorAll('[data-delete-key]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-delete-key');
+      if (key) handleDeleteContact(key);
     });
   });
 }
 
 function renderAll() {
   const todayIso = getVietnamDateStr();
-  const summary = buildContactsSummary(allContacts, todayIso, claimsMap);
-  renderFilterOptions(summary);
-  const filtered = filterContacts(allContacts, getCurrentFilters(), claimsMap);
+  const visibleContacts = getVisibleContacts();
+  const summary = buildContactsSummary(visibleContacts, todayIso, claimsMap);
+  renderFilterOptions(summary, visibleContacts);
+  const filtered = filterContacts(visibleContacts, getCurrentFilters(), claimsMap);
   renderKPIs(summary, filtered.length);
   renderContactsList(filtered, todayIso);
 }
@@ -611,25 +735,34 @@ async function syncContactsFromSheet({ manual = false } = {}) {
   if (manual && refreshBtn) refreshBtn.textContent = '⏳ Đang đồng bộ...';
 
   try {
-    const prevKeys = new Set(allContacts.map(c => c.key));
+    const prevVisibleKeys = new Set(getVisibleContacts().map(c => c.key));
     const prevClaimsSig = JSON.stringify(claimsMap);
-    const [sheetResult, remoteClaims] = await Promise.all([
+    const prevDeletedSig = JSON.stringify(deletedMap);
+    const [sheetResult, remoteClaims, remoteDeleted] = await Promise.all([
       fetchGoogleSheetContacts(),
-      supabaseListContactClaims().catch(() => null)
+      supabaseListContactClaims().catch(() => null),
+      supabaseListDeletedContacts().catch(() => null)
     ]);
     const { sig, contacts } = sheetResult;
-    const isInitialLoad = allContacts.length === 0 && prevKeys.size === 0;
+    const isInitialLoad = allContacts.length === 0 && prevVisibleKeys.size === 0;
     const sheetChanged = sig !== lastSig || contacts.length !== allContacts.length;
     const claimsChanged = remoteClaims !== null && JSON.stringify(remoteClaims) !== prevClaimsSig;
+    const deletedChanged = remoteDeleted !== null && JSON.stringify(remoteDeleted) !== prevDeletedSig;
 
     if (remoteClaims !== null) {
       claimsMap = remoteClaims;
       saveClaimsCache(claimsMap);
     }
+    if (remoteDeleted !== null) {
+      deletedMap = remoteDeleted;
+      saveDeletedCache(deletedMap);
+    }
 
-    if (sheetChanged || claimsChanged) {
-      if (!isInitialLoad && sheetChanged) {
-        const added = contacts.filter(c => !prevKeys.has(c.key));
+    if (sheetChanged || claimsChanged || deletedChanged) {
+      const actor = resolveActiveActor();
+      const nextVisible = filterContactsByPermission(filterDeletedContacts(contacts, deletedMap), actor);
+      if (!isInitialLoad && (sheetChanged || deletedChanged)) {
+        const added = nextVisible.filter(c => !prevVisibleKeys.has(c.key));
         if (added.length > 0) {
           added.forEach(c => newlyArrivedKeys.add(c.key));
           showToast(`✨ Vừa đồng bộ thêm ${added.length} liên hệ mới!`);
@@ -638,9 +771,9 @@ async function syncContactsFromSheet({ manual = false } = {}) {
           }, 15000);
         }
       }
-      allContacts = contacts;
+      allContacts = filterDeletedContacts(contacts, deletedMap);
       lastSig = sig;
-      saveContactsCache(sig, contacts);
+      saveContactsCache(sig, allContacts);
       renderAll();
     } else if (manual) {
       showToast('✓ Danh bạ đang ở bản mới nhất.');
@@ -688,7 +821,7 @@ function bindEvents() {
   });
 
   $('ctCopyFilteredPhonesBtn')?.addEventListener('click', async () => {
-    const list = filterContacts(allContacts, getCurrentFilters(), claimsMap);
+    const list = filterContacts(getVisibleContacts(), getCurrentFilters(), claimsMap);
     const phones = Array.from(new Set(list.map(c => c.phone).filter(Boolean)));
     if (phones.length === 0) {
       showToast('⚠️ Không có SĐT nào trong danh sách đang lọc.');
@@ -700,7 +833,7 @@ function bindEvents() {
   });
 
   $('ctExportExcelBtn')?.addEventListener('click', () => {
-    const list = filterContacts(allContacts, getCurrentFilters(), claimsMap);
+    const list = filterContacts(getVisibleContacts(), getCurrentFilters(), claimsMap);
     if (list.length === 0) {
       showToast('⚠️ Không có dữ liệu để xuất Excel.');
       return;
@@ -746,14 +879,24 @@ function bindEvents() {
 
 (() => {
   claimsMap = loadClaimsCache();
+  deletedMap = loadDeletedCache();
   const cached = loadContactsCache();
   if (cached) {
-    allContacts = cached.contacts;
+    allContacts = filterDeletedContacts(cached.contacts, deletedMap);
     lastSig = cached.sig || '';
     lastSyncAt = cached.updatedAt || 0;
     renderAll();
     updateLiveStatusUI('');
   }
+
+  try {
+    chrome.storage?.local?.get('license', (res) => {
+      if (res?.license?.username) {
+        runtimeLicense = res.license;
+        renderAll();
+      }
+    });
+  } catch (_) {}
 
   bindEvents();
   syncContactsFromSheet({ manual: false });

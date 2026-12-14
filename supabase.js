@@ -3234,6 +3234,80 @@ export async function supabaseReleaseContactClaim(contactKey) {
   return { ok: true };
 }
 
+// ─── MODULE DANH BẠ: ĐỒNG BỘ XÓA DATA (SOFT DELETE TOMBSTONE + SHEET SYNC) ────
+
+export const CONTACTS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyG2K8QoUu_ONzVLzC4yE3skKBH7WluDsuh6joJDLiLYKBnBqWlRapgmB67yzadk0ARFQ/exec';
+export const CONTACT_DELETE_OWNER = '__global_contact_deleted__';
+
+export function buildContactDeleteDataKey(contactKey) {
+  const clean = String(contactKey || '').trim().replace(/\s+/g, '_').slice(0, 140);
+  return clean ? `del_${clean}` : '';
+}
+
+export async function supabaseListDeletedContacts() {
+  if (!(await isSupabaseConfigured())) return {};
+  try {
+    const rows = await supabaseRequest(
+      `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_DELETE_OWNER)}&select=data_key,payload,updated_at&limit=5000`,
+      { timeout: 10000 }
+    );
+    const map = {};
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        const p = row?.payload;
+        const cKey = String(p?.contactKey || String(row?.data_key || '').replace(/^del_/, '')).trim();
+        if (cKey) {
+          map[cKey] = {
+            contactKey: cKey,
+            deletedBy: String(p?.deletedBy || ''),
+            deletedAt: p?.deletedAt || row?.updated_at || new Date().toISOString()
+          };
+        }
+      }
+    }
+    return map;
+  } catch (err) {
+    console.warn('[Supabase] Lỗi tải danh sách data đã xóa:', err?.message || err);
+    return {};
+  }
+}
+
+export async function supabaseDeleteContactRecord({ contactKey, deletedBy, phone = '', name = '' }) {
+  const dataKey = buildContactDeleteDataKey(contactKey);
+  const actor = String(deletedBy || '').trim();
+  if (!dataKey || !actor) {
+    throw new Error('Thiếu mã liên hệ hoặc tên tài khoản thực hiện xóa.');
+  }
+  if (!(await isSupabaseConfigured())) {
+    throw new Error('Chưa kết nối cơ sở dữ liệu Supabase để xóa data.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const payload = {
+    contactKey: String(contactKey),
+    deletedBy: actor,
+    deletedAt: nowIso,
+    phone: String(phone || ''),
+    name: String(name || '')
+  };
+
+  await supabaseRequest(`ntd_workspaces?on_conflict=${encodeURIComponent('owner_username,data_key')}`, {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+    body: JSON.stringify({
+      owner_username: CONTACT_DELETE_OWNER,
+      data_key: dataKey,
+      payload,
+      item_count: 1,
+      updated_at: nowIso
+    })
+  });
+
+  // Dọn khóa nhận data cũ nếu có
+  await supabaseReleaseContactClaim(contactKey).catch(() => {});
+  return { ok: true, deleted: payload };
+}
+
 // ─── MODULE REMOTE CONTROL: DEVICES, REMOTE TASKS & TASK LOGS ─────────────────
 
 /**

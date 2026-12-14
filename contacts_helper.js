@@ -14,7 +14,7 @@ export function buildContactsGvizUrl({
   cacheBust = Date.now()
 } = {}) {
   const tqx = callbackName ? `out:json;responseHandler:${callbackName}` : 'out:json';
-  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?gid=${encodeURIComponent(gid)}&tqx=${encodeURIComponent(tqx)}&_ts=${cacheBust}`;
+  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?gid=${encodeURIComponent(gid)}&headers=1&tqx=${encodeURIComponent(tqx)}&_ts=${cacheBust}`;
 }
 
 export function normalizeContactPhone(raw) {
@@ -110,6 +110,57 @@ function cellText(cell) {
   return '';
 }
 
+function isHeaderPlaceholderRow({ name, rawPhone, address, batchId, enteredBy }) {
+  const n = String(name || '').trim().toLowerCase();
+  const p = String(rawPhone || '').trim().toLowerCase();
+  const a = String(address || '').trim().toLowerCase();
+  const b = String(batchId || '').trim().toLowerCase();
+  const e = String(enteredBy || '').trim().toLowerCase();
+  const looksLikeNameHeader = n === 'họ và tên' || n === 'họ tên' || n === 'tên';
+  const looksLikeOtherHeader =
+    p === 'số điện thoại' || p === 'sđt' ||
+    a === 'địa chỉ' ||
+    b === 'mã lần lưu' || b === 'mã lưu' ||
+    e === 'người nhập';
+  return looksLikeNameHeader && looksLikeOtherHeader;
+}
+
+export function normalizeOwnerAccount(accountName) {
+  const raw = String(accountName || '').trim().toLowerCase();
+  if (!raw || raw === 'chưa rõ') return { raw: '', stripped: '' };
+  const stripped = raw.startsWith('dng_') ? raw.slice(4) : raw;
+  return { raw, stripped };
+}
+
+export function isSameOwnerAccount(a, b) {
+  const na = normalizeOwnerAccount(a);
+  const nb = normalizeOwnerAccount(b);
+  if (!na.raw || !nb.raw) return false;
+  return na.raw === nb.raw || (na.stripped && na.stripped === nb.stripped);
+}
+
+export function filterContactsByPermission(contacts = [], actor = {}) {
+  const list = Array.isArray(contacts) ? contacts : [];
+  if (actor && actor.isAdmin) return list;
+  const actorUser = String(actor?.username || '').trim();
+  if (!actorUser) return [];
+  return list.filter(c => isSameOwnerAccount(c?.enteredBy, actorUser));
+}
+
+export function canDeleteContact(contact, actor = {}) {
+  if (!contact) return false;
+  if (actor && actor.isAdmin) return true;
+  const actorUser = String(actor?.username || '').trim();
+  if (!actorUser) return false;
+  return isSameOwnerAccount(contact.enteredBy, actorUser);
+}
+
+export function filterDeletedContacts(contacts = [], deletedMap = {}) {
+  const list = Array.isArray(contacts) ? contacts : [];
+  const del = deletedMap && typeof deletedMap === 'object' ? deletedMap : {};
+  return list.filter(c => c && !del[c.key]);
+}
+
 export function normalizeGvizPayload(payload) {
   if (!payload || typeof payload !== 'object' || !payload.table) {
     return { sig: '', contacts: [] };
@@ -149,6 +200,7 @@ export function normalizeGvizPayload(payload) {
     const stt = Number(rawStt) || (i + 1);
 
     if (!name && !phone && !address) continue;
+    if (isHeaderPlaceholderRow({ name, rawPhone, address, batchId, enteredBy })) continue;
 
     const province = extractProvinceFromAddress(address);
     const carrier = detectPhoneCarrier(phone);

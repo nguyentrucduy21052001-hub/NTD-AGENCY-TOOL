@@ -8,7 +8,12 @@ import {
   extractProvinceFromAddress,
   parseGvizResponseText,
   buildContactsSummary,
-  filterContacts
+  filterContacts,
+  isSameOwnerAccount,
+  filterContactsByPermission,
+  canDeleteContact,
+  filterDeletedContacts,
+  buildContactsGvizUrl
 } from '../contacts_helper.js';
 
 const SAMPLE_GVIZ = `/*O_o*/
@@ -80,4 +85,36 @@ test('buildContactsSummary and filterContacts support claim status and claimant 
   assert.equal(filterContacts(contacts, { claimStatus: 'mine', currentUser: 'dng_rinnd2' }, claimsMap).length, 1);
   assert.equal(filterContacts(contacts, { claimStatus: 'mine', currentUser: 'other_user' }, claimsMap).length, 0);
   assert.equal(filterContacts(contacts, { query: 'dng_rinnd2' }, claimsMap).length, 2);
+});
+
+test('permission and header-row filtering enforce admin-all, member-own, delete rights, and skip header row', () => {
+  const gvizUrl = buildContactsGvizUrl();
+  assert.ok(gvizUrl.includes('headers=1'));
+
+  const headerOnlyGviz = `/*O_o*/
+__cb({"version":"0.6","status":"ok","sig":"1","table":{"cols":[{"id":"A","label":""},{"id":"B","label":""},{"id":"C","label":""},{"id":"D","label":""},{"id":"E","label":""},{"id":"F","label":""},{"id":"G","label":""},{"id":"H","label":""}],"rows":[{"c":[{"v":"STT"},{"v":"Họ và tên"},{"v":"Số điện thoại"},{"v":"Mã lần lưu"},{"v":"Địa chỉ"},{"v":"Ngày nhập"},{"v":"Ngày nhập gốc"},{"v":"Người nhập"}]}]}});`;
+  assert.equal(parseGvizResponseText(headerOnlyGviz).contacts.length, 0);
+
+  const { contacts } = parseGvizResponseText(SAMPLE_GVIZ);
+  assert.equal(isSameOwnerAccount('rinnd2', 'dng_rinnd2'), true);
+  assert.equal(isSameOwnerAccount('dng_rinnd2', 'TRUC DUY'), false);
+
+  // Admin sees everything and can delete everything
+  const adminActor = { username: 'dng_duynt121', isAdmin: true };
+  assert.equal(filterContactsByPermission(contacts, adminActor).length, 2);
+  assert.equal(canDeleteContact(contacts[0], adminActor), true);
+  assert.equal(canDeleteContact(contacts[1], adminActor), true);
+
+  // Member sees and deletes only own entries (supports dng_ prefix tolerance)
+  const memberActor = { username: 'rinnd2', isAdmin: false };
+  const memberVisible = filterContactsByPermission(contacts, memberActor);
+  assert.equal(memberVisible.length, 1);
+  assert.equal(memberVisible[0].enteredBy, 'dng_rinnd2');
+  assert.equal(canDeleteContact(contacts[0], memberActor), false);
+  assert.equal(canDeleteContact(contacts[1], memberActor), true);
+
+  // Soft-deleted contacts are excluded
+  const afterDelete = filterDeletedContacts(contacts, { [contacts[1].key]: { deletedBy: 'dng_rinnd2' } });
+  assert.equal(afterDelete.length, 1);
+  assert.equal(afterDelete[0].enteredBy, 'TRUC DUY');
 });

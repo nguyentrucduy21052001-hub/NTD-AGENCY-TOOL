@@ -735,6 +735,20 @@ html.ntd-dark-theme .ct-act-link.zalo { color: #60a5fa; }
   color: #059669;
 }
 html.ntd-dark-theme .ct-act-link.call { color: #34d399; }
+.ct-act-link.danger {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.34);
+  color: #dc2626;
+}
+.ct-act-link.danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.6);
+}
+.ct-act-link.danger:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+html.ntd-dark-theme .ct-act-link.danger { color: #f87171; }
 
 /* ── CRM Table View ── */
 .ct-table-wrap {
