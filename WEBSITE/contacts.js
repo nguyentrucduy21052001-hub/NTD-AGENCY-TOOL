@@ -1,0 +1,761 @@
+/**
+ * NTD Agency - Danh bạ Khách hàng Realtime Controller (contacts.js)
+ */
+import { enforceLicenseGate } from './license.js';
+await enforceLicenseGate();
+
+import { downloadXlsx } from './maps_export.js';
+import {
+  getVietnamDateStr,
+  supabaseListContactClaims,
+  supabaseClaimContact,
+  supabaseReleaseContactClaim
+} from './supabase.js?v=20261214_1150';
+import {
+  CONTACTS_SHEET_ID,
+  CONTACTS_SHEET_GID,
+  buildContactsGvizUrl,
+  normalizeGvizPayload,
+  parseGvizResponseText,
+  buildContactsSummary,
+  filterContacts
+} from './contacts_helper.js';
+
+const $ = id => document.getElementById(id);
+
+const CACHE_STORAGE_KEY = 'ntd_contacts_sheet_cache_v1';
+const CLAIMS_CACHE_KEY = 'ntd_contacts_claims_cache_v1';
+const POLL_INTERVAL_MS = 8000;
+
+function resolveActiveActor() {
+  try {
+    const raw = localStorage.getItem('ntd_store_license') || localStorage.getItem('dg_license_cache');
+    const lic = raw ? JSON.parse(raw) : null;
+    const username = String(lic?.username || '').trim();
+    const uLow = username.toLowerCase();
+    const isAdmin = String(lic?.role || '').toLowerCase() === 'admin' ||
+      uLow.startsWith('nguyentrucduy') ||
+      ['admin', 'admin_test'].includes(uLow);
+    return { username: username || 'Nhân viên', isAdmin };
+  } catch (_) {
+    return { username: 'Nhân viên', isAdmin: false };
+  }
+}
+
+const AVATAR_PALETTES = [
+  'linear-gradient(135deg, #2563eb 0%, #06b6d4 100%)',
+  'linear-gradient(135deg, #ed6b22 0%, #f59e0b 100%)',
+  'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+  'linear-gradient(135deg, #7c3aed 0%, #ec4899 100%)',
+  'linear-gradient(135deg, #0ea5e9 0%, #6366f1 100%)',
+  'linear-gradient(135deg, #f43f5e 0%, #fb7185 100%)'
+];
+
+let allContacts = [];
+let claimsMap = {};
+let claimingKeys = new Set();
+let lastSig = '';
+let lastSyncAt = 0;
+let selectedContributor = 'all';
+let newlyArrivedKeys = new Set();
+let pollTimer = null;
+let isSyncing = false;
+let toastTimer = null;
+
+function hashColor(str) {
+  const s = String(str || '');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) {
+    h = ((h << 5) - h) + s.charCodeAt(i);
+    h |= 0;
+  }
+  return AVATAR_PALETTES[Math.abs(h) % AVATAR_PALETTES.length];
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function showToast(msg) {
+  const el = $('ctToast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.classList.remove('show');
+  }, 2600);
+}
+
+async function copyText(text) {
+  const val = String(text || '').trim();
+  if (!val) return false;
+  try {
+    await navigator.clipboard.writeText(val);
+    return true;
+  } catch (_) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = val;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+function loadGvizJsonp(url, callbackName) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('Quá thời gian phản hồi từ Google Sheet'));
+    }, 10000);
+
+    const script = document.createElement('script');
+    script.async = true;
+
+    function cleanup() {
+      clearTimeout(timer);
+      try { delete window[callbackName]; } catch (_) { window[callbackName] = undefined; }
+      if (script.parentNode) script.parentNode.removeChild(script);
+    }
+
+    window[callbackName] = (payload) => {
+      cleanup();
+      resolve(normalizeGvizPayload(payload));
+    };
+
+    script.onerror = () => {
+      cleanup();
+      reject(new Error('Không thể tải Script từ Google Sheet'));
+    };
+
+    script.src = url;
+    document.head.appendChild(script);
+  });
+}
+
+async function fetchGoogleSheetContacts() {
+  const cbName = '__ntdContactsGviz_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+  const isExtOrigin = typeof window !== 'undefined' && window.location?.protocol === 'chrome-extension:';
+
+  if (!isExtOrigin) {
+    try {
+      const jsonpUrl = buildContactsGvizUrl({
+        sheetId: CONTACTS_SHEET_ID,
+        gid: CONTACTS_SHEET_GID,
+        callbackName: cbName,
+        cacheBust: Date.now()
+      });
+      return await loadGvizJsonp(jsonpUrl, cbName);
+    } catch (jsonpErr) {
+      console.warn('[Contacts] JSONP fallback to fetch:', jsonpErr?.message || jsonpErr);
+    }
+  }
+
+  const fetchUrl = buildContactsGvizUrl({
+    sheetId: CONTACTS_SHEET_ID,
+    gid: CONTACTS_SHEET_GID,
+    cacheBust: Date.now()
+  });
+  const resp = await fetch(fetchUrl, { cache: 'no-store' });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status} khi đọc Google Sheet`);
+  }
+  const text = await resp.text();
+  return parseGvizResponseText(text);
+}
+
+function saveContactsCache(sig, contacts) {
+  try {
+    localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify({
+      sig,
+      contacts,
+      updatedAt: Date.now()
+    }));
+    localStorage.setItem('ntd_contacts_cache_count', String(contacts.length));
+    window.dispatchEvent(new CustomEvent('ntd_contacts_updated', { detail: { count: contacts.length } }));
+  } catch (_) {}
+}
+
+function loadContactsCache() {
+  try {
+    const raw = localStorage.getItem(CACHE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.contacts)) return parsed;
+  } catch (_) {}
+  return null;
+}
+
+function saveClaimsCache(map) {
+  try {
+    localStorage.setItem(CLAIMS_CACHE_KEY, JSON.stringify(map || {}));
+  } catch (_) {}
+}
+
+function loadClaimsCache() {
+  try {
+    const raw = localStorage.getItem(CLAIMS_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function formatClaimTime(isoStr) {
+  if (!isoStr) return '';
+  try {
+    return new Date(isoStr).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
+  } catch (_) {
+    return '';
+  }
+}
+
+async function handleClaimContact(contactKey) {
+  const contact = allContacts.find(c => c.key === contactKey);
+  if (!contact) return;
+  if (claimsMap[contactKey]?.claimedBy) {
+    showToast(`🔒 Data này đã được ${claimsMap[contactKey].claimedBy} nhận trước đó!`);
+    renderAll();
+    return;
+  }
+  if (claimingKeys.has(contactKey)) return;
+
+  const { username } = resolveActiveActor();
+  claimingKeys.add(contactKey);
+  renderAll();
+
+  try {
+    const res = await supabaseClaimContact({
+      contactKey,
+      claimedBy: username,
+      phone: contact.phone || contact.rawPhone,
+      name: contact.name
+    });
+
+    if (res.ok && res.claim) {
+      claimsMap[contactKey] = res.claim;
+      saveClaimsCache(claimsMap);
+      showToast(`✅ Đã xác nhận ${username} nhận data "${contact.name}"!`);
+    } else if (res.alreadyClaimed && res.claim) {
+      claimsMap[contactKey] = res.claim;
+      saveClaimsCache(claimsMap);
+      showToast(`⚠️ Chậm tay rồi! Data này đã được ${res.claim.claimedBy} nhận trước đó.`);
+    }
+  } catch (err) {
+    showToast(`⚠️ Lỗi xác nhận nhận data: ${err?.message || err}`);
+  } finally {
+    claimingKeys.delete(contactKey);
+    renderAll();
+  }
+}
+
+async function handleAdminReleaseClaim(contactKey) {
+  const { isAdmin } = resolveActiveActor();
+  if (!isAdmin) return;
+  if (!confirm('Mở khóa xác nhận nhận data này để người khác có thể nhận lại?')) return;
+  try {
+    await supabaseReleaseContactClaim(contactKey);
+    delete claimsMap[contactKey];
+    saveClaimsCache(claimsMap);
+    showToast('🔓 Đã mở khóa liên hệ cho phép nhận lại.');
+    $('ctDetailModal')?.classList.remove('open');
+    renderAll();
+  } catch (err) {
+    showToast(`⚠️ Không thể mở khóa: ${err?.message || err}`);
+  }
+}
+
+function getCurrentFilters() {
+  const { username } = resolveActiveActor();
+  return {
+    query: $('ctSearchInput')?.value || '',
+    contributor: selectedContributor,
+    claimStatus: $('ctClaimFilter')?.value || 'all',
+    currentUser: username,
+    province: $('ctProvinceFilter')?.value || 'all',
+    carrier: $('ctCarrierFilter')?.value || 'all',
+    sort: $('ctSortSelect')?.value || 'newest',
+    dateFrom: $('ctDateFrom')?.value || '',
+    dateTo: $('ctDateTo')?.value || ''
+  };
+}
+
+function renderFilterOptions(summary) {
+  const chipsWrap = $('ctContributorChips');
+  if (chipsWrap) {
+    const entries = Object.entries(summary.contributorCounts).sort((a, b) => b[1] - a[1]);
+    if (selectedContributor !== 'all' && !summary.contributorCounts[selectedContributor]) {
+      selectedContributor = 'all';
+    }
+    const pillsHtml = [
+      `<button type="button" class="ct-chip ${selectedContributor === 'all' ? 'active' : ''}" data-contributor="all">Tất cả <span class="ct-chip-count">${summary.totalContacts}</span></button>`,
+      ...entries.map(([name, cnt]) => `
+        <button type="button" class="ct-chip ${selectedContributor === name ? 'active' : ''}" data-contributor="${escapeHtml(name)}">
+          <span style="width:8px;height:8px;border-radius:50%;background:${hashColor(name)}"></span>
+          <span>${escapeHtml(name)}</span>
+          <span class="ct-chip-count">${cnt}</span>
+        </button>
+      `)
+    ].join('');
+    chipsWrap.innerHTML = `<span class="ct-chips-label">Người nhập:</span>${pillsHtml}`;
+    chipsWrap.querySelectorAll('.ct-chip').forEach(btn => {
+      btn.onclick = () => {
+        selectedContributor = btn.getAttribute('data-contributor') || 'all';
+        renderAll();
+      };
+    });
+  }
+
+  const provSel = $('ctProvinceFilter');
+  if (provSel) {
+    const prev = provSel.value || 'all';
+    const provinces = Object.keys(summary.provinceCounts).sort((a, b) => a.localeCompare(b, 'vi'));
+    provSel.innerHTML = `<option value="all">📍 Tất cả khu vực (${provinces.length})</option>` +
+      provinces.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)} (${summary.provinceCounts[p]})</option>`).join('');
+    provSel.value = provinces.includes(prev) ? prev : 'all';
+  }
+
+  const carrierSel = $('ctCarrierFilter');
+  if (carrierSel) {
+    const prev = carrierSel.value || 'all';
+    const carriers = Array.from(new Set(allContacts.map(c => c.carrier).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'vi'));
+    carrierSel.innerHTML = `<option value="all">📶 Tất cả nhà mạng</option>` +
+      carriers.map(cr => `<option value="${escapeHtml(cr)}">${escapeHtml(cr)}</option>`).join('');
+    carrierSel.value = carriers.includes(prev) ? prev : 'all';
+  }
+}
+
+function renderKPIs(summary, filteredCount) {
+  if ($('ctKpiTotal')) $('ctKpiTotal').textContent = summary.totalContacts.toLocaleString('vi-VN');
+  if ($('ctKpiUniquePhones')) {
+    $('ctKpiUniquePhones').textContent = `${summary.unclaimedCount.toLocaleString('vi-VN')} chưa nhận · ${summary.claimedCount.toLocaleString('vi-VN')} đã nhận`;
+  }
+  if ($('ctKpiToday')) $('ctKpiToday').textContent = summary.todayCount.toLocaleString('vi-VN');
+  if ($('ctKpiFilteredSub')) $('ctKpiFilteredSub').textContent = `Đang hiển thị: ${filteredCount.toLocaleString('vi-VN')} liên hệ`;
+  if ($('ctKpiContributors')) $('ctKpiContributors').textContent = summary.contributorCount.toLocaleString('vi-VN');
+  if ($('ctKpiProvinces')) $('ctKpiProvinces').textContent = summary.provinceCount.toLocaleString('vi-VN');
+
+  const topEntry = Object.entries(summary.contributorCounts).sort((a, b) => b[1] - a[1])[0];
+  if ($('ctKpiTopContributor')) {
+    $('ctKpiTopContributor').textContent = topEntry ? `Nhiều nhất: ${topEntry[0]} (${topEntry[1]})` : 'Chưa có dữ liệu';
+  }
+}
+
+function buildMapsUrl(contact) {
+  if (!contact.address) return '#';
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(contact.address)}`;
+}
+
+function openDetailModal(contact) {
+  if (!contact) return;
+  const modal = $('ctDetailModal');
+  if (!modal) return;
+  const claim = claimsMap[contact.key];
+  const { isAdmin } = resolveActiveActor();
+  if ($('ctModalName')) $('ctModalName').textContent = contact.name;
+  if ($('ctModalSub')) $('ctModalSub').textContent = `STT #${contact.stt} • Nhập bởi ${contact.enteredBy}`;
+
+  if ($('ctModalBody')) {
+    const claimBoxHtml = claim?.claimedBy
+      ? `
+        <div class="ct-claim-locked-box">
+          <div class="ct-claim-locked-main">
+            <span class="ct-claim-checked-icon">✓</span>
+            <div class="ct-claim-locked-info">
+              <span class="ct-claim-locked-lbl">Người nhận data</span>
+              <span class="ct-claim-locked-name">${escapeHtml(claim.claimedBy)}${claim.claimedAt ? ` • ${escapeHtml(formatClaimTime(claim.claimedAt))}` : ''}</span>
+            </div>
+          </div>
+          <span class="ct-claim-lock-pill">🔒 Đã khóa</span>
+        </div>
+      `
+      : `
+        <button type="button" class="ct-claim-btn" id="ctModalClaimBtn">
+          <span class="ct-claim-btn-left">
+            <span class="ct-claim-check-box"></span>
+            <span>Tích xác nhận nhận data này</span>
+          </span>
+          <span style="font-size:11.5px;color:var(--ct-muted)">Chưa có người nhận</span>
+        </button>
+      `;
+
+    $('ctModalBody').innerHTML = `
+      ${claimBoxHtml}
+      <div class="ct-detail-item">
+        <div class="ct-detail-lbl">Số điện thoại (${escapeHtml(contact.carrier || 'Di động')})</div>
+        <div class="ct-detail-val" style="color:#38bdf8;font-size:17px">${escapeHtml(contact.phoneFormatted || contact.rawPhone)}</div>
+      </div>
+      <div class="ct-detail-item">
+        <div class="ct-detail-lbl">Địa chỉ</div>
+        <div class="ct-detail-val">${escapeHtml(contact.address || 'Chưa cập nhật')}</div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div class="ct-detail-item">
+          <div class="ct-detail-lbl">Khu vực</div>
+          <div class="ct-detail-val">${escapeHtml(contact.province || 'Chưa rõ')}</div>
+        </div>
+        <div class="ct-detail-item">
+          <div class="ct-detail-lbl">Ngày nhập</div>
+          <div class="ct-detail-val">${escapeHtml(contact.dateDisplay || contact.rawDateNote || '--')}</div>
+        </div>
+      </div>
+      <div class="ct-detail-item">
+        <div class="ct-detail-lbl">Mã lần lưu (Google Sheet)</div>
+        <div class="ct-detail-val" style="font-family:monospace;font-size:12px">${escapeHtml(contact.batchId || '--')}</div>
+      </div>
+    `;
+    $('ctModalClaimBtn')?.addEventListener('click', async () => {
+      await handleClaimContact(contact.key);
+      const updatedContact = allContacts.find(x => x.key === contact.key);
+      if (updatedContact) openDetailModal(updatedContact);
+    });
+  }
+
+  if ($('ctModalActions')) {
+    const cleanPhone = contact.phone || '';
+    $('ctModalActions').innerHTML = `
+      ${cleanPhone ? `<a class="ct-act-link zalo" href="https://zalo.me/${encodeURIComponent(cleanPhone)}" target="_blank" rel="noopener">💬 Nhắn Zalo</a>` : ''}
+      ${cleanPhone ? `<a class="ct-act-link call" href="tel:${encodeURIComponent(cleanPhone)}">📞 Gọi ngay</a>` : ''}
+      <button type="button" class="ct-act-link" id="ctModalCopyPhoneBtn">📋 Copy SĐT</button>
+      ${contact.address ? `<a class="ct-act-link" href="${buildMapsUrl(contact)}" target="_blank" rel="noopener">🗺️ Bản đồ</a>` : ''}
+      ${(isAdmin && claim?.claimedBy) ? `<button type="button" class="ct-act-link" id="ctModalUnlockClaimBtn" style="color:#f59e0b;border-color:rgba(245,158,11,0.4)">🔓 Mở khóa (Admin)</button>` : ''}
+    `;
+    $('ctModalCopyPhoneBtn')?.addEventListener('click', async () => {
+      if (await copyText(contact.phone || contact.rawPhone)) {
+        showToast(`✅ Đã copy SĐT: ${contact.phone || contact.rawPhone}`);
+      }
+    });
+    $('ctModalUnlockClaimBtn')?.addEventListener('click', () => handleAdminReleaseClaim(contact.key));
+  }
+
+  modal.classList.add('open');
+}
+
+function renderClaimCardBlock(contact) {
+  const claim = claimsMap[contact.key];
+  const isClaiming = claimingKeys.has(contact.key);
+  if (claim?.claimedBy) {
+    const whenText = formatClaimTime(claim.claimedAt);
+    return `
+      <div class="ct-claim-locked-box" title="Đã được ${escapeHtml(claim.claimedBy)} xác nhận nhận data${whenText ? ` lúc ${escapeHtml(whenText)}` : ''}. Đã khóa để người khác không nhận trùng.">
+        <div class="ct-claim-locked-main">
+          <span class="ct-claim-checked-icon">✓</span>
+          <div class="ct-claim-locked-info">
+            <span class="ct-claim-locked-lbl">Đã nhận</span>
+            <span class="ct-claim-locked-name">${escapeHtml(claim.claimedBy)}</span>
+          </div>
+        </div>
+        <span class="ct-claim-lock-pill">🔒</span>
+      </div>
+    `;
+  }
+  return `
+    <button type="button" class="ct-claim-btn" data-claim-key="${escapeHtml(contact.key)}" ${isClaiming ? 'disabled' : ''}>
+      <span class="ct-claim-btn-left">
+        <span class="ct-claim-check-box"></span>
+        <span>${isClaiming ? '⏳ Đang nhận...' : 'Nhận data'}</span>
+      </span>
+    </button>
+  `;
+}
+
+function renderContactsList(list, todayIso) {
+  const cardsEl = $('ctCardsView');
+  const emptyEl = $('ctEmptyState');
+  if (!cardsEl || !emptyEl) return;
+
+  if (list.length === 0) {
+    cardsEl.hidden = true;
+    emptyEl.hidden = false;
+    return;
+  }
+
+  emptyEl.hidden = true;
+  cardsEl.hidden = false;
+
+  cardsEl.innerHTML = list.map(c => {
+    const claim = claimsMap[c.key];
+    const isClaimed = Boolean(claim?.claimedBy);
+    const isNew = newlyArrivedKeys.has(c.key) || (c.dateIso && c.dateIso === todayIso);
+    const flashClass = newlyArrivedKeys.has(c.key) ? 'ct-new-flash' : '';
+    const claimedClass = isClaimed ? 'ct-claimed' : '';
+    const cleanPhone = c.phone || '';
+    const shortDate = c.dateDisplay ? c.dateDisplay.slice(0, 5) : '--';
+    return `
+      <article class="ct-card ${flashClass} ${claimedClass}" data-key="${escapeHtml(c.key)}">
+        <div class="ct-card-top">
+          <div class="ct-person">
+            <div class="ct-avatar" style="background:${hashColor(c.name)}">${escapeHtml(c.initials)}</div>
+            <div class="ct-person-meta">
+              <h3 class="ct-person-name" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</h3>
+              <div class="ct-person-sub">
+                <span>#${c.stt}</span>
+                ${c.province ? `<span class="ct-badge province">${escapeHtml(c.province)}</span>` : ''}
+                ${c.carrier ? `<span class="ct-badge carrier">${escapeHtml(c.carrier)}</span>` : ''}
+                ${isNew ? `<span class="ct-badge new-tag">Mới</span>` : ''}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ct-phone-box">
+          <span class="ct-phone-num">${escapeHtml(c.phoneFormatted || c.rawPhone || 'Chưa có SĐT')}</span>
+          <button type="button" class="ct-copy-mini" data-copy-phone="${escapeHtml(c.phone || c.rawPhone)}" title="Copy SĐT">📋</button>
+        </div>
+
+        <div class="ct-address-row" title="${escapeHtml(c.address || 'Chưa cập nhật địa chỉ')}">
+          <span class="ct-address-pin">🏠</span>
+          <span class="ct-address-text">${escapeHtml(c.address || 'Chưa cập nhật địa chỉ')}</span>
+        </div>
+
+        ${renderClaimCardBlock(c)}
+
+        <div class="ct-card-meta">
+          <span title="Người nhập: ${escapeHtml(c.enteredBy)}">👤 <strong>${escapeHtml(c.enteredBy)}</strong></span>
+          <span title="Ngày nhập: ${escapeHtml(c.dateDisplay || '--')}">${escapeHtml(shortDate)}</span>
+        </div>
+
+        <div class="ct-card-actions">
+          ${cleanPhone ? `<a class="ct-act-link zalo" href="https://zalo.me/${encodeURIComponent(cleanPhone)}" target="_blank" rel="noopener" title="Nhắn Zalo">💬 Zalo</a>` : ''}
+          ${cleanPhone ? `<a class="ct-act-link call" href="tel:${encodeURIComponent(cleanPhone)}" title="Gọi ngay" style="flex:0 0 auto">📞</a>` : ''}
+          <button type="button" class="ct-act-link" data-detail-key="${escapeHtml(c.key)}" title="Xem chi tiết" style="flex:0 0 auto">👁️</button>
+        </div>
+      </article>
+    `;
+  }).join('');
+
+  cardsEl.querySelectorAll('[data-claim-key]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-claim-key');
+      if (key) handleClaimContact(key);
+    });
+  });
+
+  cardsEl.querySelectorAll('[data-copy-phone]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const phoneVal = btn.getAttribute('data-copy-phone');
+      if (await copyText(phoneVal)) {
+        const old = btn.textContent;
+        btn.classList.add('copied');
+        btn.textContent = '✓';
+        showToast(`✅ Đã copy SĐT: ${phoneVal}`);
+        setTimeout(() => {
+          btn.classList.remove('copied');
+          btn.textContent = old;
+        }, 1500);
+      }
+    });
+  });
+
+  cardsEl.querySelectorAll('[data-detail-key]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-detail-key');
+      const contact = allContacts.find(x => x.key === key);
+      if (contact) openDetailModal(contact);
+    });
+  });
+}
+
+function renderAll() {
+  const todayIso = getVietnamDateStr();
+  const summary = buildContactsSummary(allContacts, todayIso, claimsMap);
+  renderFilterOptions(summary);
+  const filtered = filterContacts(allContacts, getCurrentFilters(), claimsMap);
+  renderKPIs(summary, filtered.length);
+  renderContactsList(filtered, todayIso);
+}
+
+function updateLiveStatusUI(errMsg = '') {
+  const timeEl = $('ctLastSyncTime');
+  const dotEl = $('ctLiveDot');
+  if (dotEl) {
+    dotEl.classList.toggle('paused', Boolean(errMsg));
+  }
+  if (!timeEl) return;
+  if (errMsg) {
+    timeEl.textContent = `⚠️ Lỗi đồng bộ: ${errMsg}`;
+    return;
+  }
+  if (lastSyncAt) {
+    const tStr = new Date(lastSyncAt).toLocaleString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric'
+    });
+    timeEl.textContent = `Đồng bộ gần nhất: ${tStr}`;
+  } else {
+    timeEl.textContent = 'Đang đồng bộ dữ liệu...';
+  }
+}
+
+async function syncContactsFromSheet({ manual = false } = {}) {
+  if (isSyncing) return;
+  isSyncing = true;
+  const refreshBtn = $('ctRefreshNowBtn');
+  if (manual && refreshBtn) refreshBtn.textContent = '⏳ Đang đồng bộ...';
+
+  try {
+    const prevKeys = new Set(allContacts.map(c => c.key));
+    const prevClaimsSig = JSON.stringify(claimsMap);
+    const [sheetResult, remoteClaims] = await Promise.all([
+      fetchGoogleSheetContacts(),
+      supabaseListContactClaims().catch(() => null)
+    ]);
+    const { sig, contacts } = sheetResult;
+    const isInitialLoad = allContacts.length === 0 && prevKeys.size === 0;
+    const sheetChanged = sig !== lastSig || contacts.length !== allContacts.length;
+    const claimsChanged = remoteClaims !== null && JSON.stringify(remoteClaims) !== prevClaimsSig;
+
+    if (remoteClaims !== null) {
+      claimsMap = remoteClaims;
+      saveClaimsCache(claimsMap);
+    }
+
+    if (sheetChanged || claimsChanged) {
+      if (!isInitialLoad && sheetChanged) {
+        const added = contacts.filter(c => !prevKeys.has(c.key));
+        if (added.length > 0) {
+          added.forEach(c => newlyArrivedKeys.add(c.key));
+          showToast(`✨ Vừa đồng bộ thêm ${added.length} liên hệ mới!`);
+          setTimeout(() => {
+            added.forEach(c => newlyArrivedKeys.delete(c.key));
+          }, 15000);
+        }
+      }
+      allContacts = contacts;
+      lastSig = sig;
+      saveContactsCache(sig, contacts);
+      renderAll();
+    } else if (manual) {
+      showToast('✓ Danh bạ đang ở bản mới nhất.');
+    }
+
+    lastSyncAt = Date.now();
+    updateLiveStatusUI('');
+  } catch (err) {
+    console.warn('[Contacts] Lỗi đồng bộ Google Sheet:', err);
+    updateLiveStatusUI(err.message);
+    if (manual) showToast('⚠️ Không thể đồng bộ dữ liệu lúc này.');
+  } finally {
+    isSyncing = false;
+    if (manual && refreshBtn) refreshBtn.textContent = '🔄 Đồng bộ ngay';
+  }
+}
+
+function startAutoPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    syncContactsFromSheet({ manual: false });
+  }, POLL_INTERVAL_MS);
+}
+
+function bindEvents() {
+  $('ctRefreshNowBtn')?.addEventListener('click', () => syncContactsFromSheet({ manual: true }));
+
+  ['ctSearchInput', 'ctClaimFilter', 'ctProvinceFilter', 'ctCarrierFilter', 'ctSortSelect', 'ctDateFrom', 'ctDateTo'].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener(id === 'ctSearchInput' ? 'input' : 'change', renderAll);
+  });
+
+  $('ctResetFilterBtn')?.addEventListener('click', () => {
+    selectedContributor = 'all';
+    if ($('ctSearchInput')) $('ctSearchInput').value = '';
+    if ($('ctClaimFilter')) $('ctClaimFilter').value = 'all';
+    if ($('ctProvinceFilter')) $('ctProvinceFilter').value = 'all';
+    if ($('ctCarrierFilter')) $('ctCarrierFilter').value = 'all';
+    if ($('ctSortSelect')) $('ctSortSelect').value = 'newest';
+    if ($('ctDateFrom')) $('ctDateFrom').value = '';
+    if ($('ctDateTo')) $('ctDateTo').value = '';
+    renderAll();
+  });
+
+  $('ctCopyFilteredPhonesBtn')?.addEventListener('click', async () => {
+    const list = filterContacts(allContacts, getCurrentFilters(), claimsMap);
+    const phones = Array.from(new Set(list.map(c => c.phone).filter(Boolean)));
+    if (phones.length === 0) {
+      showToast('⚠️ Không có SĐT nào trong danh sách đang lọc.');
+      return;
+    }
+    if (await copyText(phones.join('\n'))) {
+      showToast(`📋 Đã copy ${phones.length} số điện thoại đang lọc!`);
+    }
+  });
+
+  $('ctExportExcelBtn')?.addEventListener('click', () => {
+    const list = filterContacts(allContacts, getCurrentFilters(), claimsMap);
+    if (list.length === 0) {
+      showToast('⚠️ Không có dữ liệu để xuất Excel.');
+      return;
+    }
+    const headers = ['STT', 'Họ và tên', 'Số điện thoại', 'Nhà mạng', 'Địa chỉ', 'Khu vực', 'Người nhận data', 'Thời gian nhận', 'Người nhập', 'Ngày nhập', 'Mã lần lưu'];
+    const rows = list.map(c => {
+      const cl = claimsMap[c.key];
+      return [
+        c.stt,
+        c.name,
+        c.phone || c.rawPhone,
+        c.carrier,
+        c.address,
+        c.province,
+        cl?.claimedBy || 'Chưa nhận',
+        cl?.claimedAt ? formatClaimTime(cl.claimedAt) : '',
+        c.enteredBy,
+        c.dateDisplay,
+        c.batchId
+      ];
+    });
+    const dateTag = new Date().toISOString().slice(0, 10);
+    downloadXlsx(`Danh-ba-NTD-${dateTag}.xlsx`, 'DanhBa', headers, rows);
+    showToast(`📥 Đã xuất ${list.length} liên hệ ra file Excel.`);
+  });
+
+  $('ctModalCloseBtn')?.addEventListener('click', () => $('ctDetailModal')?.classList.remove('open'));
+  $('ctDetailModal')?.addEventListener('click', (e) => {
+    if (e.target === $('ctDetailModal')) $('ctDetailModal').classList.remove('open');
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      syncContactsFromSheet({ manual: false });
+    }
+  });
+  window.addEventListener('focus', () => {
+    if (Date.now() - lastSyncAt > 4000) {
+      syncContactsFromSheet({ manual: false });
+    }
+  });
+}
+
+(() => {
+  claimsMap = loadClaimsCache();
+  const cached = loadContactsCache();
+  if (cached) {
+    allContacts = cached.contacts;
+    lastSig = cached.sig || '';
+    lastSyncAt = cached.updatedAt || 0;
+    renderAll();
+    updateLiveStatusUI('');
+  }
+
+  bindEvents();
+  syncContactsFromSheet({ manual: false });
+  startAutoPolling();
+})();

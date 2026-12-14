@@ -3135,6 +3135,105 @@ export async function pushSharedContentLibrary(library, options = {}) {
   }
 }
 
+// ─── MODULE DANH BẠ: XÁC NHẬN NGƯỜI NHẬN DATA (ATOMIC FIRST-COME LOCK) ─────────
+
+export const CONTACT_CLAIM_OWNER = '__global_contact_claim__';
+
+export function buildContactClaimDataKey(contactKey) {
+  const clean = String(contactKey || '').trim().replace(/\s+/g, '_').slice(0, 140);
+  return clean ? `claim_${clean}` : '';
+}
+
+export async function supabaseListContactClaims() {
+  if (!(await isSupabaseConfigured())) return {};
+  try {
+    const rows = await supabaseRequest(
+      `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_CLAIM_OWNER)}&select=data_key,payload,updated_at&limit=5000`,
+      { timeout: 10000 }
+    );
+    const map = {};
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        const p = row?.payload;
+        if (!p || typeof p !== 'object') continue;
+        const cKey = String(p.contactKey || String(row.data_key || '').replace(/^claim_/, '')).trim();
+        if (cKey && p.claimedBy) {
+          map[cKey] = {
+            contactKey: cKey,
+            claimedBy: String(p.claimedBy),
+            claimedAt: p.claimedAt || row.updated_at || new Date().toISOString(),
+            phone: String(p.phone || ''),
+            name: String(p.name || '')
+          };
+        }
+      }
+    }
+    return map;
+  } catch (err) {
+    console.warn('[Supabase] Lỗi tải danh sách người nhận data:', err?.message || err);
+    return {};
+  }
+}
+
+export async function supabaseClaimContact({ contactKey, claimedBy, phone = '', name = '' }) {
+  const dataKey = buildContactClaimDataKey(contactKey);
+  const claimant = String(claimedBy || '').trim();
+  if (!dataKey || !claimant) {
+    throw new Error('Thiếu mã liên hệ hoặc tên người nhận data.');
+  }
+  if (!(await isSupabaseConfigured())) {
+    throw new Error('Chưa kết nối cơ sở dữ liệu Supabase để khóa người nhận data.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const claimPayload = {
+    contactKey: String(contactKey),
+    claimedBy: claimant,
+    claimedAt: nowIso,
+    phone: String(phone || ''),
+    name: String(name || '')
+  };
+
+  try {
+    await supabaseRequest('ntd_workspaces', {
+      method: 'POST',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({
+        owner_username: CONTACT_CLAIM_OWNER,
+        data_key: dataKey,
+        payload: claimPayload,
+        item_count: 1,
+        updated_at: nowIso
+      })
+    });
+    return { ok: true, claim: claimPayload };
+  } catch (err) {
+    const isConflict = err?.status === 409 || String(err?.code || '') === '23505' || /duplicate/i.test(String(err?.message || ''));
+    if (isConflict) {
+      const existingRows = await supabaseRequest(
+        `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_CLAIM_OWNER)}&data_key=eq.${encodeURIComponent(dataKey)}&select=payload,updated_at&limit=1`
+      ).catch(() => []);
+      const existing = Array.isArray(existingRows) && existingRows[0]?.payload ? existingRows[0].payload : null;
+      return {
+        ok: false,
+        alreadyClaimed: true,
+        claim: existing || { contactKey: String(contactKey), claimedBy: 'Người khác', claimedAt: nowIso }
+      };
+    }
+    throw err;
+  }
+}
+
+export async function supabaseReleaseContactClaim(contactKey) {
+  const dataKey = buildContactClaimDataKey(contactKey);
+  if (!dataKey || !(await isSupabaseConfigured())) return { ok: false };
+  await supabaseRequest(
+    `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_CLAIM_OWNER)}&data_key=eq.${encodeURIComponent(dataKey)}`,
+    { method: 'DELETE' }
+  );
+  return { ok: true };
+}
+
 // ─── MODULE REMOTE CONTROL: DEVICES, REMOTE TASKS & TASK LOGS ─────────────────
 
 /**

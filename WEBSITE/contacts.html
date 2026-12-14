@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070b14">
+  <title>Danh bạ Khách hàng – NTD Agency</title>
+  <script src="web_adapter.js?v=20261214_1050"></script>
+  <script>
+    (function() {
+      var t = localStorage.getItem('ntd_theme') || 'dark';
+      var isDark = t === 'dark' || (!localStorage.getItem('ntd_theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      if (isDark) {
+        document.documentElement.classList.add('ntd-dark-theme');
+        document.documentElement.style.backgroundColor = '#070b14';
+        document.documentElement.style.colorScheme = 'dark';
+        new MutationObserver(function(_, obs) {
+          if (document.body) {
+            document.body.classList.add('ntd-dark-theme');
+            document.body.style.backgroundColor = '#070b14';
+            obs.disconnect();
+          }
+        }).observe(document.documentElement, { childList: true });
+      } else {
+        document.documentElement.classList.remove('ntd-dark-theme');
+        document.documentElement.style.backgroundColor = '#f3f5fa';
+        document.documentElement.style.colorScheme = 'light';
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="sidebar.css?v=20261214_1130">
+  <link rel="stylesheet" href="contacts.css?v=20261214_1225">
+</head>
+<body class="contacts-page ntd-dark-theme">
+  <main class="ct-main">
+    <!-- Header & Quick Actions -->
+    <div class="ct-topbar">
+      <div class="ct-brand">
+        <div class="ct-brand-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+            <circle cx="12" cy="9" r="2.2"></circle>
+            <path d="M9 14c0-1.4 1.3-2.2 3-2.2s3 .8 3 2.2"></path>
+          </svg>
+        </div>
+        <div>
+          <h1>Danh bạ Khách hàng</h1>
+          <p class="ct-sync-subtitle">
+            <span class="ct-pulse-dot" id="ctLiveDot"></span>
+            <span id="ctLastSyncTime">Đang đồng bộ dữ liệu...</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="ct-header-actions">
+        <button type="button" class="ct-btn" id="ctRefreshNowBtn">🔄 Đồng bộ ngay</button>
+        <button type="button" class="ct-btn success" id="ctCopyFilteredPhonesBtn">📋 Copy SĐT đang lọc</button>
+        <button type="button" class="ct-btn primary" id="ctExportExcelBtn">📥 Xuất Excel</button>
+      </div>
+    </div>
+
+    <!-- KPI Summary -->
+    <section class="ct-kpi-grid" aria-label="Thống kê danh bạ">
+      <div class="ct-kpi-card">
+        <div>
+          <div class="ct-kpi-label">Tổng số liên hệ</div>
+          <div class="ct-kpi-value" id="ctKpiTotal" style="color:#38bdf8">0</div>
+          <div class="ct-kpi-sub" id="ctKpiUniquePhones">0 chưa nhận · 0 đã nhận</div>
+        </div>
+        <div class="ct-kpi-icon" style="background:rgba(56,189,248,0.16);color:#38bdf8">📇</div>
+      </div>
+      <div class="ct-kpi-card">
+        <div>
+          <div class="ct-kpi-label">Nhập hôm nay</div>
+          <div class="ct-kpi-value" id="ctKpiToday" style="color:#10b981">0</div>
+          <div class="ct-kpi-sub" id="ctKpiFilteredSub">Đang hiển thị: 0</div>
+        </div>
+        <div class="ct-kpi-icon" style="background:rgba(16,185,129,0.16);color:#10b981">✨</div>
+      </div>
+      <div class="ct-kpi-card">
+        <div>
+          <div class="ct-kpi-label">Người nhập liệu</div>
+          <div class="ct-kpi-value" id="ctKpiContributors" style="color:#f59e0b">0</div>
+          <div class="ct-kpi-sub" id="ctKpiTopContributor">Nhân sự đóng góp</div>
+        </div>
+        <div class="ct-kpi-icon" style="background:rgba(245,158,11,0.16);color:#f59e0b">👥</div>
+      </div>
+      <div class="ct-kpi-card">
+        <div>
+          <div class="ct-kpi-label">Khu vực / Tỉnh thành</div>
+          <div class="ct-kpi-value" id="ctKpiProvinces" style="color:#a855f7">0</div>
+          <div class="ct-kpi-sub">Phân tách tự động từ địa chỉ</div>
+        </div>
+        <div class="ct-kpi-icon" style="background:rgba(168,85,247,0.16);color:#a855f7">📍</div>
+      </div>
+    </section>
+
+    <!-- Filter Panel -->
+    <section class="ct-filter-panel">
+      <div class="ct-chips-row" id="ctContributorChips">
+        <span class="ct-chips-label">Người nhập:</span>
+      </div>
+
+      <div class="ct-controls-grid">
+        <input type="text" class="ct-input ct-filter-search" id="ctSearchInput" placeholder="🔍 Tìm tên, SĐT, địa chỉ, người nhập, người nhận...">
+        <select class="ct-select ct-filter-select" id="ctClaimFilter">
+          <option value="all">🤝 Tất cả nhận data</option>
+          <option value="unclaimed">⬜ Chưa có người nhận</option>
+          <option value="claimed">✅ Đã có người nhận</option>
+          <option value="mine">🙋 Tôi đã nhận</option>
+        </select>
+        <select class="ct-select ct-filter-select" id="ctProvinceFilter">
+          <option value="all">📍 Tất cả khu vực</option>
+        </select>
+        <select class="ct-select ct-filter-select" id="ctCarrierFilter">
+          <option value="all">📶 Tất cả nhà mạng</option>
+        </select>
+        <select class="ct-select ct-filter-select" id="ctSortSelect">
+          <option value="newest">🕒 Mới nhất trước</option>
+          <option value="oldest">📅 Cũ nhất trước</option>
+          <option value="name_asc">🔤 Tên A → Z</option>
+        </select>
+        <input type="date" class="ct-input ct-filter-date" id="ctDateFrom" title="Từ ngày">
+        <input type="date" class="ct-input ct-filter-date" id="ctDateTo" title="Đến ngày">
+        <button type="button" class="ct-btn" id="ctResetFilterBtn">✖ Xóa lọc</button>
+      </div>
+    </section>
+
+    <!-- Contacts Cards Grid -->
+    <section id="ctCardsView" class="ct-cards-grid"></section>
+
+    <div id="ctEmptyState" class="ct-empty" hidden>
+      <div style="font-size:32px;margin-bottom:8px">📭</div>
+      <div style="font-size:15px;font-weight:800;color:var(--ct-text)">Không tìm thấy liên hệ phù hợp</div>
+      <p style="margin:4px 0 0;font-size:13px">Thử bỏ bộ lọc tìm kiếm hoặc bấm "Đồng bộ ngay" để tải lại dữ liệu từ Google Sheet.</p>
+    </div>
+  </main>
+
+  <!-- Contact Detail Modal -->
+  <div class="ct-modal-backdrop" id="ctDetailModal" role="dialog" aria-modal="true">
+    <div class="ct-modal">
+      <div class="ct-modal-head">
+        <div>
+          <h2 id="ctModalName" style="margin:0;font-size:18px;font-weight:900">Chi tiết liên hệ</h2>
+          <div id="ctModalSub" style="font-size:12px;color:var(--ct-muted);margin-top:2px"></div>
+        </div>
+        <button type="button" class="ct-modal-close" id="ctModalCloseBtn">✕</button>
+      </div>
+      <div class="ct-detail-grid" id="ctModalBody"></div>
+      <div class="ct-card-actions" id="ctModalActions"></div>
+    </div>
+  </div>
+
+  <div class="ct-toast" id="ctToast"></div>
+
+  <script type="module" src="contacts.js?v=20261214_1225"></script></script>
+  <script type="module" src="sidebar.js?v=20261214_1130"></script>
+</body>
+</html>

@@ -22,6 +22,7 @@ test('resolveActivePageKey maps HTML routes cleanly', () => {
   assert.equal(resolveActivePageKey('/groups.html'), 'groups');
   assert.equal(resolveActivePageKey('/zalo.html'), 'zalo');
   assert.equal(resolveActivePageKey('/maps.html'), 'maps');
+  assert.equal(resolveActivePageKey('/contacts.html'), 'contacts');
   assert.equal(resolveActivePageKey('/settings.html'), 'settings');
   assert.equal(resolveActivePageKey('/devices.html'), 'devices');
   assert.equal(resolveActivePageKey('/manage.html'), 'manage');
@@ -32,6 +33,7 @@ test('resolveWorkspaceForPage binds module pages and preserves stored workspace 
   assert.equal(resolveWorkspaceForPage('groups', 'data'), 'facebook');
   assert.equal(resolveWorkspaceForPage('zalo', 'facebook'), 'zalo');
   assert.equal(resolveWorkspaceForPage('maps', 'facebook'), 'data');
+  assert.equal(resolveWorkspaceForPage('contacts', 'facebook'), 'data');
 
   assert.equal(resolveWorkspaceForPage('settings', 'zalo'), 'zalo');
   assert.equal(resolveWorkspaceForPage('devices', 'zalo'), 'zalo');
@@ -50,7 +52,7 @@ test('getVisibleNavItems filters per workspace and keeps manage visible to admin
   assert.deepEqual(zaloAdmin.systemKeys, ['settings', 'manage']);
 
   const dataAdmin = getVisibleNavItems('data', true);
-  assert.deepEqual(dataAdmin.primaryKeys, ['maps']);
+  assert.deepEqual(dataAdmin.primaryKeys, ['maps', 'contacts']);
   assert.deepEqual(dataAdmin.systemKeys, ['settings', 'manage']);
 
   const fbMember = getVisibleNavItems('facebook', false);

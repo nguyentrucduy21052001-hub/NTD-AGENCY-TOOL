@@ -90,6 +90,7 @@ if (!activeLicense) {
   const urlWarmup = chrome.runtime?.getURL ? chrome.runtime.getURL('warmup.html') : 'warmup.html';
   const urlFanpages = chrome.runtime?.getURL ? chrome.runtime.getURL('fanpages.html') : 'fanpages.html';
   const urlMaps = chrome.runtime?.getURL ? chrome.runtime.getURL('maps.html') : 'maps.html';
+  const urlContacts = chrome.runtime?.getURL ? chrome.runtime.getURL('contacts.html') : 'contacts.html';
   const urlZalo = chrome.runtime?.getURL ? chrome.runtime.getURL('zalo.html') : 'zalo.html';
   const urlSettings = chrome.runtime?.getURL ? chrome.runtime.getURL('settings.html') : 'settings.html';
   const urlManage = chrome.runtime?.getURL ? chrome.runtime.getURL('manage.html') : 'manage.html';
@@ -244,6 +245,22 @@ if (!activeLicense) {
           <span class="ntd-sb-item-title">Quét data</span>
         </div>
         <span class="ntd-sb-item-badge" id="sbBadgeMaps" style="display:none">0</span>
+      </a>
+
+      <!-- [Data] Danh bạ (Google Sheet Realtime) -->
+      <a href="${urlContacts}" data-page="contacts.html" data-nav-key="contacts" data-workspace="data" class="ntd-sb-item ${activeKey === 'contacts' ? 'active' : ''} ${isItemVisible('contacts') ? '' : 'ntd-sb-hidden'}" id="sbItemContacts" data-tooltip="Danh bạ (Google Sheet Realtime)" ${isItemVisible('contacts') ? '' : 'hidden'} style="display:${isItemVisible('contacts') ? 'flex' : 'none'}">
+        <div class="ntd-sb-item-icon" style="color:#10b981">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+            <circle cx="12" cy="9" r="2"></circle>
+            <path d="M9.5 14c0-1.2 1.1-2 2.5-2s2.5.8 2.5 2"></path>
+          </svg>
+        </div>
+        <div class="ntd-sb-item-content">
+          <span class="ntd-sb-item-title">Danh bạ</span>
+        </div>
+        <span class="ntd-sb-item-badge" id="sbBadgeContacts" style="display:inline-flex;background:rgba(16,185,129,0.16);color:#10b981;border:1px solid rgba(16,185,129,0.35)">Live</span>
       </a>
 
       <!-- Nhóm 2: Hệ thống (Luôn hiển thị ở mọi phân hệ) -->
@@ -781,6 +798,19 @@ if (!activeLicense) {
             badgeGroups.style.display = 'none';
           }
         }
+      }
+
+      // Badge Danh bạ (Google Sheet)
+      const badgeContacts = document.getElementById('sbBadgeContacts');
+      if (badgeContacts) {
+        const cachedCnt = Number(localStorage.getItem('ntd_contacts_cache_count') || 0);
+        if (cachedCnt > 0) {
+          badgeContacts.textContent = `${cachedCnt}`;
+          badgeContacts.title = `${cachedCnt} liên hệ trong Danh bạ Google Sheet`;
+        } else {
+          badgeContacts.textContent = 'Live';
+        }
+        badgeContacts.style.display = 'inline-flex';
       }
 
       // Badge quét số Google Maps

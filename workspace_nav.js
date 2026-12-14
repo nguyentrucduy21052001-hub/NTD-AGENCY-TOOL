@@ -23,10 +23,10 @@ export const WORKSPACES = [
   {
     id: 'data',
     label: 'Data',
-    description: 'Quét số điện thoại & Maps',
+    description: 'Quét data & Danh bạ Google Sheet',
     sectionTitle: 'KHAI THÁC DỮ LIỆU',
     defaultPage: 'maps.html',
-    itemKeys: ['maps']
+    itemKeys: ['maps', 'contacts']
   }
 ];
 
@@ -45,6 +45,7 @@ export function resolveActivePageKey(pathname = '') {
   if (path.includes('fanpage')) return 'fanpages';
   if (path.includes('account')) return 'accounts';
   if (path.includes('map')) return 'maps';
+  if (path.includes('contact')) return 'contacts';
   if (path.includes('zalo')) return 'zalo';
   if (path.includes('setting')) return 'settings';
   if (path.includes('manage')) return 'manage';
