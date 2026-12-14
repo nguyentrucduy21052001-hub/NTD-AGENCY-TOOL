@@ -6759,7 +6759,7 @@ async function performFacebookLogin(m) {
     // ── 1. Xóa sạch session và cookies Facebook hiện có trên trình duyệt ─
     await clearAllFacebookSession();
     broadcastLoginStep('session_cleared');
-    await new Promise(r => setTimeout(r, 700));
+    await new Promise(r => setTimeout(r, 900));
 
     // ── 2. Mở hoặc điều hướng tab tới trang đăng nhập Facebook ─────────
     const loginUrl = 'https://www.facebook.com/login.php';
@@ -6990,8 +6990,8 @@ async function performFacebookLogin(m) {
             }
           }).then(r => r?.[0]?.result).catch(() => '');
 
-          if (errMsg && errMsg.length > 5 && /mật khẩu|password|sai|incorrect|không đúng|tài khoản|account/i.test(errMsg)) {
-            if (createdFreshTab && tabId) await chrome.tabs.remove(tabId).catch(() => {});
+          if (errMsg && errMsg.length > 5 && /(?:sai mật khẩu|mật khẩu không đúng|wrong password|incorrect password|invalid password|không khớp|tài khoản bị khóa|account.*locked|account.*disabled|vô hiệu hóa|không tìm thấy tài khoản|couldn't find|unable to log in)/i.test(errMsg)) {
+            if (m.isBackground && createdFreshTab && tabId) await chrome.tabs.remove(tabId).catch(() => {});
             return { ok: false, error: 'Facebook báo lỗi: ' + errMsg.slice(0, 200) };
           }
         }
@@ -6999,11 +6999,11 @@ async function performFacebookLogin(m) {
     }
 
     if (!cUser) {
-      if (createdFreshTab && tabId) await chrome.tabs.remove(tabId).catch(() => {});
+      if (m.isBackground && createdFreshTab && tabId) await chrome.tabs.remove(tabId).catch(() => {});
       if (notified2FA) {
-        return { ok: false, error: 'Hết thời gian chờ xác minh 2FA. Vui lòng kiểm tra lại mã 2FA của VIA.' };
+        return { ok: false, error: 'Hết thời gian chờ xác minh 2FA. Tab Facebook vẫn giữ mở để bạn nhập tay hoặc kiểm tra lại mã 2FA.' };
       }
-      return { ok: false, error: 'Đăng nhập quá thời gian — không lấy được cookies phiên. Vui lòng kiểm tra lại email/mật khẩu.' };
+      return { ok: false, error: 'Đăng nhập quá thời gian — chưa lấy được cookies phiên (nếu tab Facebook đã vào được, bấm "⚡ Tab Facebook đã đăng nhập? Bấm lấy Cookie ngay").' };
     }
 
     // Đợi thêm 1s để các cookie phiên (xs, fr, datr, sb...) ghi đầy đủ
@@ -7055,12 +7055,14 @@ async function performFacebookLogin(m) {
       const accList = Array.isArray(accounts) ? accounts : [];
       const cleanEmail = String(m.email || '').trim().toLowerCase();
       const cleanCUser = String(cUser.value || '').trim();
-      const existingIdx = accList.findIndex(a =>
-        a && a.type !== 'fanpage' && (
-          (cleanCUser && String(a.fbId || '').trim() === cleanCUser) ||
-          (cleanEmail && String(a.email || '').trim().toLowerCase() === cleanEmail)
-        )
-      );
+      const existingIdx = accList.findIndex(a => {
+        if (!a || a.type === 'fanpage') return false;
+        const aFbId = String(a.fbId || '').trim() || ((a.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || '');
+        if (cleanCUser && aFbId && aFbId === cleanCUser) return true;
+        if (cleanEmail && String(a.email || '').trim().toLowerCase() === cleanEmail) return true;
+        return false;
+      });
+      const nowTs = Date.now();
       if (existingIdx >= 0) {
         const cur = accList[existingIdx];
         if (m.accountName) cur.name = m.accountName;
@@ -7076,7 +7078,9 @@ async function performFacebookLogin(m) {
         cur.type = 'personal';
         cur.status = 'active';
         cur.errorMsg = null;
-        cur.lastCookieSync = Date.now();
+        cur.lastCookieSync = nowTs;
+        cur.addedAt = cur.addedAt || nowTs;
+        cur.readdedAt = nowTs;
         savedAccountId = cur.id;
       } else {
         const newAcc = {
@@ -7095,7 +7099,9 @@ async function performFacebookLogin(m) {
           fbId: cleanCUser,
           status: 'active',
           errorMsg: null,
-          lastCookieSync: Date.now()
+          lastCookieSync: nowTs,
+          addedAt: nowTs,
+          readdedAt: nowTs
         };
         accList.push(newAcc);
         savedAccountId = newAcc.id;
@@ -7285,7 +7291,7 @@ function handleRuntimeMessage(m, sender, reply) {
   if (m.type === 'SYNC_DATA_TO_EXTENSION') {
     (async () => {
       try {
-        await applySyncDataToExtension(m.data, Boolean(m.allowClearLicense));
+        await applySyncDataToExtension(m.data, Boolean(m.allowClearLicense), { allowReduce: Boolean(m.allowReduce) });
         reply({ ok: true });
       } catch (e) {
         reply({ ok: false, error: e.message });
@@ -9653,15 +9659,83 @@ async function buildExtensionStateResponse() {
   return { ok: true, workerVersion: WORKER_VERSION, campaigns, coordinator, dailyPostStats, scheduledPostJobs, accounts, accountGroupsList, fbNotifications, fbNotifyScanStatus };
 }
 
-async function applySyncDataToExtension(requestData, allowClearLicense = false) {
+function extractAccountIdentityKeys(acc) {
+  if (!acc || typeof acc !== 'object') return [];
+  const keys = [];
+  if (acc.id) keys.push(`id:${String(acc.id).trim()}`);
+  const isPage = acc.type === 'fanpage';
+  let fbId = String(acc.pageId || acc.fbId || acc.cUser || acc.uid || '').trim();
+  if (!fbId && !isPage && typeof acc.cookies === 'string') {
+    const m = acc.cookies.match(/(?:^|;\s*)c_user=(\d+)/);
+    if (m && m[1]) fbId = m[1].trim();
+  }
+  if (fbId && fbId !== '0') keys.push(`${isPage ? 'pg' : 'fb'}:${fbId}`);
+  if (!isPage) {
+    const email = String(acc.email || '').trim().toLowerCase();
+    if (email) keys.push(`em:${email}`);
+  }
+  return keys;
+}
+
+function isAccountRemovedByTombstone(acc, tombstones) {
+  if (!acc || !tombstones || typeof tombstones !== 'object') return false;
+  const checkKeys = [];
+  if (acc.id) checkKeys.push(`id_${String(acc.id).trim()}`);
+  const isPage = acc.type === 'fanpage';
+  let fbId = String(acc.pageId || acc.fbId || acc.cUser || acc.uid || '').trim();
+  if (!fbId && !isPage && typeof acc.cookies === 'string') {
+    const m = acc.cookies.match(/(?:^|;\s*)c_user=(\d+)/);
+    if (m && m[1]) fbId = m[1].trim();
+  }
+  if (fbId && fbId !== '0') checkKeys.push(isPage ? `page_${fbId}` : `fb_${fbId}`);
+  if (!isPage) {
+    const email = String(acc.email || '').trim().toLowerCase();
+    if (email) checkKeys.push(`em_${email}`);
+  }
+  let latestDel = 0;
+  for (const k of checkKeys) {
+    const ts = Number(tombstones[k]) || 0;
+    if (ts > latestDel) latestDel = ts;
+  }
+  if (latestDel <= 0) return false;
+  const addedAt = Number(acc.readdedAt || acc.addedAt || 0);
+  return addedAt <= latestDel;
+}
+
+async function applySyncDataToExtension(requestData, allowClearLicense = false, options = {}) {
   if (!requestData || typeof requestData !== 'object') return;
   const sanitized = { ...requestData };
+  const allowReduce = Boolean(options?.allowReduce || requestData?.allowReduce);
   if ('license' in sanitized && !sanitized.license && !allowClearLicense) {
     delete sanitized.license;
   }
   if (Array.isArray(sanitized.accounts)) {
-    const { accounts: existingAccounts = [] } = await chrome.storage.local.get('accounts');
-    sanitized.accounts = mergeIncomingAccountsWithExistingRateLimit(sanitized.accounts, existingAccounts);
+    const stored = await chrome.storage.local.get(['accounts', 'deletedAccounts']);
+    const existingAccounts = Array.isArray(stored.accounts) ? stored.accounts : [];
+    const mergedTombstones = {
+      ...(stored.deletedAccounts && typeof stored.deletedAccounts === 'object' ? stored.deletedAccounts : {}),
+      ...(sanitized.deletedAccounts && typeof sanitized.deletedAccounts === 'object' ? sanitized.deletedAccounts : {})
+    };
+    if (Object.keys(mergedTombstones).length > 0) {
+      sanitized.deletedAccounts = mergedTombstones;
+    }
+
+    let nextAccounts = mergeIncomingAccountsWithExistingRateLimit(sanitized.accounts, existingAccounts);
+    if (!allowReduce && existingAccounts.length > 0) {
+      const seenKeys = new Set();
+      for (const a of nextAccounts) {
+        for (const k of extractAccountIdentityKeys(a)) seenKeys.add(k);
+      }
+      for (const ex of existingAccounts) {
+        if (!ex || typeof ex !== 'object') continue;
+        const exKeys = extractAccountIdentityKeys(ex);
+        if (exKeys.some(k => seenKeys.has(k))) continue;
+        if (isAccountRemovedByTombstone(ex, mergedTombstones)) continue;
+        for (const k of exKeys) seenKeys.add(k);
+        nextAccounts.push(ex);
+      }
+    }
+    sanitized.accounts = nextAccounts;
     const hasRestrictedInMerged = sanitized.accounts.some(a => a?.accountGroup === 'Acc nuôi' || isAccountRateLimitActive(a));
     if (hasRestrictedInMerged) {
       const baseGroups = Array.isArray(sanitized.accountGroupsList)
@@ -9779,7 +9853,7 @@ chrome.runtime.onMessageExternal?.addListener((request, sender, sendResponse) =>
   if (request?.type === 'SYNC_DATA_TO_EXTENSION') {
     (async () => {
       try {
-        await applySyncDataToExtension(request.data, Boolean(request.allowClearLicense));
+        await applySyncDataToExtension(request.data, Boolean(request.allowClearLicense), { allowReduce: Boolean(request.allowReduce) });
         sendResponse({ ok: true });
       } catch (e) {
         sendResponse({ ok: false, error: e.message });

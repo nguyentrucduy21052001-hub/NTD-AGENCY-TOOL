@@ -1177,10 +1177,14 @@ if (!activeLicense) {
           (oldAccs && newAccs && newAccs.length < oldAccs.length)
         );
 
+        const hasNewDeletedTombstones = Boolean(
+          changes.deletedAccounts &&
+          Object.keys(changes.deletedAccounts.newValue || {}).length > Object.keys(changes.deletedAccounts.oldValue || {}).length
+        );
         if (isAccountReduced) {
           if (_telemetryTimer) clearTimeout(_telemetryTimer);
-          reportUserActivity(true, { allowZeroAccountCounts: true }).catch(() => { });
-          if (!_applyingRemoteSupabaseSync) {
+          reportUserActivity(true, { allowZeroAccountCounts: hasNewDeletedTombstones || (newAccs && newAccs.length === 0 && hasNewDeletedTombstones) }).catch(() => { });
+          if (!_applyingRemoteSupabaseSync && hasNewDeletedTombstones) {
             _pendingAllowReduceAccounts = true;
             _pendingCloudSyncKeys.add('accounts');
             _pendingCloudSyncKeys.add('deletedAccounts');

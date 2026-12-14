@@ -131,7 +131,7 @@
       const inDialog = Boolean(el.closest('[role="dialog"], [data-testid*="cookie"]'));
       const t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').toLowerCase().trim();
       if (t === 'lúc khác' || t === 'not now') return true;
-      if (inDialog && (t === 'đóng' || t === 'close' || t.includes('từ chối cookie') || t.includes('decline optional cookies') || t.includes('allow all cookies') || t.includes('cho phép tất cả cookie'))) {
+      if (inDialog && (t === 'đóng' || t === 'close' || t.includes('từ chối cookie') || t.includes('chỉ cho phép cookie') || t.includes('cho phép tất cả cookie') || t.includes('chấp nhận tất cả') || t.includes('decline optional cookies') || t.includes('only allow essential cookies') || t.includes('allow all cookies') || t.includes('accept all'))) {
         return true;
       }
       return false;
@@ -466,14 +466,29 @@
         );
 
         if (!input) {
-          // Thử tìm nút chuyển sang phương thức "Ứng dụng xác thực" nếu đang ở màn hình khác
-          const switchMethodBtn = [...document.querySelectorAll('button, [role="button"], a')].filter(visible).find(el => {
+          // Thử chọn "Ứng dụng xác thực" hoặc bấm "Thử cách khác" nếu đang ở màn hình xác minh qua thiết bị khác
+          const clickableEls = [...document.querySelectorAll('button, [role="button"], [role="radio"], label, a')].filter(isVisibleElement);
+          const authAppOption = clickableEls.find(el => {
             const t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').toLowerCase().trim();
-            return /thử cách khác|try another way|cách khác để xác thực|another way to authenticate|ứng dụng xác thực|authentication app|trình tạo mã|code generator/i.test(t);
+            return /ứng dụng xác thực|authentication app|trình tạo mã|code generator/i.test(t) && t.length < 120;
           });
-          if (switchMethodBtn) {
-            try { clickElementReliably(switchMethodBtn); } catch (_) {}
-            await delay(600);
+          if (authAppOption) {
+            try { clickElementReliably(authAppOption); } catch (_) {}
+            await delay(400);
+            const contBtn = clickableEls.find(el => /^(?:tiếp tục|continue|next|tiếp)$/i.test((el.innerText || el.textContent || el.getAttribute('aria-label') || '').trim()));
+            if (contBtn) {
+              try { clickElementReliably(contBtn); } catch (_) {}
+              await delay(700);
+            }
+          } else {
+            const switchMethodBtn = clickableEls.find(el => {
+              const t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').toLowerCase().trim();
+              return /thử cách khác|try another way|cách khác để xác thực|another way to authenticate/i.test(t);
+            });
+            if (switchMethodBtn) {
+              try { clickElementReliably(switchMethodBtn); } catch (_) {}
+              await delay(700);
+            }
           }
         }
 

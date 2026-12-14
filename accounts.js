@@ -24,7 +24,7 @@ import {
   normalizeProxyString,
   mergeIsolatedAccountsFromSource
 } from './core.js';
-import { recordAccountDiffTombstones } from './supabase.js?v=20261126_1635';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261214_2045';
 
 const $ = id => document.getElementById(id);
 
@@ -235,28 +235,49 @@ async function loadAccounts() {
   return finalAccounts;
 }
 let _saveAccountsCloudSyncTimer = null;
-async function saveAccounts(accounts) {
+let _saveAccountsPendingAllowReduce = false;
+async function saveAccounts(accounts, { allowReduce = false } = {}) {
+  const incomingList = Array.isArray(accounts) ? accounts : [];
   const prevAccounts = await loadAccounts().catch(() => []);
-  const { deletedAccounts } = await recordAccountDiffTombstones(prevAccounts, accounts).catch(() => ({ deletedAccounts: undefined }));
-  await chrome.storage.local.set({ accounts });
+  let finalAccounts = incomingList;
+  let deletedAccounts;
+
+  if (allowReduce) {
+    const res = await recordAccountDiffTombstones(prevAccounts, incomingList).catch(() => ({ deletedAccounts: undefined }));
+    deletedAccounts = res?.deletedAccounts;
+  } else {
+    const { deletedAccounts: storedTombstones = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
+    // Khi không phải thao tác xóa chủ đích: gộp lại với danh sách mới nhất đang có trong storage để tránh ghi đè mất nick do race-condition
+    finalAccounts = applyAccountDeletionTombstones(
+      mergeAccountLists(incomingList, prevAccounts, false),
+      storedTombstones
+    );
+  }
+
+  await chrome.storage.local.set({ accounts: finalAccounts });
   const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
   if (isWebPlatform && window.chrome?.runtime?.sendToExtension) {
     try {
       await window.chrome.runtime.sendToExtension({
         type: 'SYNC_DATA_TO_EXTENSION',
+        allowReduce: Boolean(allowReduce),
         data: {
-          accounts,
+          accounts: finalAccounts,
           ...(deletedAccounts ? { deletedAccounts } : {})
         }
       });
     } catch (_) {}
   }
   // Tự động đồng bộ ngay lên Cloud sau khi lưu tài khoản (debounce 1.5s)
+  if (allowReduce) _saveAccountsPendingAllowReduce = true;
   if (_saveAccountsCloudSyncTimer) clearTimeout(_saveAccountsCloudSyncTimer);
   _saveAccountsCloudSyncTimer = setTimeout(() => {
+    const shouldAllowReduce = _saveAccountsPendingAllowReduce;
     _saveAccountsCloudSyncTimer = null;
-    syncAccountsToCloudImmediately(accounts).catch(() => {});
+    _saveAccountsPendingAllowReduce = false;
+    syncAccountsToCloudImmediately(finalAccounts, { allowReduce: shouldAllowReduce }).catch(() => {});
   }, 1500);
+  return finalAccounts;
 }
 
 // ── Account Groups (Nhóm tài khoản) State & Helpers ───────────────────────────
@@ -440,13 +461,16 @@ async function getCurrentFacebookSession() {
     }
   }
 
-  const cUser = extCUser || cookieMap.get('c_user')?.value || '';
-  const cookieStr = extCookieStr || [...cookieMap.values()].map(c => `${c.name}=${c.value}`).join('; ');
+  const parsedSess = parseUniversalCookies(cookieStr);
+  const cUser = extCUser || cookieMap.get('c_user')?.value || parsedSess['c_user'] || '';
+  const xs = cookieMap.get('xs')?.value || parsedSess['xs'] || '';
 
   return {
     cUser,
+    xs,
     cookieStr,
-    hasSession: Boolean(cUser && cookieStr)
+    hasSession: Boolean(cUser && cookieStr),
+    hasAuthSession: Boolean(cUser && xs && cookieStr)
   };
 }
 
@@ -463,14 +487,17 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
   const cleanMessengerPin = normalizeMessengerPin(messengerPin);
 
   // CHỈ tìm trong tài khoản cá nhân (a.type !== 'fanpage') để tuyệt đối không lưu đè vào bản ghi Fanpage bị ẩn!
-  const existingIdx = accounts.findIndex(a =>
-    a && a.type !== 'fanpage' && (
+  const existingIdx = accounts.findIndex(a => {
+    if (!a || a.type === 'fanpage') return false;
+    const accFbId = String(a.fbId || '').trim() || parseUniversalCookies(a.cookies || '')['c_user'] || '';
+    return Boolean(
       (cleanAccId && a.id === cleanAccId) ||
-      (cleanCUser && a.fbId && String(a.fbId).trim() === cleanCUser) ||
+      (cleanCUser && accFbId && accFbId === cleanCUser) ||
       (cleanEmail && a.email && a.email.trim().toLowerCase() === cleanEmail)
-    )
-  );
+    );
+  });
   const isExisting = existingIdx >= 0;
+  const nowTs = Date.now();
 
   if (isExisting) {
     const cur = accounts[existingIdx];
@@ -487,10 +514,12 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
     if (cleanAccGroup) cur.accountGroup = cleanAccGroup;
     cur.status = 'active';
     cur.errorMsg = null;
-    cur.lastCookieSync = Date.now();
+    cur.lastCookieSync = nowTs;
+    cur.addedAt = cur.addedAt || nowTs;
+    cur.readdedAt = nowTs;
     if (groups) cur.groups = groups;
-    await saveAccounts(accounts);
-    syncAccountsToCloudImmediately(accounts).catch(() => {});
+    const savedList = await saveAccounts(accounts, { allowReduce: false });
+    syncAccountsToCloudImmediately(savedList, { allowReduce: false }).catch(() => {});
     if (cleanAccGroup) {
       loadAccountGroupsList().then(list => {
         if (!list.includes(cleanAccGroup)) saveAccountGroupsList([...list, cleanAccGroup]);
@@ -515,11 +544,13 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
       fbId: cleanCUser || '',
       status: 'active',
       errorMsg: null,
-      lastCookieSync: Date.now()
+      lastCookieSync: nowTs,
+      addedAt: nowTs,
+      readdedAt: nowTs
     };
     accounts.push(newAcc);
-    await saveAccounts(accounts);
-    syncAccountsToCloudImmediately(accounts).catch(() => {});
+    const savedList = await saveAccounts(accounts, { allowReduce: false });
+    syncAccountsToCloudImmediately(savedList, { allowReduce: false }).catch(() => {});
     if (cleanAccGroup) {
       loadAccountGroupsList().then(list => {
         if (!list.includes(cleanAccGroup)) saveAccountGroupsList([...list, cleanAccGroup]);
@@ -531,6 +562,7 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
 
 // ── Add account via PASSWORD ──────────────────────────────────────────────────
 $('loginBtn').onclick = async () => {
+  if ($('loginBtn').disabled) return;
   const name   = $('accName').value.trim();
   const email  = $('fbEmail').value.trim();
   const pass   = $('fbPass').value;
@@ -570,6 +602,7 @@ $('loginBtn').onclick = async () => {
   setStep('step1', 'active');
 
   let isDone = false;
+  let loginCmdSettled = false;
   let pollInterval = null;
   const loginStartedAt = Date.now();
   const flowState = {
@@ -686,7 +719,7 @@ $('loginBtn').onclick = async () => {
     };
   }
 
-  // Vòng quét cookie dự phòng (CHỈ chấp nhận cookie mới SAU KHI phiên nick cũ đã bị xóa sạch)
+  // Vòng quét cookie dự phòng (CHỈ chấp nhận cookie mới SAU KHI phiên nick cũ đã bị xóa sạch và đã có đủ c_user + xs)
   pollInterval = setInterval(async () => {
     if (isDone) return;
     try {
@@ -696,6 +729,7 @@ $('loginBtn').onclick = async () => {
         flowState.sessionClearedSeen = true;
         return;
       }
+      if (!sess.hasAuthSession) return;
       const curCUser = String(sess.cUser || '').trim();
       const elapsed = Date.now() - loginStartedAt;
       const isDifferentUser = Boolean(preLoginCUser && curCUser && curCUser !== preLoginCUser);
@@ -704,11 +738,14 @@ $('loginBtn').onclick = async () => {
       if (!flowState.sessionClearedSeen && !isDifferentUser) {
         return;
       }
+      // Nếu DO_LOGIN vẫn đang chạy bước lấy token & cookies đầy đủ (<12s), ưu tiên đợi DO_LOGIN trả kết quả hoàn chỉnh
+      if (!loginCmdSettled && elapsed < 12000) {
+        return;
+      }
       // Nếu là cùng UID cũ đăng nhập lại, chỉ chấp nhận sau khi đã qua bước xóa phiên + gửi form (ít nhất 4s)
       if (!isDifferentUser && (!flowState.loginSubmittedSeen || elapsed < 4000)) {
         return;
       }
-      // Chờ thêm ít nhất 3.5s để DO_LOGIN ưu tiên trả về đầy đủ cả Token + Cookies sạch từ worker
       if (elapsed < 3500) return;
 
       await finishLoginSuccessfully(sess.cookieStr, curCUser);
@@ -729,6 +766,8 @@ $('loginBtn').onclick = async () => {
       autoSaveNewAccount: true,
       keepSession: true,
       openFacebookTab: true
+    }).finally(() => {
+      loginCmdSettled = true;
     });
 
     // Dù timeoutGuard có chạm ngưỡng trước, nếu DO_LOGIN hoàn tất trễ hơn vẫn tự động lưu nick mới!
@@ -749,11 +788,11 @@ $('loginBtn').onclick = async () => {
 
     // Nếu lệnh DO_LOGIN kết thúc hoặc timeout nhưng chưa xong:
     if (!isDone) {
-      // Quét session 1 lần nữa (CHỈ lấy nếu phiên cũ đã được xóa hoặc là UID khác)
+      // Quét session 1 lần nữa (CHỈ lấy nếu phiên cũ đã được xóa hoặc là UID khác và đủ c_user + xs)
       const finalSess = await getCurrentFacebookSession();
       const finalCUser = String(finalSess.cUser || '').trim();
       const canUseFinalSess = Boolean(
-        finalSess.hasSession &&
+        finalSess.hasAuthSession &&
         (flowState.sessionClearedSeen || (preLoginCUser && finalCUser && finalCUser !== preLoginCUser))
       );
       if (canUseFinalSess) {
@@ -778,6 +817,7 @@ $('loginBtn').onclick = async () => {
         await saveAccounts(accounts);
       } else {
         const detectedFbId = email.match(/^\d+$/) ? email : '';
+        const nowDraftTs = Date.now();
         accounts.push({
           id: crypto.randomUUID(),
           type: 'personal',
@@ -793,11 +833,13 @@ $('loginBtn').onclick = async () => {
           accountGroup: accountGroup || '',
           addedVia: twoFactor ? 'via' : 'password',
           fbId: detectedFbId,
-          lastCookieSync: Date.now()
+          lastCookieSync: nowDraftTs,
+          addedAt: nowDraftTs,
+          readdedAt: nowDraftTs
         });
         await saveAccounts(accounts);
       }
-      syncAccountsToCloudImmediately(accounts).catch(() => {});
+      syncAccountsToCloudImmediately(accounts, { allowReduce: false }).catch(() => {});
 
       // Giữ bảng chờ & vòng quét mở để user hoàn tất đăng nhập thủ công là tự bắt cookie ngay
       setStep('step1', 'done');
@@ -1131,11 +1173,13 @@ $('addCookieBtn').onclick = async () => {
     // Kiểm tra xem tài khoản này đã có trong danh sách chưa (CHỈ khớp trong nick cá nhân, không đụng Fanpage)
     const existingIdx = accounts.findIndex(a => {
       if (!a || a.type === 'fanpage') return false;
-      if (cUser && a.fbId && String(a.fbId).trim() === String(cUser).trim()) return true;
+      const accFbId = String(a.fbId || '').trim() || parseUniversalCookies(a.cookies || '')['c_user'] || '';
+      if (cUser && accFbId && accFbId === String(cUser).trim()) return true;
       if (parsed.email && a.email && a.email.toLowerCase() === parsed.email.toLowerCase()) return true;
       return false;
     });
 
+    const nowCookieTs = Date.now();
     let accId;
     if (existingIdx >= 0) {
       accounts[existingIdx].type = 'personal';
@@ -1148,12 +1192,14 @@ $('addCookieBtn').onclick = async () => {
       if (normalizedProxy !== null) accounts[existingIdx].proxy = normalizedProxy;
       if (cUser) accounts[existingIdx].fbId = cUser;
       if (cUser || parsed.email) accounts[existingIdx].email = cUser || parsed.email || accounts[existingIdx].email;
-      accounts[existingIdx].lastCookieSync = Date.now();
+      accounts[existingIdx].lastCookieSync = nowCookieTs;
+      accounts[existingIdx].addedAt = accounts[existingIdx].addedAt || nowCookieTs;
+      accounts[existingIdx].readdedAt = nowCookieTs;
       if (groups) accounts[existingIdx].groups = groups;
       if (accountGroup) accounts[existingIdx].accountGroup = accountGroup;
       accId = accounts[existingIdx].id;
-      await saveAccounts(accounts);
-      syncAccountsToCloudImmediately(accounts).catch(() => {});
+      const savedList = await saveAccounts(accounts, { allowReduce: false });
+      syncAccountsToCloudImmediately(savedList, { allowReduce: false }).catch(() => {});
       if (accountGroup) {
         loadAccountGroupsList().then(list => {
           if (!list.includes(accountGroup)) saveAccountGroupsList([...list, accountGroup]);
@@ -1177,10 +1223,12 @@ $('addCookieBtn').onclick = async () => {
         accountGroup: accountGroup || '',
         addedVia: (password && twoFactor) ? 'via' : (token ? 'token' : 'cookies'),
         fbId: cUser || '',
-        lastCookieSync: Date.now()
+        lastCookieSync: nowCookieTs,
+        addedAt: nowCookieTs,
+        readdedAt: nowCookieTs
       });
-      await saveAccounts(accounts);
-      syncAccountsToCloudImmediately(accounts).catch(() => {});
+      const savedList = await saveAccounts(accounts, { allowReduce: false });
+      syncAccountsToCloudImmediately(savedList, { allowReduce: false }).catch(() => {});
       if (accountGroup) {
         loadAccountGroupsList().then(list => {
           if (!list.includes(accountGroup)) saveAccountGroupsList([...list, accountGroup]);
@@ -2086,12 +2134,12 @@ async function render() {
       const acc = accs.find(a => a.id === id);
       if (!acc || !confirm(`Xóa tài khoản "${acc.name}"?`)) return;
       const remaining = accs.filter(a => a.id !== id);
-      await saveAccounts(remaining);
+      await saveAccounts(remaining, { allowReduce: true });
       const { campaigns } = await chrome.storage.local.get('campaigns');
       if (campaigns?.[id]) { delete campaigns[id]; await chrome.storage.local.set({ campaigns }); }
       msg('Đã xóa tài khoản.');
       render();
-      await syncAccountsToCloudImmediately(remaining);
+      await syncAccountsToCloudImmediately(remaining, { allowReduce: true });
     };
   });
 
@@ -2216,8 +2264,8 @@ async function render() {
   }
 }
 
-// ── Đồng bộ danh sách tài khoản ngay lập tức lên Supabase khi thêm/xóa ───────
-async function syncAccountsToCloudImmediately(remainingAccs) {
+// ── Đồng bộ danh sách tài khoản ngay lập tức lên Supabase khi thêm/sửa/xóa ───────
+async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = false } = {}) {
   try {
     if (_saveAccountsCloudSyncTimer) {
       clearTimeout(_saveAccountsCloudSyncTimer);
@@ -2237,11 +2285,11 @@ async function syncAccountsToCloudImmediately(remainingAccs) {
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261126_1635');
+    const sb = await import('./supabase.js?v=20261214_2045');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
       await sb.pushLocalChangesToSupabase(username, ['accounts', 'deletedAccounts'], {
-        allowReduce: true,
+        allowReduce: Boolean(allowReduce),
         accounts: remainingAccs,
         ...(deletedAccounts ? { deletedAccounts } : {})
       });
@@ -2261,7 +2309,7 @@ async function syncAccountsToCloudImmediately(remainingAccs) {
         fb_count: fbCount,
         acc_nuoi_count: accNuoiCount,
         fanpage_count: fanpageCount,
-        forceZeroAccountCounts: true
+        forceZeroAccountCounts: Boolean(allowReduce)
       });
     }
 
@@ -2290,13 +2338,13 @@ if (clearAllAccountsBtn) {
       return;
     }
     const remaining = accs.filter(a => a.type === 'fanpage');
-    await saveAccounts(remaining);
+    await saveAccounts(remaining, { allowReduce: true });
     const { campaigns = {} } = await chrome.storage.local.get('campaigns');
     personal.forEach(p => { if (campaigns[p.id]) delete campaigns[p.id]; });
     await chrome.storage.local.set({ campaigns });
     msg('✅ Đã xóa toàn bộ nick Facebook cá nhân! Hệ thống đã cập nhật số lượng về 0.', 'ok');
     render();
-    await syncAccountsToCloudImmediately(remaining);
+    await syncAccountsToCloudImmediately(remaining, { allowReduce: true });
   };
 }
 
@@ -2310,13 +2358,18 @@ async function syncExtensionRateLimitIntoLocal() {
   try {
     const extState = await window.chrome.runtime.sendToExtension({ type: 'GET_STATE', probe: true, timeoutMs: 2500 });
     if (!extState?.ok || !Array.isArray(extState.accounts) || extState.accounts.length === 0) return false;
-    const { accounts = [], accountGroupsList = [] } = await chrome.storage.local.get(['accounts', 'accountGroupsList']);
-    const { changed, accounts: mergedAccounts } = mergeIsolatedAccountsFromSource(accounts, extState.accounts);
+    const { accounts = [], accountGroupsList = [], deletedAccounts = {} } = await chrome.storage.local.get(['accounts', 'accountGroupsList', 'deletedAccounts']);
+    const mergedWithExt = applyAccountDeletionTombstones(
+      mergeAccountLists(accounts, extState.accounts, false),
+      deletedAccounts
+    );
+    const { changed: rlChanged, accounts: mergedAccounts } = mergeIsolatedAccountsFromSource(mergedWithExt, extState.accounts);
+    const changed = rlChanged || mergedAccounts.length !== accounts.length;
     if (!changed) return false;
     const cleanGroups = Array.isArray(accountGroupsList) ? [...accountGroupsList] : [];
-    if (!cleanGroups.includes('Acc nuôi')) cleanGroups.push('Acc nuôi');
+    if (mergedAccounts.some(a => a?.accountGroup === 'Acc nuôi') && !cleanGroups.includes('Acc nuôi')) cleanGroups.push('Acc nuôi');
     await chrome.storage.local.set({ accounts: mergedAccounts, accountGroupsList: cleanGroups });
-    syncAccountsToCloudImmediately(mergedAccounts).catch(() => {});
+    syncAccountsToCloudImmediately(mergedAccounts, { allowReduce: false }).catch(() => {});
     return true;
   } catch (_) {
     return false;
@@ -2339,12 +2392,14 @@ chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
 (async () => {
   try {
     const extUpdated = await syncExtensionRateLimitIntoLocal();
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261126_1635');
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261214_2045');
     const username = await getActiveSyncUsername();
+    let cloudChanged = false;
     if (username) {
-      await hydrateLocalFromSupabase(username, { force: false });
+      const hRes = await hydrateLocalFromSupabase(username, { force: false });
+      cloudChanged = Boolean(hRes?.changed);
     }
-    if (extUpdated) await render();
+    if (extUpdated || cloudChanged) await render();
   } catch (_) {}
 })();
 
@@ -2362,7 +2417,7 @@ if (forceSyncBtn) {
       // 2. Kéo và gộp tài khoản từ Supabase Cloud về máy (force: true)
       let cloudRes = null;
       try {
-        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261126_1635');
+        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261214_2045');
         const username = await getActiveSyncUsername();
         if (username) {
           cloudRes = await hydrateLocalFromSupabase(username, { force: true });

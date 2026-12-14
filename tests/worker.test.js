@@ -488,3 +488,37 @@ test('RESULT with errorCode 368 or Vietnamese feature block phrase isolates into
 
   await send('STOP_ALL');
 });
+
+test('non-delete SYNC_DATA_TO_EXTENSION preserves existing accounts unless tombstoned or allowReduce is set', async () => {
+  resetMockState();
+  data.accounts = [
+    { id: 'acc_keep', name: 'Nick Existing', type: 'personal', fbId: '1000111', cookies: 'c_user=1000111; xs=ok', addedAt: 1000 },
+    { id: 'acc_old_del', name: 'Nick Deleted', type: 'personal', fbId: '1000222', cookies: 'c_user=1000222; xs=ok', addedAt: 1000 }
+  ];
+
+  // Stale push missing acc_keep (without allowReduce/tombstone) must NOT drop acc_keep
+  await send('SYNC_DATA_TO_EXTENSION', {
+    data: {
+      accounts: [
+        { id: 'acc_new', name: 'Nick Newly Added', type: 'personal', fbId: '1000333', cookies: 'c_user=1000333; xs=ok', addedAt: 2000 }
+      ]
+    }
+  });
+  assert.equal(data.accounts.length, 3);
+  assert.ok(data.accounts.some(a => a.id === 'acc_keep'));
+  assert.ok(data.accounts.some(a => a.id === 'acc_new'));
+
+  // Explicit deletion with deletedAccounts removes acc_old_del while keeping acc_keep & acc_new
+  const delTs = Date.now();
+  await send('SYNC_DATA_TO_EXTENSION', {
+    data: {
+      accounts: [
+        { id: 'acc_new', name: 'Nick Newly Added', type: 'personal', fbId: '1000333', cookies: 'c_user=1000333; xs=ok', addedAt: 2000 }
+      ],
+      deletedAccounts: { id_acc_old_del: delTs, fb_1000222: delTs }
+    }
+  });
+  assert.equal(data.accounts.some(a => a.id === 'acc_old_del'), false);
+  assert.ok(data.accounts.some(a => a.id === 'acc_keep'));
+  assert.ok(data.accounts.some(a => a.id === 'acc_new'));
+});
