@@ -43,7 +43,7 @@ test('resolveWorkspaceForPage binds module pages and preserves stored workspace 
 
 test('getVisibleNavItems filters per workspace and keeps manage visible to admin across all 3 workspaces', () => {
   const fbAdmin = getVisibleNavItems('facebook', true);
-  assert.deepEqual(fbAdmin.primaryKeys, ['panel', 'accounts', 'warmup', 'fanpages', 'groups']);
+  assert.deepEqual(fbAdmin.primaryKeys, ['panel', 'accounts', 'warmup', 'fanpages', 'groups', 'notifications']);
   assert.equal(fbAdmin.primaryKeys.includes('devices'), false);
   assert.deepEqual(fbAdmin.systemKeys, ['settings', 'manage']);
 

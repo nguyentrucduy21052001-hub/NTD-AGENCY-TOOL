@@ -157,6 +157,7 @@ function setupZaloAndPowerEvents() {
       const notifyFbDone = $('zaloNotifyFbDone').checked;
       const notifyFbStopped = $('zaloNotifyFbStopped') ? $('zaloNotifyFbStopped').checked : true;
       const notifyFbError = $('zaloNotifyFbError').checked;
+      const notifyFbInteractions = $('zaloNotifyFbInteractions') ? $('zaloNotifyFbInteractions').checked : true;
       const notifyMaps = $('zaloNotifyMaps').checked;
       const keepAwake = $('keepAwake').checked;
 
@@ -167,6 +168,7 @@ function setupZaloAndPowerEvents() {
         notifyFbDone,
         notifyFbStopped,
         notifyFbError,
+        notifyFbInteractions,
         notifyMaps,
         keepAwake
       });
@@ -209,6 +211,7 @@ function setupZaloAndPowerEvents() {
         notifyFbDone: $('zaloNotifyFbDone').checked,
         notifyFbStopped: $('zaloNotifyFbStopped') ? $('zaloNotifyFbStopped').checked : true,
         notifyFbError: $('zaloNotifyFbError').checked,
+        notifyFbInteractions: $('zaloNotifyFbInteractions') ? $('zaloNotifyFbInteractions').checked : true,
         notifyMaps: $('zaloNotifyMaps').checked,
         keepAwake: $('keepAwake').checked
       });
@@ -393,6 +396,7 @@ function initBackupAndRestore() {
     $('zaloNotifyFbDone').checked = z.notifyFbDone !== false;
     if ($('zaloNotifyFbStopped')) $('zaloNotifyFbStopped').checked = z.notifyFbStopped !== false;
     $('zaloNotifyFbError').checked = z.notifyFbError !== false;
+    if ($('zaloNotifyFbInteractions')) $('zaloNotifyFbInteractions').checked = z.notifyFbInteractions !== false;
     $('zaloNotifyMaps').checked = z.notifyMaps !== false;
     $('zaloToken').value = z.token;
     $('zaloChat').value = z.chat;

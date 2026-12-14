@@ -5,6 +5,7 @@
 
 import { sanitizeScheduledJobsForCloud } from './post_schedule_helper.js';
 import { isValidMapsJob, pickBestMapsJob, extractMapsJobSnapshot } from './maps_job_state.js';
+import { mergeFacebookNotifications } from './fb_notifications_helper.js';
 
 // Key lưu trữ cấu hình trong chrome.storage.local
 export const STORAGE_SUPABASE_URL = 'ntd_supabase_url';
@@ -1808,7 +1809,8 @@ export const SYNC_WORKSPACE_KEYS = [
   'scannedGroupHistory',
   'lastScannedGroups',
   'lastSelectedCategory',
-  'rinMapsJob'
+  'rinMapsJob',
+  'fbNotifications'
 ];
 
 export const DELETED_ACCOUNTS_KEY = 'deletedAccounts';
@@ -2871,6 +2873,16 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
     const isEmptyLocal = !lv || (Array.isArray(lv) ? lv.length === 0 : (typeof lv === 'object' && Object.keys(lv).length === 0));
     if (isEmptyLocal || force) {
       toSet[k] = rv;
+    }
+  }
+
+  // 3.5. Thông báo tin nhắn & bình luận Facebook đa nick (fbNotifications)
+  const remoteFbNotifs = wsMap.get('fbNotifications');
+  if (Array.isArray(remoteFbNotifs) && remoteFbNotifs.length > 0) {
+    const localFbNotifs = Array.isArray(local.fbNotifications) ? local.fbNotifications : [];
+    const { merged: mergedNotifs } = mergeFacebookNotifications(localFbNotifs, remoteFbNotifs);
+    if (JSON.stringify(mergedNotifs) !== JSON.stringify(localFbNotifs)) {
+      toSet.fbNotifications = mergedNotifs;
     }
   }
 

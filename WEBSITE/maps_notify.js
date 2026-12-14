@@ -18,12 +18,13 @@ export async function loadZaloSettings() {
     notifyFbDone: c.notifyFbDone !== undefined ? !!c.notifyFbDone : true,
     notifyFbStopped: c.notifyFbStopped !== undefined ? !!c.notifyFbStopped : true,
     notifyFbError: c.notifyFbError !== undefined ? !!c.notifyFbError : true,
+    notifyFbInteractions: c.notifyFbInteractions !== undefined ? !!c.notifyFbInteractions : true,
     notifyMaps: c.notifyMaps !== undefined ? !!c.notifyMaps : true,
     keepAwake: k
   };
 }
 
-export async function saveZaloSettings({ enabled, token, chat, notifyFbDone = true, notifyFbStopped = true, notifyFbError = true, notifyMaps = true, keepAwake }) {
+export async function saveZaloSettings({ enabled, token, chat, notifyFbDone = true, notifyFbStopped = true, notifyFbError = true, notifyFbInteractions = true, notifyMaps = true, keepAwake }) {
   const c = {
     enabled: Boolean(enabled),
     token: String(token || '').trim(),
@@ -31,6 +32,7 @@ export async function saveZaloSettings({ enabled, token, chat, notifyFbDone = tr
     notifyFbDone: Boolean(notifyFbDone),
     notifyFbStopped: Boolean(notifyFbStopped),
     notifyFbError: Boolean(notifyFbError),
+    notifyFbInteractions: Boolean(notifyFbInteractions),
     notifyMaps: Boolean(notifyMaps)
   };
   if (c.enabled && (!c.token || !c.chat)) {

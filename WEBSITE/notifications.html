@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070b14">
+  <title>Thông báo Facebook – NTD Agency</title>
+  <script src="web_adapter.js?v=20261214_1050"></script>
+  <script>
+    (function() {
+      var t = localStorage.getItem('ntd_theme') || 'dark';
+      var isDark = t === 'dark' || (!localStorage.getItem('ntd_theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      if (isDark) {
+        document.documentElement.classList.add('ntd-dark-theme');
+        document.documentElement.style.backgroundColor = '#070b14';
+        document.documentElement.style.colorScheme = 'dark';
+        new MutationObserver(function(_, obs) {
+          if (document.body) {
+            document.body.classList.add('ntd-dark-theme');
+            document.body.style.backgroundColor = '#070b14';
+            obs.disconnect();
+          }
+        }).observe(document.documentElement, { childList: true });
+      } else {
+        document.documentElement.classList.remove('ntd-dark-theme');
+        document.documentElement.style.backgroundColor = '#f3f5fa';
+        document.documentElement.style.colorScheme = 'light';
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="sidebar.css?v=20261214_1130">
+  <link rel="stylesheet" href="notifications.css?v=20261214_1950">
+</head>
+<body class="notif-page ntd-dark-theme">
+  <main class="nf-main">
+    <!-- Top Bar -->
+    <header class="nf-topbar">
+      <div class="nf-brand">
+        <div class="nf-brand-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+          </svg>
+        </div>
+        <div>
+          <h1>Thông báo Tin nhắn &amp; Bình luận</h1>
+          <p class="nf-sub">
+            <span class="nf-pulse-dot" id="nfLiveDot"></span>
+            <span id="nfStatusText">Tổng hợp tin nhắn Messenger &amp; bình luận bài viết theo từng nick Facebook</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="nf-header-actions">
+        <div class="nf-zalo-pill" id="nfZaloStatusPill" title="Trạng thái thông báo Zalo Bot">
+          <span id="nfZaloStatusText">Zalo Bot: Đang kiểm tra...</span>
+        </div>
+        <button type="button" class="nf-btn primary" id="nfScanBtn">🔄 Quét tin nhắn &amp; bình luận</button>
+        <button type="button" class="nf-btn danger" id="nfStopScanBtn" style="display:none">⏹️ Dừng quét</button>
+        <button type="button" class="nf-btn" id="nfMarkAllReadBtn">✓ Đánh dấu tất cả đã đọc</button>
+        <button type="button" class="nf-btn" id="nfClearHandledBtn">🧹 Xóa mục đã xử lý</button>
+      </div>
+    </header>
+
+    <!-- Scan Progress Banner -->
+    <section class="nf-progress-banner" id="nfProgressBanner" hidden>
+      <div class="nf-progress-head">
+        <span id="nfProgressLabel">⏳ Đang quét...</span>
+        <span id="nfProgressCount">0/0 nick</span>
+      </div>
+      <div class="nf-progress-track">
+        <div class="nf-progress-fill" id="nfProgressFill" style="width:0%"></div>
+      </div>
+    </section>
+
+    <!-- KPI Cards -->
+    <section class="nf-kpi-grid">
+      <div class="nf-kpi-card">
+        <div>
+          <div class="nf-kpi-lbl">Chưa xử lý</div>
+          <div class="nf-kpi-val" id="nfKpiUnread" style="color:#f87171">0</div>
+          <div class="nf-kpi-sub" id="nfKpiTotalSub">Tổng 0 thông báo đã lưu</div>
+        </div>
+        <div class="nf-kpi-icon" style="background:rgba(239,68,68,0.16);color:#f87171">🔔</div>
+      </div>
+      <div class="nf-kpi-card">
+        <div>
+          <div class="nf-kpi-lbl">Tin nhắn Messenger</div>
+          <div class="nf-kpi-val" id="nfKpiMessages" style="color:#38bdf8">0</div>
+          <div class="nf-kpi-sub" id="nfKpiMessagesSub">0 chưa đọc</div>
+        </div>
+        <div class="nf-kpi-icon" style="background:rgba(56,189,248,0.16);color:#38bdf8">💬</div>
+      </div>
+      <div class="nf-kpi-card">
+        <div>
+          <div class="nf-kpi-lbl">Bình luận bài viết</div>
+          <div class="nf-kpi-val" id="nfKpiComments" style="color:#fbbf24">0</div>
+          <div class="nf-kpi-sub" id="nfKpiCommentsSub">0 chưa đọc</div>
+        </div>
+        <div class="nf-kpi-icon" style="background:rgba(245,158,11,0.16);color:#fbbf24">💭</div>
+      </div>
+      <div class="nf-kpi-card">
+        <div>
+          <div class="nf-kpi-lbl">Có SĐT khách hàng</div>
+          <div class="nf-kpi-val" id="nfKpiPhones" style="color:#10b981">0</div>
+          <div class="nf-kpi-sub">Tự động nhận diện SĐT trong nội dung</div>
+        </div>
+        <div class="nf-kpi-icon" style="background:rgba(16,185,129,0.16);color:#10b981">📞</div>
+      </div>
+    </section>
+
+    <!-- Filter Panel + Per-Account Switcher -->
+    <section class="nf-filter-panel">
+      <div class="nf-account-chips" id="nfAccountChips">
+        <span class="nf-chips-label">Theo từng nick:</span>
+      </div>
+
+      <div class="nf-controls-row">
+        <input type="text" class="nf-input" id="nfSearchInput" placeholder="🔍 Tìm tên khách, tên nick FB, SĐT, nội dung bình luận/tin nhắn...">
+        <select class="nf-select" id="nfTypeFilter">
+          <option value="all">📋 Tất cả loại (Tin nhắn &amp; CMT)</option>
+          <option value="message">💬 Chỉ Tin nhắn Messenger</option>
+          <option value="comment">💭 Chỉ Bình luận bài viết</option>
+        </select>
+        <select class="nf-select" id="nfStatusFilter">
+          <option value="all">🔖 Tất cả trạng thái</option>
+          <option value="unread">🔴 Chưa xử lý</option>
+          <option value="handled">✅ Đã xử lý</option>
+        </select>
+        <label class="nf-toggle-phone">
+          <input type="checkbox" id="nfPhoneOnlyCheck">
+          <span>📞 Chỉ mục có SĐT</span>
+        </label>
+        <select class="nf-select" id="nfScanTargetSelect" title="Chọn nick để quét khi bấm Quét tin nhắn & bình luận">
+          <option value="all">🤖 Quét tất cả nick có Cookie</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- Grouped / Feed Notifications List -->
+    <section id="nfListView" class="nf-list"></section>
+
+    <div id="nfEmptyState" class="nf-empty" hidden>
+      <div style="font-size:34px;margin-bottom:8px">🔕</div>
+      <div style="font-size:15px;font-weight:800;color:var(--nf-text)">Chưa có thông báo tin nhắn hoặc bình luận nào</div>
+      <p style="margin:6px 0 0;font-size:13px;color:var(--nf-muted)">
+        Hệ thống tự kiểm tra cuối mỗi đợt Đăng bài / Nuôi nick, hoặc bạn có thể bấm <b>🔄 Quét tin nhắn &amp; bình luận</b> để thu thập ngay.
+      </p>
+    </div>
+  </main>
+
+  <div class="nf-toast" id="nfToast"></div>
+
+  <script type="module" src="notifications.js?v=20261214_1950"></script>
+  <script type="module" src="sidebar.js?v=20261214_1950"></script>
+</body>
+</html>

@@ -1,0 +1,255 @@
+/**
+ * NTD Agency - Facebook Notifications & Interactions Helper (fb_notifications_helper.js)
+ * Chuẩn hóa, chống trùng, lọc theo từng nick và định dạng cảnh báo Zalo Bot
+ * cho tin nhắn (Messenger) & bình luận (Comment) từ các tài khoản Facebook.
+ */
+
+export const MAX_FB_NOTIFICATIONS = 300;
+
+export function extractPhonesFromText(text) {
+  const raw = String(text || '');
+  if (!raw) return [];
+  const matches = raw.match(/(?:\+?84|0)(?:[\s.\-]*\d){8,10}\b/g) || [];
+  const out = [];
+  const seen = new Set();
+  for (const m of matches) {
+    let digits = m.replace(/[^\d+]/g, '');
+    if (digits.startsWith('+84')) digits = '0' + digits.slice(3);
+    else if (digits.startsWith('84') && digits.length >= 10 && digits.length <= 12) digits = '0' + digits.slice(2);
+    digits = digits.replace(/\+/g, '');
+    if (/^0\d{9,10}$/.test(digits) && !seen.has(digits)) {
+      seen.add(digits);
+      out.push(digits);
+    }
+  }
+  return out;
+}
+
+export function normalizeFacebookTargetUrl(url) {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s.startsWith('http') ? s : 'https://www.facebook.com' + (s.startsWith('/') ? s : '/' + s));
+    if (!/(?:^|\.)(?:facebook\.com|fb\.com|messenger\.com)$/i.test(u.hostname)) return '';
+    // Bỏ qua các query theo dõi thừa để chống trùng nhưng giữ ?comment_id= hoặc thread path
+    const keepParams = new URLSearchParams();
+    for (const key of ['comment_id', 'reply_comment_id', 'notif_id', 'story_fbid', 'id']) {
+      if (u.searchParams.has(key)) keepParams.set(key, u.searchParams.get(key));
+    }
+    const qs = keepParams.toString();
+    return `${u.origin}${u.pathname}${qs ? '?' + qs : ''}`;
+  } catch (_) {
+    return '';
+  }
+}
+
+export function buildNotificationKey(item = {}) {
+  const accId = String(item.accountId || item.accountFbId || '').trim();
+  const type = item.type === 'message' ? 'message' : 'comment';
+  const cleanTarget = normalizeFacebookTargetUrl(item.targetUrl || item.postUrl || '');
+  const sender = String(item.senderName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const snippetNorm = String(item.snippet || '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 90);
+  if (cleanTarget) {
+    return `${type}|${accId}|url:${cleanTarget}|${sender}|${snippetNorm.slice(0, 40)}`;
+  }
+  return `${type}|${accId}|${sender}|${snippetNorm}`;
+}
+
+export function normalizeNotificationItem(raw = {}, now = Date.now()) {
+  const type = raw.type === 'message' ? 'message' : 'comment';
+  const snippet = String(raw.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  const targetUrl = normalizeFacebookTargetUrl(raw.targetUrl || raw.postUrl || '');
+  const postUrl = normalizeFacebookTargetUrl(raw.postUrl || '');
+  const phones = Array.isArray(raw.phones) && raw.phones.length > 0
+    ? raw.phones
+    : extractPhonesFromText(`${raw.senderName || ''} ${snippet}`);
+
+  const item = {
+    id: String(raw.id || '').trim() || buildNotificationKey({ ...raw, type, targetUrl, postUrl, snippet }),
+    type,
+    accountId: String(raw.accountId || '').trim(),
+    accountName: String(raw.accountName || 'Tài khoản Facebook').trim(),
+    accountType: raw.accountType === 'fanpage' ? 'fanpage' : 'personal',
+    accountFbId: String(raw.accountFbId || '').trim(),
+    senderName: String(raw.senderName || 'Khách hàng Facebook').trim().slice(0, 120),
+    snippet,
+    targetUrl: targetUrl || postUrl || (type === 'message' ? 'https://www.facebook.com/messages/' : 'https://www.facebook.com/notifications/'),
+    postUrl,
+    timeLabel: String(raw.timeLabel || '').trim().slice(0, 60),
+    phones,
+    hasPhone: phones.length > 0,
+    status: raw.status === 'handled' ? 'handled' : 'unread',
+    deleted: Boolean(raw.deleted),
+    createdAt: Number(raw.createdAt) || now,
+    updatedAt: Number(raw.updatedAt) || now,
+    zaloNotifiedAt: raw.zaloNotifiedAt ? Number(raw.zaloNotifiedAt) : null
+  };
+  return item;
+}
+
+/**
+ * Gộp danh sách thông báo mới thu thập với danh sách đã lưu:
+ * - Chống trùng theo `id`
+ * - Nếu bản cũ đã `handled` hoặc `deleted`, không tự mở lại trừ khi nội dung snippet thay đổi rõ rệt
+ * - Bảo toàn `zaloNotifiedAt` để không báo trùng qua Zalo Bot
+ */
+export function mergeFacebookNotifications(existingList = [], incomingList = [], maxItems = MAX_FB_NOTIFICATIONS) {
+  const existingArr = Array.isArray(existingList) ? existingList : [];
+  const incomingArr = Array.isArray(incomingList) ? incomingList : [];
+  const map = new Map();
+  const newlyAdded = [];
+
+  for (const raw of existingArr) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = normalizeNotificationItem(raw);
+    map.set(item.id, item);
+  }
+
+  for (const raw of incomingArr) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = normalizeNotificationItem(raw);
+    const prev = map.get(item.id);
+    if (!prev) {
+      map.set(item.id, item);
+      if (!item.deleted) newlyAdded.push(item);
+    } else {
+      const merged = {
+        ...prev,
+        accountName: item.accountName || prev.accountName,
+        accountType: item.accountType || prev.accountType,
+        accountFbId: item.accountFbId || prev.accountFbId,
+        senderName: item.senderName || prev.senderName,
+        snippet: item.snippet || prev.snippet,
+        targetUrl: item.targetUrl || prev.targetUrl,
+        postUrl: item.postUrl || prev.postUrl,
+        timeLabel: item.timeLabel || prev.timeLabel,
+        phones: item.phones.length ? item.phones : prev.phones,
+        hasPhone: item.hasPhone || prev.hasPhone,
+        status: prev.status === 'handled' ? 'handled' : item.status,
+        deleted: prev.deleted && !raw.forceRestore ? true : Boolean(item.deleted),
+        createdAt: Math.min(prev.createdAt, item.createdAt),
+        updatedAt: Math.max(prev.updatedAt, item.updatedAt),
+        zaloNotifiedAt: prev.zaloNotifiedAt || item.zaloNotifiedAt || null
+      };
+      map.set(item.id, merged);
+    }
+  }
+
+  const mergedList = Array.from(map.values())
+    .filter(x => !x.deleted)
+    .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+    .slice(0, maxItems);
+
+  return { merged: mergedList, newlyAdded };
+}
+
+export function countUnreadNotifications(list = []) {
+  if (!Array.isArray(list)) return 0;
+  return list.filter(x => x && !x.deleted && x.status !== 'handled').length;
+}
+
+export function filterFacebookNotifications(list = [], filters = {}) {
+  const arr = Array.isArray(list) ? list : [];
+  const accountId = String(filters.accountId || 'all');
+  const type = String(filters.type || 'all');
+  const status = String(filters.status || 'all');
+  const phoneOnly = Boolean(filters.phoneOnly);
+  const query = String(filters.query || '').trim().toLowerCase();
+
+  return arr.filter(item => {
+    if (!item || item.deleted) return false;
+    if (accountId !== 'all' && item.accountId !== accountId) return false;
+    if (type !== 'all' && item.type !== type) return false;
+    if (status === 'unread' && item.status === 'handled') return false;
+    if (status === 'handled' && item.status !== 'handled') return false;
+    if (phoneOnly && !item.hasPhone) return false;
+    if (query) {
+      const hay = `${item.accountName} ${item.senderName} ${item.snippet} ${(item.phones || []).join(' ')} ${item.targetUrl}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+}
+
+export function buildNotificationAccountSummaries(list = [], accounts = []) {
+  const accMap = new Map();
+  for (const a of (Array.isArray(accounts) ? accounts : [])) {
+    if (!a?.id) continue;
+    accMap.set(a.id, {
+      accountId: a.id,
+      accountName: a.name || 'Tài khoản',
+      accountType: a.type === 'fanpage' ? 'fanpage' : 'personal',
+      total: 0,
+      unread: 0,
+      messages: 0,
+      comments: 0
+    });
+  }
+
+  for (const item of (Array.isArray(list) ? list : [])) {
+    if (!item || item.deleted) continue;
+    const key = item.accountId || `acc_${item.accountName}`;
+    if (!accMap.has(key)) {
+      accMap.set(key, {
+        accountId: item.accountId || key,
+        accountName: item.accountName || 'Tài khoản Facebook',
+        accountType: item.accountType === 'fanpage' ? 'fanpage' : 'personal',
+        total: 0,
+        unread: 0,
+        messages: 0,
+        comments: 0
+      });
+    }
+    const entry = accMap.get(key);
+    entry.total++;
+    if (item.status !== 'handled') entry.unread++;
+    if (item.type === 'message') entry.messages++;
+    else entry.comments++;
+  }
+
+  return Array.from(accMap.values())
+    .filter(x => x.total > 0)
+    .sort((a, b) => (b.unread - a.unread) || (b.total - a.total) || a.accountName.localeCompare(b.accountName, 'vi'));
+}
+
+export function formatInteractionZaloMessage(items = []) {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (list.length === 0) return '';
+
+  const msgCount = list.filter(i => i.type === 'message').length;
+  const cmtCount = list.filter(i => i.type === 'comment').length;
+  const parts = [];
+  if (msgCount > 0) parts.push(`${msgCount} tin nhắn`);
+  if (cmtCount > 0) parts.push(`${cmtCount} bình luận`);
+
+  const lines = [
+    `🔔 NTD AGENCY — CÓ ${parts.join(' & ').toUpperCase()} MỚI TỪ KHÁCH HÀNG`,
+    ''
+  ];
+
+  const previewItems = list.slice(0, 6);
+  for (const it of previewItems) {
+    const icon = it.type === 'message' ? '💬 Tin nhắn' : '💭 Bình luận';
+    const typeTag = it.accountType === 'fanpage' ? 'Page' : 'Nick';
+    lines.push(`${icon} • ${typeTag}: ${it.accountName}`);
+    lines.push(`👤 Khách: ${it.senderName}`);
+    if (it.snippet) {
+      lines.push(`📝 "${it.snippet.slice(0, 140)}${it.snippet.length > 140 ? '...' : ''}"`);
+    }
+    if (it.phones?.length) {
+      lines.push(`📞 SĐT phát hiện: ${it.phones.join(', ')}`);
+    }
+    if (it.targetUrl) {
+      lines.push(`🔗 ${it.targetUrl.slice(0, 220)}`);
+    }
+    lines.push('');
+  }
+
+  if (list.length > previewItems.length) {
+    lines.push(`... và ${list.length - previewItems.length} thông báo khác. Mở mục "Thông báo" trên Webapp để xem & trả lời ngay!`);
+  } else {
+    lines.push('👉 Vào mục Thông báo trên Webapp và bấm "Mở nick trả lời" để phản hồi ngay.');
+  }
+
+  return lines.join('\n').slice(0, 1950);
+}

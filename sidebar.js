@@ -91,6 +91,7 @@ if (!activeLicense) {
   const urlFanpages = chrome.runtime?.getURL ? chrome.runtime.getURL('fanpages.html') : 'fanpages.html';
   const urlMaps = chrome.runtime?.getURL ? chrome.runtime.getURL('maps.html') : 'maps.html';
   const urlContacts = chrome.runtime?.getURL ? chrome.runtime.getURL('contacts.html') : 'contacts.html';
+  const urlNotifications = chrome.runtime?.getURL ? chrome.runtime.getURL('notifications.html') : 'notifications.html';
   const urlZalo = chrome.runtime?.getURL ? chrome.runtime.getURL('zalo.html') : 'zalo.html';
   const urlSettings = chrome.runtime?.getURL ? chrome.runtime.getURL('settings.html') : 'settings.html';
   const urlManage = chrome.runtime?.getURL ? chrome.runtime.getURL('manage.html') : 'manage.html';
@@ -217,6 +218,20 @@ if (!activeLicense) {
           <span class="ntd-sb-item-title">Quản lý nhóm</span>
         </div>
         <span class="ntd-sb-item-badge" id="sbBadgeGroups" style="display:none">0</span>
+      </a>
+
+      <!-- [Facebook] Thông báo (Tin nhắn & Bình luận đa nick) -->
+      <a href="${urlNotifications}" data-page="notifications.html" data-nav-key="notifications" data-workspace="facebook" class="ntd-sb-item ${activeKey === 'notifications' ? 'active' : ''} ${isItemVisible('notifications') ? '' : 'ntd-sb-hidden'}" id="sbItemNotifications" data-tooltip="Thông báo tin nhắn &amp; bình luận" ${isItemVisible('notifications') ? '' : 'hidden'} style="display:${isItemVisible('notifications') ? 'flex' : 'none'}">
+        <div class="ntd-sb-item-icon" style="color:#f59e0b">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+          </svg>
+        </div>
+        <div class="ntd-sb-item-content">
+          <span class="ntd-sb-item-title">Thông báo</span>
+        </div>
+        <span class="ntd-sb-item-badge" id="sbBadgeNotifications" style="display:none;background:#ef4444;color:#fff">0</span>
       </a>
 
       <!-- [Zalo] Quản lý Zalo -->
@@ -720,7 +735,8 @@ if (!activeLicense) {
         'rinMaps',
         'rinZalo',
         'warmupStatus',
-        'isGroupScanning'
+        'isGroupScanning',
+        'fbNotifications'
       ]);
 
       const allAccs = Array.isArray(data.accounts) ? data.accounts : [];
@@ -862,6 +878,22 @@ if (!activeLicense) {
         }
       }
 
+      // Badge Thông báo (Tin nhắn & bình luận chưa xử lý)
+      const badgeNotifs = document.getElementById('sbBadgeNotifications');
+      if (badgeNotifs) {
+        const notifs = Array.isArray(data.fbNotifications) ? data.fbNotifications : [];
+        const unreadNotifs = notifs.filter(n => n && !n.deleted && n.status !== 'handled').length;
+        if (unreadNotifs > 0) {
+          badgeNotifs.textContent = unreadNotifs > 99 ? '99+' : String(unreadNotifs);
+          badgeNotifs.title = `${unreadNotifs} tin nhắn / bình luận chưa xử lý`;
+          badgeNotifs.style.display = 'inline-flex';
+          badgeNotifs.style.background = '#ef4444';
+          badgeNotifs.style.color = '#fff';
+        } else {
+          badgeNotifs.style.display = 'none';
+        }
+      }
+
       // Badge cài đặt (Zalo đang bật)
       const badgeSettings = document.getElementById('sbBadgeSettings');
       if (badgeSettings) {
@@ -888,7 +920,7 @@ if (!activeLicense) {
   if (chrome?.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName === 'local') {
-        if (changes.accounts || changes.groupCategories || changes.campaigns || changes.coordinator || changes.rinMaps || changes.rinZalo || changes.warmupStatus || changes.isGroupScanning) {
+        if (changes.accounts || changes.groupCategories || changes.campaigns || changes.coordinator || changes.rinMaps || changes.rinZalo || changes.warmupStatus || changes.isGroupScanning || changes.fbNotifications) {
           if (_badgeDebounceTimer) clearTimeout(_badgeDebounceTimer);
           _badgeDebounceTimer = setTimeout(updateSidebarBadges, 300);
         }
@@ -1120,7 +1152,8 @@ if (!activeLicense) {
       'lastSelectedCategory',
       'rinMaps',
       'rinMapsJob',
-      'rinFbGroup'
+      'rinFbGroup',
+      'fbNotifications'
     ]);
 
     // Lắng nghe sự kiện force telemetry từ các trang chức năng
