@@ -694,6 +694,7 @@ let currentActiveFilter = 'all'; // 'all' | 'public' | 'free' | 'approval' | 'pr
 let duplicateSkippedTotal = 0; // Đếm số nhóm trùng đã được lọc bỏ
 let lowMembersSkippedTotal = 0; // Đếm số nhóm không đủ số lượng thành viên tối thiểu
 let privacySkippedTotal = 0; // Đếm số nhóm bị lọc do khác chế độ Công khai / Riêng tư
+let buySellSkippedTotal = 0; // Đếm số nhóm Mua & Bán (nút "Bán gì đó") đã bị loại bỏ
 
 let webScanTabWin = null;
 const webScanState = {
@@ -882,9 +883,13 @@ function updateScanStats() {
   if ($('cntDupes')) $('cntDupes').textContent = duplicateSkippedTotal;
   if ($('cntLowMembers')) $('cntLowMembers').textContent = lowMembersSkippedTotal;
   if ($('cntFilteredPrivacy')) $('cntFilteredPrivacy').textContent = privacySkippedTotal;
+  if ($('cntBuySell')) $('cntBuySell').textContent = buySellSkippedTotal;
 
   if ($('pillFilteredPrivacy')) {
     $('pillFilteredPrivacy').style.display = privacySkippedTotal > 0 ? 'inline-flex' : 'none';
+  }
+  if ($('pillBuySell')) {
+    $('pillBuySell').style.display = buySellSkippedTotal > 0 ? 'inline-flex' : 'none';
   }
 
   if ($('pillLowMembers')) {
@@ -1196,9 +1201,11 @@ function inspectGroupApprovalInTab() {
   // 4. Biểu thức regex nhận diện kiểm duyệt bài viết
   const approvalRegex = /kiem duyet|phe duyet|cho duyet|quan tri vien.*(duyet|phe duyet)|gui de phe duyet|bai viet.*phai duoc.*duyet|bai viet.*can.*duyet|admin approval|pending approval|require.*approval|needs? approval|must be approved|submit for approval/i;
 
-  // 5. Tìm ô tạo bài viết
-  const allClickables = [...document.querySelectorAll('[role="button"], div[tabindex="0"], a')];
+  // 5. Tìm ô tạo bài viết thường vs nút "Bán gì đó" (nhóm Mua & Bán)
+  const rootScope = document.querySelector('[role="main"]') || document;
+  const allClickables = [...rootScope.querySelectorAll('[role="button"], button, div[tabindex="0"], a')];
   const composerTrigger = allClickables.find(el => {
+    if (el.closest('[role="article"]')) return false;
     const t = norm(el.textContent);
     return t.includes('ban viet gi di') ||
            t.includes('tao bai viet cong khai') ||
@@ -1207,6 +1214,24 @@ function inspectGroupApprovalInTab() {
            t.includes('write something') ||
            t.includes('create a public post');
   });
+
+  const sellBtnRegex = /^(?:ban gi do|sell something|tao bai niem yet|create(?: a)? listing)(?:\.{0,3})?$/i;
+  const hasSellButton = !composerTrigger && allClickables.some(el => {
+    if (el.closest('[role="article"]')) return false;
+    const t = norm(el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    return Boolean(t && t.length <= 55 && sellBtnRegex.test(t));
+  });
+
+  if (hasSellButton) {
+    return {
+      status: 'sell_only',
+      badge: '🛍️ Nhóm Bán gì đó',
+      label: 'Nhóm Mua & Bán (Chỉ có nút "Bán gì đó", không có khung đăng bài thường)',
+      canPost: false,
+      requiresApproval: true,
+      isBuySell: true
+    };
+  }
 
   if (composerTrigger) {
     // Kiểm tra khu vực bao quanh ô soạn thảo
@@ -1627,20 +1652,21 @@ async function startScanningProcess() {
   const maxCountPerKeyword = parseInt($('scanMaxCount')?.value || '30', 10);
   const filterMode = $('scanFilterMode')?.value || 'free_only';
   const minMembers = parseInt($('scanMinMembers')?.value || '10000', 10);
-  const checkApproval = $('checkApprovalToggle') ? $('checkApprovalToggle').checked : (filterMode !== 'all');
+  const excludeBuySell = $('chkExcludeBuySell') ? $('chkExcludeBuySell').checked : true;
+  const checkApproval = $('checkApprovalToggle') ? $('checkApprovalToggle').checked : (filterMode !== 'all' || excludeBuySell);
   const privacyMode = $('scanPrivacyMode')?.value || 'public_only';
 
   // Trên Web Platform không có Extension đời mới hỗ trợ quét chéo domain:
   // Chuyển sang Web Assisted Mode ĐỒNG BỘ ngay trong click để giữ nguyên user activation mở tab FB mượt mà!
   if (!isNativeExtensionPage && !extensionSupportsGroupSearch) {
-    startWebAssistedScanner(keywords, { maxCountPerKeyword, filterMode, minMembers, privacyMode });
+    startWebAssistedScanner(keywords, { maxCountPerKeyword, filterMode, minMembers, privacyMode, excludeBuySell });
     return;
   }
 
   // Khởi tạo trạng thái giao diện (Chế độ Extension native)
   isScanning = true;
   activeExtensionRun = false;
-  activeScanConfig = { filterMode, privacyMode, minMembers, maxCountPerKeyword };
+  activeScanConfig = { filterMode, privacyMode, minMembers, maxCountPerKeyword, excludeBuySell };
   window.__ntdGroupScanning = true;
   chrome.storage?.local?.set?.({ isGroupScanning: true }).catch(() => {});
   // KHÔNG xóa currentScannedGroups: giữ lại các nhóm đã quét trước đó cho đến khi bấm "Xóa dữ liệu"
@@ -1657,6 +1683,7 @@ async function startScanningProcess() {
   duplicateSkippedTotal = 0;
   lowMembersSkippedTotal = 0;
   privacySkippedTotal = 0;
+  buySellSkippedTotal = 0;
 
   // Lấy danh sách nhóm đã từng quét và nhóm đã lưu trong danh mục để chống trùng
   const historyList = dedupeHistory ? await getScannedGroupHistory() : [];
@@ -1708,6 +1735,7 @@ async function startScanningProcess() {
         dedupeHistory,
         dedupeCategories,
         dedupeName,
+        excludeBuySell,
         historyKeys: Array.from(historyKeySet),
         categoryKeys: Array.from(categoryKeySet)
       }
@@ -1739,6 +1767,7 @@ async function startScanningProcess() {
         dedupeHistory,
         dedupeCategories,
         dedupeName,
+        excludeBuySell,
         historyKeys: Array.from(historyKeySet),
         categoryKeys: Array.from(categoryKeySet)
       }
@@ -2028,7 +2057,7 @@ async function startScanningProcess() {
     // ── GIAI ĐOẠN 2: KIỂM ĐỊNH DUYỆT BÀI TỪNG NHÓM (NẾU BẬT) ───────────────
     if (checkApproval) {
       const groupsToCheck = currentScannedGroups.filter(g =>
-        !['free', 'approval', 'private', 'admin_only'].includes(g.approvalStatus)
+        !['free', 'approval', 'private', 'admin_only', 'sell_only'].includes(g.approvalStatus)
       );
       const totalToCheck = groupsToCheck.length;
       for (let i = 0; i < totalToCheck; i++) {
@@ -2098,9 +2127,14 @@ async function startScanningProcess() {
 
           const r = checkRes?.[0]?.result;
           if (r) {
+            if (r.status === 'sell_only' && excludeBuySell) {
+              removeScannedGroupByUrl(grp.url, { countAsBuySell: true });
+              continue;
+            }
             grp.approvalStatus = r.status;
             grp.approvalLabel = r.label;
             grp.approvalBadge = r.badge;
+            if (r.status === 'sell_only') grp.selected = false;
           } else {
             grp.approvalStatus = 'uninspected';
             grp.approvalLabel = 'Không phản hồi';
@@ -2128,9 +2162,9 @@ async function startScanningProcess() {
     updateProgressBar(
       100,
       '✅ Quét nhóm hoàn tất!',
-      `Đã quét xong ${currentScannedGroups.length} nhóm duy nhất từ ${totalKw} từ khóa${duplicateSkippedTotal > 0 ? ` (Đã tự động loại bỏ ${duplicateSkippedTotal} nhóm trùng lặp)` : ''}${lowMembersSkippedTotal > 0 ? ` (Đã bỏ qua ${lowMembersSkippedTotal} nhóm <${minMembersLabel} thành viên)` : ''}.`
+      `Đã quét xong ${currentScannedGroups.length} nhóm duy nhất từ ${totalKw} từ khóa${duplicateSkippedTotal > 0 ? ` (Đã tự động loại bỏ ${duplicateSkippedTotal} nhóm trùng lặp)` : ''}${lowMembersSkippedTotal > 0 ? ` (Đã bỏ qua ${lowMembersSkippedTotal} nhóm <${minMembersLabel} thành viên)` : ''}${buySellSkippedTotal > 0 ? ` (Đã loại bỏ ${buySellSkippedTotal} nhóm có nút "Bán gì đó")` : ''}.`
     );
-    showToast(`🎉 Quét xong ${currentScannedGroups.length} nhóm duy nhất${duplicateSkippedTotal > 0 ? ` (Đã lọc ${duplicateSkippedTotal} trùng)` : ''}${lowMembersSkippedTotal > 0 ? ` (${lowMembersSkippedTotal} nhóm <${minMembersLabel} TV)` : ''}!`);
+    showToast(`🎉 Quét xong ${currentScannedGroups.length} nhóm duy nhất${duplicateSkippedTotal > 0 ? ` (Đã lọc ${duplicateSkippedTotal} trùng)` : ''}${buySellSkippedTotal > 0 ? ` (Loại ${buySellSkippedTotal} nhóm Bán gì đó)` : ''}${lowMembersSkippedTotal > 0 ? ` (${lowMembersSkippedTotal} nhóm <${minMembersLabel} TV)` : ''}!`);
 
     // Tự động kích hoạt bộ lọc ưu tiên đã chọn (chỉ kích hoạt filter duyệt bài nếu có nhóm thuộc trạng thái đó)
     if (filterMode === 'free_only' && currentScannedGroups.some(g => g.approvalStatus === 'free')) {
@@ -2212,7 +2246,8 @@ async function finishExtensionScanUI({ stopped = false } = {}) {
   const privCnt = currentScannedGroups.filter(g => g.privacy === 'Riêng tư' || g.approvalStatus === 'private').length;
   if ($('scanProgressCount')) $('scanProgressCount').textContent = `${total} nhóm`;
 
-  const breakdown = `Công khai: ${pubCnt} | Đăng tự do: ${freeCnt} | Cần duyệt: ${appCnt} | Riêng tư: ${privCnt}`;
+  const buySellNote = buySellSkippedTotal > 0 ? ` | Loại Bán gì đó: ${buySellSkippedTotal}` : '';
+  const breakdown = `Công khai: ${pubCnt} | Đăng tự do: ${freeCnt} | Cần duyệt: ${appCnt} | Riêng tư: ${privCnt}${buySellNote}`;
   if (stopped) {
     updateProgressBar(100, '⏹ Đã dừng quét nhóm', `Đã giữ lại ${total} nhóm (${breakdown}).`);
     showToast(`Đã dừng quét nhóm (${total} nhóm).`);
@@ -2327,7 +2362,7 @@ function createGroupRow(grp, idx) {
   const tr = document.createElement('tr');
   tr.id = `scanRow_${grp.id}`;
 
-  const badgeClass = ['free', 'approval', 'private', 'admin_only', 'loading'].includes(grp.approvalStatus)
+  const badgeClass = ['free', 'approval', 'private', 'admin_only', 'sell_only', 'loading'].includes(grp.approvalStatus)
     ? grp.approvalStatus
     : 'uninspected';
   const privInfo = getPrivacyBadgeInfo(grp.privacy);
@@ -2393,7 +2428,7 @@ function updateGroupRowStatus(grp) {
   if (!tr) return;
   const badgeCell = tr.querySelector('.badge-status');
   if (badgeCell) {
-    const badgeClass = ['free', 'approval', 'private', 'admin_only', 'loading'].includes(grp.approvalStatus)
+    const badgeClass = ['free', 'approval', 'private', 'admin_only', 'sell_only', 'loading'].includes(grp.approvalStatus)
       ? grp.approvalStatus
       : 'uninspected';
     badgeCell.className = `badge-status ${badgeClass}`;
@@ -2543,6 +2578,7 @@ $('clearScannedResultsBtn')?.addEventListener('click', async () => {
     duplicateSkippedTotal = 0;
     lowMembersSkippedTotal = 0;
     privacySkippedTotal = 0;
+    buySellSkippedTotal = 0;
     await chrome.storage.local.remove('lastScannedGroups');
     renderResultsTable();
     updateScanStats();
@@ -2605,7 +2641,8 @@ function handleDiscoveredGroup(g, fromExtensionRunner = false) {
   if (currentScannedGroups.some(x => x.url === g.url)) return;
 
   const filterMode = activeScanConfig?.filterMode || $('scanFilterMode')?.value || 'free_only';
-  const checkApproval = filterMode !== 'all';
+  const excludeBuySell = activeScanConfig?.excludeBuySell ?? ($('chkExcludeBuySell') ? $('chkExcludeBuySell').checked : true);
+  const checkApproval = filterMode !== 'all' || excludeBuySell;
   if (!g.approvalStatus || (checkApproval && g.approvalStatus === 'uninspected')) {
     if (checkApproval) {
       g.approvalStatus = 'loading';
@@ -2656,6 +2693,25 @@ window.addEventListener('message', (e) => {
   }
 });
 
+function removeScannedGroupByUrl(url, { countAsBuySell = false } = {}) {
+  if (!url) return false;
+  const idx = currentScannedGroups.findIndex(x => x.url === url);
+  if (idx === -1) return false;
+  const [removed] = currentScannedGroups.splice(idx, 1);
+  if (countAsBuySell) {
+    buySellSkippedTotal++;
+  }
+  const rowEl = removed?.id ? document.getElementById(`scanRow_${removed.id}`) : null;
+  if (rowEl) rowEl.remove();
+  if (currentScannedGroups.length === 0 && $('emptyScanState')) {
+    $('emptyScanState').style.display = 'block';
+  }
+  if ($('scanProgressCount')) $('scanProgressCount').textContent = `${currentScannedGroups.length} nhóm`;
+  updateScanStats();
+  saveScannedGroupsToStorage();
+  return true;
+}
+
 // 2. Lắng nghe sự kiện từ Background Runner (worker.js)
 if (chrome.runtime?.onMessage?.addListener) {
   chrome.runtime.onMessage.addListener((msg) => {
@@ -2665,12 +2721,22 @@ if (chrome.runtime?.onMessage?.addListener) {
       handleDiscoveredGroup(msg.group, true);
     }
 
+    if (msg.type === 'GROUP_SEARCH_REMOVE_ITEM' && msg.url) {
+      removeScannedGroupByUrl(msg.url, { countAsBuySell: msg.reason === 'sell_only' });
+    }
+
     if (msg.type === 'GROUP_SEARCH_STATUS_UPDATE' && msg.url) {
+      const excludeBuySell = activeScanConfig?.excludeBuySell ?? ($('chkExcludeBuySell') ? $('chkExcludeBuySell').checked : true);
+      if (msg.approvalStatus === 'sell_only' && excludeBuySell) {
+        removeScannedGroupByUrl(msg.url, { countAsBuySell: true });
+        return;
+      }
       const g = currentScannedGroups.find(x => x.url === msg.url);
       if (g) {
         g.approvalStatus = msg.approvalStatus;
         g.approvalLabel = msg.approvalLabel;
         g.approvalBadge = msg.approvalBadge;
+        if (msg.approvalStatus === 'sell_only') g.selected = false;
         if (msg.name && !/^\d+$/.test(String(msg.name).trim())) {
           g.name = msg.name;
         }

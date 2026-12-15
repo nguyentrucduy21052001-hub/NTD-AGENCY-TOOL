@@ -35,7 +35,7 @@ import {
 } from './fb_notifications_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261215_1520';
+const WORKER_VERSION = '20261215_1610';
 
 export function executeExtensionCommand(m) {
   return new Promise((resolve) => {
@@ -5704,7 +5704,8 @@ async function inPageCheckApproval() {
                          /bat ky ai cung co the nhin thay moi nguoi trong nhom|anyone can see who's in the group/i.test(headerSlice);
   const privacy = isPrivateHeader ? 'Riêng tư' : (isPublicHeader ? 'Công khai' : null);
 
-  const buttonsAndLinks = [...document.querySelectorAll('[role="button"], button, a')];
+  const mainRoot = document.querySelector('[role="main"]') || document;
+  const buttonsAndLinks = [...mainRoot.querySelectorAll('[role="button"], button, div[tabindex="0"], a')];
   const isMember = buttonsAndLinks.some(el => {
     const t = norm(el.innerText || el.getAttribute('aria-label') || '');
     return t === 'da tham gia' || t === 'joined' || t.includes('roi khoi nhom') || t.includes('leave group');
@@ -5741,6 +5742,7 @@ async function inPageCheckApproval() {
   const approvalRegex = /kiem duyet|phe duyet|cho duyet|quan tri vien.*?(?:duyet|phe duyet)|gui de phe duyet|bai viet.*?(?:phai|can).*?(?:duyet|phe duyet)|admin approval|pending approval|require.*approval|needs? approval|must be approved|submit.*for approval/i;
 
   const composerTrigger = buttonsAndLinks.find(el => {
+    if (el.closest('[role="article"]')) return false;
     const t = norm(el.textContent);
     return t.includes('ban viet gi di') ||
            t.includes('tao bai viet cong khai') ||
@@ -5749,6 +5751,26 @@ async function inPageCheckApproval() {
            t.includes('write something') ||
            t.includes('create a public post');
   });
+
+  const sellBtnRegex = /^(?:ban gi do|sell something|tao bai niem yet|create(?: a)? listing)(?:\.{0,3})?$/i;
+  const hasSellButton = !composerTrigger && buttonsAndLinks.some(el => {
+    if (el.closest('[role="article"]')) return false;
+    const t = norm(el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    return Boolean(t && t.length <= 55 && sellBtnRegex.test(t));
+  });
+
+  if (hasSellButton) {
+    return {
+      status: 'sell_only',
+      badge: '🛍️ Nhóm Bán gì đó',
+      label: 'Nhóm Mua & Bán (Chỉ có nút "Bán gì đó", không đăng bài thường được)',
+      canPost: false,
+      requiresApproval: true,
+      isBuySell: true,
+      groupName,
+      privacy: privacy || (isPrivateHeader ? 'Riêng tư' : 'Công khai')
+    };
+  }
 
   if (composerTrigger) {
     const area = composerTrigger.closest('[role="region"], [role="main"], div[data-pagelet]') || composerTrigger.parentElement?.parentElement;
@@ -5875,7 +5897,9 @@ async function runGroupSearchLoop(params) {
   const filterMode = params.filterMode || 'free_only';
   const minMembers = parseInt(params.minMembers || '10000', 10);
   const privacyMode = params.privacyMode || 'public_only';
-  const checkApproval = filterMode !== 'all';
+  const excludeBuySell = params?.excludeBuySell !== false;
+  const checkApproval = filterMode !== 'all' || excludeBuySell;
+  let buySellRemovedCount = 0;
 
   const historyKeys = new Set(Array.isArray(params.historyKeys) ? params.historyKeys : []);
   const categoryKeys = new Set(Array.isArray(params.categoryKeys) ? params.categoryKeys : []);
@@ -6039,7 +6063,7 @@ async function runGroupSearchLoop(params) {
     // ── GIAI ĐOẠN 2: KIỂM ĐỊNH DUYỆT BÀI TỪNG NHÓM (NẾU BẬT) ───────────────
     if (checkApproval && !groupSearchStop && discoveredGroups.length > 0) {
       const groupsToCheck = discoveredGroups.filter(g =>
-        !['free', 'approval', 'private', 'admin_only'].includes(g.approvalStatus)
+        !['free', 'approval', 'private', 'admin_only', 'sell_only'].includes(g.approvalStatus)
       );
       const totalToCheck = groupsToCheck.length;
 
@@ -6083,9 +6107,24 @@ async function runGroupSearchLoop(params) {
 
           const r = res?.[0]?.result;
           if (r) {
+            if (r.status === 'sell_only' && excludeBuySell) {
+              const rmIdx = discoveredGroups.findIndex(x => x.url === grp.url);
+              if (rmIdx !== -1) discoveredGroups.splice(rmIdx, 1);
+              buySellRemovedCount++;
+              broadcastGroupSearchMessage({
+                type: 'GROUP_SEARCH_REMOVE_ITEM',
+                url: grp.url,
+                reason: 'sell_only',
+                buySellRemovedCount,
+                approvalLabel: r.label
+              });
+              await new Promise(rDelay => setTimeout(rDelay, 400));
+              continue;
+            }
             grp.approvalStatus = r.status;
             grp.approvalLabel = r.label;
             grp.approvalBadge = r.badge;
+            if (r.status === 'sell_only') grp.selected = false;
             if (r.groupName && !/^\d+$/.test(r.groupName.trim())) {
               grp.name = r.groupName;
             }
@@ -6124,13 +6163,14 @@ async function runGroupSearchLoop(params) {
       type: 'GROUP_SEARCH_PROGRESS',
       percent: 100,
       title: groupSearchStop ? 'Đã dừng quét' : 'Hoàn tất quét nhóm',
-      detail: `Đã thu thập tổng cộng ${discoveredGroups.length} nhóm Facebook phù hợp.`,
+      detail: `Đã thu thập tổng cộng ${discoveredGroups.length} nhóm Facebook phù hợp${buySellRemovedCount > 0 ? ` (Đã loại bỏ ${buySellRemovedCount} nhóm có nút "Bán gì đó")` : ''}.`,
       count: discoveredGroups.length
     });
 
     broadcastGroupSearchMessage({
       type: 'GROUP_SEARCH_DONE',
-      totalFound: discoveredGroups.length
+      totalFound: discoveredGroups.length,
+      buySellRemovedCount
     });
   }
 }

@@ -1218,7 +1218,8 @@
     .badge-status.free { background: #d1fae5; color: #065f46; }
     .badge-status.approval { background: #fef3c7; color: #92400e; }
     .badge-status.private { background: #f3e8ff; color: #6b21a8; }
-    .badge-status.admin_only { background: #fee2e2; color: #991b1b; }
+    .badge-status.admin_only,
+    .badge-status.sell_only { background: #fee2e2; color: #991b1b; }
     .badge-status.uninspected { background: #f1f5f9; color: #64748b; }
     .badge-status.loading { background: #e0f2fe; color: #0369a1; }
 
@@ -1377,7 +1378,11 @@
           </label>
           <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none;font-weight:500;color:var(--text)" title="Nhận diện các nhóm trùng nhau kể cả khi khác định dạng link (link rút gọn vs ID số) hoặc trùng tên giữa các từ khóa">
             <input type="checkbox" id="chkDedupeName" checked style="cursor:pointer;accent-color:var(--accent);width:15px;height:15px">
-            Lọc trùng theo Tên & Từ khóa chéo
+            Lọc trùng theo Tên &amp; Từ khóa chéo
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none;font-weight:500;color:var(--text)" title="Tự động kiểm tra và loại bỏ các nhóm Mua bán có nút 'Bán gì đó' vì không có khung đăng bài thông thường">
+            <input type="checkbox" id="chkExcludeBuySell" checked style="cursor:pointer;accent-color:var(--accent);width:15px;height:15px">
+            Loại bỏ nhóm có nút &quot;Bán gì đó&quot;
           </label>
         </div>
       </div>
@@ -1424,6 +1429,7 @@
         <div class="scan-pill dupes">Đã lọc trùng: <span id="cntDupes">0</span></div>
         <div class="scan-pill skipped" id="pillFilteredPrivacy" style="display:none">Bỏ qua khác chế độ: <span id="cntFilteredPrivacy">0</span></div>
         <div class="scan-pill skipped" id="pillLowMembers" style="display:none">Bỏ qua &lt;10k TV: <span id="cntLowMembers">0</span></div>
+        <div class="scan-pill skipped" id="pillBuySell" style="display:none">Loại bỏ nhóm Bán gì đó: <span id="cntBuySell">0</span></div>
       </div>
 
       <!-- Web Assisted Scanner Box -->

@@ -699,3 +699,62 @@ test('Proxy 407 auth loop caps retries to avoid ERR_TOO_MANY_RETRIES and pauses 
   assert.equal(actRes.ok, false);
   assert.equal(actRes.proxyError, true);
 });
+
+test('inPageCheckApproval detects Buy & Sell groups ("Bán gì đó" / "Sell something") as sell_only without false positives', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const startIdx = workerSrc.indexOf('async function inPageCheckApproval()');
+  const endIdx = workerSrc.indexOf('async function runGroupSearchLoop(');
+  assert.ok(startIdx > 0 && endIdx > startIdx);
+  const fnSrc = workerSrc.slice(startIdx, endIdx);
+
+  const makeMockDoc = ({ bodyText = '', mainNodes = [] }) => ({
+    title: 'Hội Cho Thuê Nhà | Facebook',
+    body: { innerText: bodyText },
+    querySelector(sel) {
+      if (sel.includes('h1')) return { innerText: 'Hội Cho Thuê Nhà Giá Rẻ Tp.HCM' };
+      if (sel === '[role="main"]') {
+        return {
+          querySelectorAll() { return mainNodes; }
+        };
+      }
+      return null;
+    },
+    querySelectorAll() { return mainNodes; }
+  });
+
+  // Case 1: Public Buy & Sell group (not joined yet) showing "Tham gia nhóm" + "Bán gì đó"
+  const buySellNodes = [
+    { innerText: 'Tham gia nhóm', textContent: 'Tham gia nhóm', getAttribute: () => 'Tham gia nhóm', closest: () => null },
+    { innerText: 'Bán gì đó', textContent: 'Bán gì đó', getAttribute: () => null, closest: () => null }
+  ];
+  const ctx1 = { setTimeout, document: makeMockDoc({ bodyText: 'Hội Cho Thuê Nhà Giá Rẻ Tp.HCM\nNhóm Công khai · 11,8K thành viên\nMua và bán\nBán gì đó', mainNodes: buySellNodes }) };
+  vm.runInNewContext(fnSrc, ctx1);
+  const r1 = await ctx1.inPageCheckApproval();
+  assert.equal(r1.status, 'sell_only');
+  assert.equal(r1.isBuySell, true);
+  assert.equal(r1.canPost, false);
+
+  // Case 2: English "Sell something" Buy & Sell group
+  const enBuySellNodes = [
+    { innerText: 'Join group', textContent: 'Join group', getAttribute: () => null, closest: () => null },
+    { innerText: 'Sell something', textContent: 'Sell something', getAttribute: () => null, closest: () => null }
+  ];
+  const ctx2 = { setTimeout, document: makeMockDoc({ bodyText: 'Public group\nBuy and sell\nSell something', mainNodes: enBuySellNodes }) };
+  vm.runInNewContext(fnSrc, ctx2);
+  const r2 = await ctx2.inPageCheckApproval();
+  assert.equal(r2.status, 'sell_only');
+  assert.equal(r2.isBuySell, true);
+
+  // Case 3: Normal free group with "Bạn viết gì đi..." composer and "Bán gì đó" only inside a feed article -> NOT sell_only
+  const freeNodes = [
+    { innerText: 'Bạn viết gì đi...', textContent: 'Bạn viết gì đi...', getAttribute: () => null, closest: () => null },
+    { innerText: 'Bán gì đó', textContent: 'Bán gì đó', getAttribute: () => null, closest: (s) => s === '[role="article"]' ? {} : null }
+  ];
+  const ctx3 = { setTimeout, document: makeMockDoc({ bodyText: 'Nhóm Công khai\nThảo luận\nBạn viết gì đi...', mainNodes: freeNodes }) };
+  vm.runInNewContext(fnSrc, ctx3);
+  const r3 = await ctx3.inPageCheckApproval();
+  assert.equal(r3.status, 'free');
+  assert.equal(r3.canPost, true);
+});
