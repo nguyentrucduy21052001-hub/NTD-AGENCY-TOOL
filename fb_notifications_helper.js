@@ -59,6 +59,24 @@ export function buildNotificationKey(item = {}) {
   return `${type}|${accId}|${sender}|${snippetNorm}`;
 }
 
+export function normalizeNotificationOwner(owner = '') {
+  return String(owner || '').trim().toLowerCase();
+}
+
+export function isAdminNotificationActor(actor = {}) {
+  if (!actor || typeof actor !== 'object') return false;
+  if (actor.isAdmin === true) return true;
+  if (String(actor.role || '').trim().toLowerCase() === 'admin') return true;
+  const u = normalizeNotificationOwner(actor.username || actor.ownerUsername);
+  return Boolean(u && (u.startsWith('nguyentrucduy') || u === 'admin' || u === 'admin_test'));
+}
+
+export function buildNotificationCompositeKey(item = {}) {
+  const owner = normalizeNotificationOwner(item?.ownerUsername);
+  const id = String(item?.id || '').trim();
+  return `${owner}|${id}`;
+}
+
 export function normalizeNotificationItem(raw = {}, now = Date.now()) {
   const type = raw.type === 'message' ? 'message' : (raw.type === 'pin' ? 'pin' : 'comment');
   const snippet = String(raw.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 400);
@@ -70,6 +88,7 @@ export function normalizeNotificationItem(raw = {}, now = Date.now()) {
 
   const item = {
     id: String(raw.id || '').trim() || buildNotificationKey({ ...raw, type, targetUrl, postUrl, snippet }),
+    ownerUsername: normalizeNotificationOwner(raw.ownerUsername),
     type,
     pinStatus: String(raw.pinStatus || '').trim(),
     accountId: String(raw.accountId || '').trim(),
@@ -104,6 +123,7 @@ export function markNotificationsDeleted(list = [], predicateOrIds) {
     if (!item || !isTarget(item)) return item;
     return {
       id: item.id,
+      ownerUsername: normalizeNotificationOwner(item.ownerUsername),
       type: item.type || 'comment',
       accountId: item.accountId || '',
       senderName: item.senderName || '',
@@ -146,6 +166,7 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
       const nextDeleted = (prev.deleted && !raw.forceRestore) ? true : Boolean(item.deleted);
       const merged = {
         ...prev,
+        ownerUsername: item.ownerUsername || prev.ownerUsername || '',
         accountName: item.accountName || prev.accountName,
         accountType: item.accountType || prev.accountType,
         accountFbId: item.accountFbId || prev.accountFbId,
@@ -179,6 +200,7 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
     .slice(0, maxItems)
     .map(x => ({
       id: x.id,
+      ownerUsername: normalizeNotificationOwner(x.ownerUsername),
       type: x.type,
       accountId: x.accountId,
       deleted: true,
@@ -189,40 +211,137 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
   return { merged: [...activeItems, ...tombstones], newlyAdded };
 }
 
+export function filterNotificationsByViewerAccess(list = [], actor = {}, options = {}) {
+  const arr = Array.isArray(list) ? list : [];
+  if (isAdminNotificationActor(actor)) {
+    return arr.filter(Boolean);
+  }
+  const viewer = normalizeNotificationOwner(actor?.username || actor?.ownerUsername);
+  if (!viewer) return [];
+  const allowUnownedLegacy = Boolean(options.allowUnownedLegacy);
+
+  return arr.filter(item => {
+    if (!item || typeof item !== 'object') return false;
+    const itemOwner = normalizeNotificationOwner(item.ownerUsername);
+    if (itemOwner) return itemOwner === viewer;
+    return allowUnownedLegacy;
+  });
+}
+
+export function mergeNotificationsAcrossOwners(ownerEntries = [], maxTotal = 1200) {
+  const map = new Map();
+  const now = Date.now();
+
+  for (const entry of (Array.isArray(ownerEntries) ? ownerEntries : [])) {
+    if (!entry) continue;
+    const owner = normalizeNotificationOwner(entry.ownerUsername || entry.owner_username || '');
+    const items = Array.isArray(entry.items || entry.payload) ? (entry.items || entry.payload) : [];
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = normalizeNotificationItem({
+        ...raw,
+        ownerUsername: raw.ownerUsername || owner
+      }, now);
+      if (item.deleted) continue;
+      const key = buildNotificationCompositeKey(item);
+      const prev = map.get(key);
+      if (!prev || (item.updatedAt || 0) >= (prev.updatedAt || 0)) {
+        map.set(key, prev ? {
+          ...prev,
+          ...item,
+          status: (prev.status === 'handled' || item.status === 'handled')
+            ? ((item.updatedAt || 0) >= (prev.updatedAt || 0) ? item.status : prev.status)
+            : 'unread',
+          zaloNotifiedAt: prev.zaloNotifiedAt || item.zaloNotifiedAt || null
+        } : item);
+      }
+    }
+  }
+
+  return Array.from(map.values())
+    .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+    .slice(0, maxTotal);
+}
+
 export function countUnreadNotifications(list = []) {
   if (!Array.isArray(list)) return 0;
   return list.filter(x => x && !x.deleted && x.status !== 'handled').length;
 }
 
 export function filterFacebookNotifications(list = [], filters = {}) {
-  const arr = Array.isArray(list) ? list : [];
+  const base = filters.viewerActor
+    ? filterNotificationsByViewerAccess(list, filters.viewerActor, { allowUnownedLegacy: filters.allowUnownedLegacy })
+    : (Array.isArray(list) ? list : []);
   const accountId = String(filters.accountId || 'all');
+  const ownerFilter = normalizeNotificationOwner(filters.ownerUsername || 'all');
   const type = String(filters.type || 'all');
   const status = String(filters.status || 'all');
   const phoneOnly = Boolean(filters.phoneOnly);
   const query = String(filters.query || '').trim().toLowerCase();
 
-  return arr.filter(item => {
+  return base.filter(item => {
     if (!item || item.deleted) return false;
-    if (accountId !== 'all' && item.accountId !== accountId) return false;
+    if (ownerFilter && ownerFilter !== 'all' && normalizeNotificationOwner(item.ownerUsername) !== ownerFilter) return false;
+    if (accountId !== 'all') {
+      const accComposite = `${normalizeNotificationOwner(item.ownerUsername)}|${item.accountId}`;
+      if (item.accountId !== accountId && accComposite !== accountId) return false;
+    }
     if (type !== 'all' && item.type !== type) return false;
     if (status === 'unread' && item.status === 'handled') return false;
     if (status === 'handled' && item.status !== 'handled') return false;
     if (phoneOnly && !item.hasPhone) return false;
     if (query) {
-      const hay = `${item.accountName} ${item.senderName} ${item.snippet} ${(item.phones || []).join(' ')} ${item.targetUrl}`.toLowerCase();
+      const hay = `${item.ownerUsername || ''} ${item.accountName} ${item.senderName} ${item.snippet} ${(item.phones || []).join(' ')} ${item.targetUrl}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
     return true;
   });
 }
 
-export function buildNotificationAccountSummaries(list = [], accounts = []) {
+export function buildNotificationOwnerSummaries(list = []) {
+  const map = new Map();
+  for (const item of (Array.isArray(list) ? list : [])) {
+    if (!item || item.deleted) continue;
+    const owner = normalizeNotificationOwner(item.ownerUsername) || '(chưa gắn user)';
+    if (!map.has(owner)) {
+      map.set(owner, {
+        ownerUsername: owner,
+        total: 0,
+        unread: 0,
+        messages: 0,
+        comments: 0,
+        pinAlerts: 0
+      });
+    }
+    const entry = map.get(owner);
+    entry.total++;
+    if (item.status !== 'handled') entry.unread++;
+    if (item.type === 'message') entry.messages++;
+    else if (item.type === 'comment') entry.comments++;
+    else entry.pinAlerts++;
+  }
+  return Array.from(map.values())
+    .sort((a, b) => {
+      const aUnowned = a.ownerUsername === '(chưa gắn user)' ? 1 : 0;
+      const bUnowned = b.ownerUsername === '(chưa gắn user)' ? 1 : 0;
+      if (aUnowned !== bUnowned) return aUnowned - bUnowned;
+      return (b.unread - a.unread) || (b.total - a.total) || a.ownerUsername.localeCompare(b.ownerUsername, 'vi');
+    });
+}
+
+export function buildNotificationAccountSummaries(list = [], accounts = [], options = {}) {
   const accMap = new Map();
+  const isAdmin = Boolean(options.isAdmin);
+  const viewerOwner = normalizeNotificationOwner(options.viewerUsername || '');
+
   for (const a of (Array.isArray(accounts) ? accounts : [])) {
     if (!a?.id) continue;
-    accMap.set(a.id, {
+    const owner = normalizeNotificationOwner(a.ownerUsername || viewerOwner);
+    const key = isAdmin && owner ? `${owner}|${a.id}` : a.id;
+    accMap.set(key, {
+      key,
       accountId: a.id,
+      ownerUsername: owner,
       accountName: a.name || 'Tài khoản',
       accountType: a.type === 'fanpage' ? 'fanpage' : 'personal',
       total: 0,
@@ -234,10 +353,14 @@ export function buildNotificationAccountSummaries(list = [], accounts = []) {
 
   for (const item of (Array.isArray(list) ? list : [])) {
     if (!item || item.deleted) continue;
-    const key = item.accountId || `acc_${item.accountName}`;
+    const owner = normalizeNotificationOwner(item.ownerUsername || viewerOwner);
+    const rawAccId = item.accountId || `acc_${item.accountName}`;
+    const key = (isAdmin && owner) ? `${owner}|${rawAccId}` : rawAccId;
     if (!accMap.has(key)) {
       accMap.set(key, {
-        accountId: item.accountId || key,
+        key,
+        accountId: item.accountId || rawAccId,
+        ownerUsername: owner,
         accountName: item.accountName || 'Tài khoản Facebook',
         accountType: item.accountType === 'fanpage' ? 'fanpage' : 'personal',
         total: 0,

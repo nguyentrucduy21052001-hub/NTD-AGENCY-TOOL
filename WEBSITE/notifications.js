@@ -3,23 +3,95 @@
  * Tổng hợp tin nhắn Messenger & bình luận bài viết theo từng nick Facebook,
  * đồng bộ Zalo Bot và mở đúng phiên nick để trả lời chỉ bằng 1 bấm.
  */
-import { enforceLicenseGate } from './license.js';
-await enforceLicenseGate();
+import { enforceLicenseGate } from './license.js?v=20261215_1700';
+const activeLicenseInfo = await enforceLicenseGate();
 
 import {
   countUnreadNotifications,
   filterFacebookNotifications,
+  filterNotificationsByViewerAccess,
   buildNotificationAccountSummaries,
+  buildNotificationOwnerSummaries,
+  buildNotificationCompositeKey,
   mergeFacebookNotifications,
-  markNotificationsDeleted
-} from './fb_notifications_helper.js?v=20261214_2110';
+  mergeNotificationsAcrossOwners,
+  markNotificationsDeleted,
+  isAdminNotificationActor,
+  normalizeNotificationOwner
+} from './fb_notifications_helper.js?v=20261215_1655';
 
 const $ = id => document.getElementById(id);
 
+let ownNotifications = [];
+let storedNotificationsOwner = '';
+let cloudRowsByOwner = new Map();
+let cloudAccountsByOwner = new Map();
 let notifications = [];
 let accounts = [];
 let selectedAccountId = 'all';
+let selectedOwner = 'all';
 let toastTimer = null;
+
+function resolveViewerActor() {
+  let lic = activeLicenseInfo;
+  if (!lic) {
+    try {
+      const raw = localStorage.getItem('ntd_store_license') || localStorage.getItem('dg_license_cache');
+      if (raw) lic = JSON.parse(raw);
+    } catch (_) {}
+  }
+  const username = normalizeNotificationOwner(lic?.username);
+  const role = String(lic?.role || 'member').trim().toLowerCase();
+  const isAdmin = isAdminNotificationActor({ username, role });
+  return { username, role: isAdmin ? 'admin' : 'member', isAdmin };
+}
+
+const viewerActor = resolveViewerActor();
+
+function canAdoptLegacyUnowned() {
+  if (!viewerActor.username) return false;
+  return !storedNotificationsOwner || storedNotificationsOwner === viewerActor.username;
+}
+
+function getScopedOwnNotifications() {
+  if (!viewerActor.username && !viewerActor.isAdmin) return [];
+  const allowLegacy = canAdoptLegacyUnowned();
+  return filterNotificationsByViewerAccess(
+    ownNotifications,
+    { username: viewerActor.username, role: 'member' },
+    { allowUnownedLegacy: allowLegacy }
+  ).map(x => ({
+    ...x,
+    ownerUsername: normalizeNotificationOwner(x.ownerUsername) || viewerActor.username
+  }));
+}
+
+function recomputeVisibleNotifications() {
+  const scopedOwn = getScopedOwnNotifications();
+  if (!viewerActor.isAdmin) {
+    notifications = scopedOwn.filter(x => x && !x.deleted);
+    return notifications;
+  }
+
+  const ownerEntries = [];
+  const ownUser = viewerActor.username;
+  for (const [owner, list] of cloudRowsByOwner.entries()) {
+    if (ownUser && owner === ownUser) {
+      const { merged } = mergeFacebookNotifications(list, scopedOwn);
+      ownerEntries.push({ ownerUsername: owner, items: merged });
+    } else {
+      ownerEntries.push({ ownerUsername: owner, items: list });
+    }
+  }
+  if (ownUser && !cloudRowsByOwner.has(ownUser) && scopedOwn.length > 0) {
+    ownerEntries.push({ ownerUsername: ownUser, items: scopedOwn });
+  } else if (!ownUser && scopedOwn.length > 0) {
+    ownerEntries.push({ ownerUsername: '', items: scopedOwn });
+  }
+
+  notifications = mergeNotificationsAcrossOwners(ownerEntries);
+  return notifications;
+}
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -57,23 +129,49 @@ async function sendExtCommand(message) {
   return await chrome.runtime.sendMessage(message);
 }
 
-async function persistNotificationsUpdate(nextList) {
-  notifications = nextList;
-  await chrome.storage.local.set({ fbNotifications: nextList });
+async function persistOwnNotifications(nextOwnList) {
+  const cleanOwn = (Array.isArray(nextOwnList) ? nextOwnList : [])
+    .filter(x => x && typeof x === 'object')
+    .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || viewerActor.username }));
+  ownNotifications = cleanOwn;
+  if (viewerActor.username) storedNotificationsOwner = viewerActor.username;
+  const storageObj = { fbNotifications: cleanOwn };
+  if (viewerActor.username) storageObj.fbNotificationsOwner = viewerActor.username;
+  await chrome.storage.local.set(storageObj);
+
   const isWeb = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
   if (isWeb && window.chrome?.runtime?.sendToExtension) {
     window.chrome.runtime.sendToExtension({
       type: 'SYNC_DATA_TO_EXTENSION',
-      data: { fbNotifications: nextList }
+      data: storageObj
     }).catch(() => {});
   }
   try {
-    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261214_2130');
-    const username = await getActiveSyncUsername();
+    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261215_1700');
+    const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
-      pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: true, fbNotifications: nextList }).catch(() => {});
+      await pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: true, fbNotifications: cleanOwn }).catch(() => {});
     }
   } catch (_) {}
+}
+
+async function applyOwnerUpdatesMap(ownerUpdates) {
+  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261215_1700');
+  const tasks = [];
+  for (const [owner, nextList] of ownerUpdates.entries()) {
+    const normOwner = normalizeNotificationOwner(owner);
+    if (!normOwner || normOwner === viewerActor.username) {
+      if (viewerActor.isAdmin && normOwner && cloudRowsByOwner.has(normOwner)) {
+        cloudRowsByOwner.set(normOwner, nextList);
+      }
+      tasks.push(persistOwnNotifications(nextList));
+    } else if (viewerActor.isAdmin) {
+      cloudRowsByOwner.set(normOwner, nextList);
+      tasks.push(supabasePushUserNotifications(normOwner, nextList).catch(() => {}));
+    }
+  }
+  await Promise.all(tasks);
+  recomputeVisibleNotifications();
 }
 
 function renderScanTargetDropdown() {
@@ -90,8 +188,68 @@ function renderScanTargetDropdown() {
   sel.value = eligible.some(a => a.id === prev) ? prev : 'all';
 }
 
-function renderKPIs() {
+function renderRoleHeader() {
+  const badge = $('nfRoleBadge');
+  if (!badge) return;
+  if (viewerActor.isAdmin) {
+    badge.textContent = '👑 Admin · Xem tất cả nhân viên';
+    badge.className = 'nf-role-pill admin';
+  } else {
+    badge.textContent = `🔒 Chỉ dữ liệu của ${viewerActor.username || 'bạn'}`;
+    badge.className = 'nf-role-pill';
+  }
+  badge.hidden = false;
+}
+
+function getOwnerScopedNotifications() {
   const active = notifications.filter(x => x && !x.deleted);
+  if (!viewerActor.isAdmin || selectedOwner === 'all') return active;
+  return active.filter(x => (normalizeNotificationOwner(x.ownerUsername) || '(chưa gắn user)') === selectedOwner);
+}
+
+function renderOwnerChips() {
+  const wrap = $('nfOwnerChips');
+  if (!wrap) return;
+  if (!viewerActor.isAdmin) {
+    wrap.hidden = true;
+    wrap.innerHTML = '';
+    return;
+  }
+
+  const active = notifications.filter(x => x && !x.deleted);
+  const summaries = buildNotificationOwnerSummaries(active);
+  const totalUnread = countUnreadNotifications(active);
+
+  if (selectedOwner !== 'all' && !summaries.some(s => s.ownerUsername === selectedOwner)) {
+    selectedOwner = 'all';
+  }
+
+  wrap.hidden = false;
+  const chips = [
+    `<button type="button" class="nf-acc-chip nf-owner-chip ${selectedOwner === 'all' ? 'active' : ''}" data-owner="all">
+      <span>Tất cả nhân viên (${active.length})</span>
+      ${totalUnread > 0 ? `<span class="nf-acc-unread">${totalUnread} mới</span>` : ''}
+    </button>`,
+    ...summaries.map(s => `
+      <button type="button" class="nf-acc-chip nf-owner-chip ${selectedOwner === s.ownerUsername ? 'active' : ''}" data-owner="${escapeHtml(s.ownerUsername)}">
+        <span>👤 ${escapeHtml(s.ownerUsername)} (${s.total})</span>
+        ${s.unread > 0 ? `<span class="nf-acc-unread">${s.unread}</span>` : ''}
+      </button>
+    `)
+  ];
+
+  wrap.innerHTML = `<span class="nf-chips-label">Theo nhân viên:</span>${chips.join('')}`;
+  wrap.querySelectorAll('.nf-owner-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      selectedOwner = btn.getAttribute('data-owner') || 'all';
+      selectedAccountId = 'all';
+      renderAll();
+    });
+  });
+}
+
+function renderKPIs() {
+  const active = getOwnerScopedNotifications();
   const unread = countUnreadNotifications(active);
   const msgs = active.filter(x => x.type === 'message');
   const cmts = active.filter(x => x.type === 'comment');
@@ -109,11 +267,17 @@ function renderKPIs() {
 function renderAccountChips() {
   const wrap = $('nfAccountChips');
   if (!wrap) return;
-  const active = notifications.filter(x => x && !x.deleted);
-  const summaries = buildNotificationAccountSummaries(active, accounts);
+  const active = getOwnerScopedNotifications();
+  const visibleAccounts = (!viewerActor.isAdmin || selectedOwner === 'all' || selectedOwner === viewerActor.username)
+    ? accounts
+    : (cloudAccountsByOwner.get(selectedOwner) || []);
+  const summaries = buildNotificationAccountSummaries(active, visibleAccounts, {
+    isAdmin: viewerActor.isAdmin,
+    viewerUsername: viewerActor.username
+  });
   const totalUnread = countUnreadNotifications(active);
 
-  if (selectedAccountId !== 'all' && !summaries.some(s => s.accountId === selectedAccountId)) {
+  if (selectedAccountId !== 'all' && !summaries.some(s => (s.key || s.accountId) === selectedAccountId || s.accountId === selectedAccountId)) {
     selectedAccountId = 'all';
   }
 
@@ -122,12 +286,18 @@ function renderAccountChips() {
       <span>Tất cả nick (${active.length})</span>
       ${totalUnread > 0 ? `<span class="nf-acc-unread">${totalUnread} mới</span>` : ''}
     </button>`,
-    ...summaries.map(s => `
-      <button type="button" class="nf-acc-chip ${selectedAccountId === s.accountId ? 'active' : ''}" data-acc-id="${escapeHtml(s.accountId)}">
-        <span>${s.accountType === 'fanpage' ? '📢' : '👤'} ${escapeHtml(s.accountName)} (${s.total})</span>
+    ...summaries.map(s => {
+      const chipKey = s.key || s.accountId;
+      const ownerSuffix = (viewerActor.isAdmin && selectedOwner === 'all' && s.ownerUsername && s.ownerUsername !== viewerActor.username)
+        ? ` · ${s.ownerUsername}`
+        : '';
+      return `
+      <button type="button" class="nf-acc-chip ${selectedAccountId === chipKey ? 'active' : ''}" data-acc-id="${escapeHtml(chipKey)}">
+        <span>${s.accountType === 'fanpage' ? '📢' : '👤'} ${escapeHtml(s.accountName + ownerSuffix)} (${s.total})</span>
         ${s.unread > 0 ? `<span class="nf-acc-unread">${s.unread}</span>` : ''}
       </button>
-    `)
+    `;
+    })
   ];
 
   wrap.innerHTML = `<span class="nf-chips-label">Theo từng nick:</span>${chips.join('')}`;
@@ -142,6 +312,9 @@ function renderAccountChips() {
 
 function getCurrentFilters() {
   return {
+    viewerActor,
+    allowUnownedLegacy: canAdoptLegacyUnowned(),
+    ownerUsername: viewerActor.isAdmin ? selectedOwner : 'all',
     accountId: selectedAccountId,
     type: $('nfTypeFilter')?.value || 'all',
     status: $('nfStatusFilter')?.value || 'all',
@@ -157,6 +330,7 @@ function renderList() {
 
   const filtered = filterFacebookNotifications(notifications, getCurrentFilters());
   if (filtered.length === 0) {
+    listEl.innerHTML = '';
     listEl.hidden = true;
     emptyEl.hidden = false;
     return;
@@ -166,6 +340,7 @@ function renderList() {
   listEl.hidden = false;
 
   listEl.innerHTML = filtered.map(item => {
+    const itemKey = buildNotificationCompositeKey(item);
     const isUnread = item.status !== 'handled';
     const isMsg = item.type === 'message';
     const isPin = item.type === 'pin';
@@ -175,14 +350,18 @@ function renderList() {
     const phoneBadge = item.hasPhone
       ? `<button type="button" class="nf-badge phone" data-copy-phone="${escapeHtml(item.phones[0])}" title="Bấm để copy SĐT">📞 ${escapeHtml(item.phones.join(', '))}</button>`
       : '';
+    const ownerBadge = viewerActor.isAdmin
+      ? `<span class="nf-badge owner" title="Nhân viên / tài khoản hệ thống sở hữu">${escapeHtml('🧑 ' + (item.ownerUsername || viewerActor.username || 'n/a'))}</span>`
+      : '';
 
     return `
-      <article class="nf-item ${isUnread ? 'unread' : 'handled'}" data-id="${escapeHtml(item.id)}">
+      <article class="nf-item ${isUnread ? 'unread' : 'handled'}" data-id="${escapeHtml(item.id)}" data-item-key="${escapeHtml(itemKey)}">
         <div class="nf-type-icon ${typeCls}">${typeEmoji}</div>
 
         <div class="nf-item-body">
           <div class="nf-item-top">
             <span class="nf-sender">${escapeHtml(item.senderName)}</span>
+            ${ownerBadge}
             <span class="nf-badge acc">${item.accountType === 'fanpage' ? '📢' : '👤'} ${escapeHtml(item.accountName)}</span>
             <span class="nf-badge ${typeCls}">${typeLabel}</span>
             ${isUnread ? '<span class="nf-badge unread-dot">Chưa xử lý</span>' : '<span class="nf-badge">✓ Đã xử lý</span>'}
@@ -197,22 +376,22 @@ function renderList() {
         </div>
 
         <div class="nf-item-actions">
-          <button type="button" class="nf-btn primary" data-reply-id="${escapeHtml(item.id)}" title="Tự nạp Cookie nick này và mở thẳng trang chat/bình luận để trả lời">⚡ Mở nick trả lời</button>
-          <button type="button" class="nf-btn" data-toggle-id="${escapeHtml(item.id)}">${isUnread ? '✓ Đã xử lý' : '↩️ Mở lại'}</button>
-          <button type="button" class="nf-btn danger" data-delete-id="${escapeHtml(item.id)}" title="Xóa thông báo này">🗑️</button>
+          <button type="button" class="nf-btn primary" data-reply-key="${escapeHtml(itemKey)}" title="Tự nạp Cookie nick này và mở thẳng trang chat/bình luận để trả lời">⚡ Mở nick trả lời</button>
+          <button type="button" class="nf-btn" data-toggle-key="${escapeHtml(itemKey)}">${isUnread ? '✓ Đã xử lý' : '↩️ Mở lại'}</button>
+          <button type="button" class="nf-btn danger" data-delete-key="${escapeHtml(itemKey)}" title="Xóa thông báo này">🗑️</button>
         </div>
       </article>
     `;
   }).join('');
 
-  listEl.querySelectorAll('[data-reply-id]').forEach(btn => {
-    btn.addEventListener('click', () => handleReplyItem(btn.getAttribute('data-reply-id'), btn));
+  listEl.querySelectorAll('[data-reply-key]').forEach(btn => {
+    btn.addEventListener('click', () => handleReplyItem(btn.getAttribute('data-reply-key'), btn));
   });
-  listEl.querySelectorAll('[data-toggle-id]').forEach(btn => {
-    btn.addEventListener('click', () => handleToggleStatus(btn.getAttribute('data-toggle-id')));
+  listEl.querySelectorAll('[data-toggle-key]').forEach(btn => {
+    btn.addEventListener('click', () => handleToggleStatus(btn.getAttribute('data-toggle-key')));
   });
-  listEl.querySelectorAll('[data-delete-id]').forEach(btn => {
-    btn.addEventListener('click', () => handleDeleteItem(btn.getAttribute('data-delete-id')));
+  listEl.querySelectorAll('[data-delete-key]').forEach(btn => {
+    btn.addEventListener('click', () => handleDeleteItem(btn.getAttribute('data-delete-key')));
   });
   listEl.querySelectorAll('[data-copy-phone]').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -245,10 +424,40 @@ function updateScanUI(status) {
   }
 }
 
-async function handleReplyItem(id, btn) {
-  const item = notifications.find(x => x.id === id);
+function resolveAccountForNotification(item) {
+  if (!item) return null;
+  const itemOwner = normalizeNotificationOwner(item.ownerUsername);
+  if (!itemOwner || itemOwner === viewerActor.username) {
+    const localMatch = accounts.find(a => a && a.id === item.accountId);
+    if (localMatch) return localMatch;
+  }
+  if (viewerActor.isAdmin && itemOwner) {
+    const ownerAccs = cloudAccountsByOwner.get(itemOwner) || [];
+    const cloudMatch = ownerAccs.find(a => a && a.id === item.accountId);
+    if (cloudMatch) return cloudMatch;
+    if (itemOwner === viewerActor.username) return null;
+    // Fallback tìm trong tài khoản local nếu admin có dùng chung nick
+    return accounts.find(a => a && a.id === item.accountId) || null;
+  }
+  return null;
+}
+
+function getSourceListForOwner(owner) {
+  const norm = normalizeNotificationOwner(owner);
+  if (!norm || norm === viewerActor.username) {
+    const scopedOwn = getScopedOwnNotifications();
+    if (viewerActor.isAdmin && norm && cloudRowsByOwner.has(norm)) {
+      return mergeFacebookNotifications(cloudRowsByOwner.get(norm), scopedOwn).merged;
+    }
+    return scopedOwn;
+  }
+  return Array.isArray(cloudRowsByOwner.get(norm)) ? cloudRowsByOwner.get(norm) : [];
+}
+
+async function handleReplyItem(itemKey, btn) {
+  const item = notifications.find(x => buildNotificationCompositeKey(x) === itemKey);
   if (!item) return;
-  const acc = accounts.find(a => a.id === item.accountId);
+  const acc = resolveAccountForNotification(item);
   if (!acc) {
     showToast('⚠️ Không tìm thấy tài khoản này trong danh sách hiện tại.');
     return;
@@ -268,8 +477,11 @@ async function handleReplyItem(id, btn) {
     if (res && res.ok) {
       showToast(`✅ Đã chuyển sang "${acc.name}" và mở trang trả lời!`);
       if (item.status !== 'handled') {
-        const next = notifications.map(x => x.id === id ? { ...x, status: 'handled', updatedAt: Date.now() } : x);
-        await persistNotificationsUpdate(next);
+        const owner = normalizeNotificationOwner(item.ownerUsername) || viewerActor.username;
+        const srcList = getSourceListForOwner(owner);
+        const now = Date.now();
+        const nextList = srcList.map(x => buildNotificationCompositeKey(x) === itemKey ? { ...x, status: 'handled', updatedAt: now } : x);
+        await applyOwnerUpdatesMap(new Map([[owner, nextList]]));
         renderAll();
       }
     } else {
@@ -283,26 +495,38 @@ async function handleReplyItem(id, btn) {
   }
 }
 
-async function handleToggleStatus(id) {
-  const next = notifications.map(x => {
-    if (x.id !== id) return x;
-    return { ...x, status: x.status === 'handled' ? 'unread' : 'handled', updatedAt: Date.now() };
-  });
-  await persistNotificationsUpdate(next);
+async function handleToggleStatus(itemKey) {
+  const item = notifications.find(x => buildNotificationCompositeKey(x) === itemKey);
+  if (!item) return;
+  const owner = normalizeNotificationOwner(item.ownerUsername) || viewerActor.username;
+  if (!viewerActor.isAdmin && owner !== viewerActor.username) return;
+  const srcList = getSourceListForOwner(owner);
+  const now = Date.now();
+  const nextStatus = item.status === 'handled' ? 'unread' : 'handled';
+  const nextList = srcList.map(x => buildNotificationCompositeKey(x) === itemKey ? { ...x, status: nextStatus, updatedAt: now } : x);
+  await applyOwnerUpdatesMap(new Map([[owner, nextList]]));
   renderAll();
 }
 
-async function handleDeleteItem(id) {
-  const next = markNotificationsDeleted(notifications, [id]);
-  await persistNotificationsUpdate(next);
+async function handleDeleteItem(itemKey) {
+  const item = notifications.find(x => buildNotificationCompositeKey(x) === itemKey);
+  if (!item) return;
+  const owner = normalizeNotificationOwner(item.ownerUsername) || viewerActor.username;
+  if (!viewerActor.isAdmin && owner !== viewerActor.username) return;
+  const srcList = getSourceListForOwner(owner);
+  const nextList = markNotificationsDeleted(srcList, x => buildNotificationCompositeKey(x) === itemKey);
+  await applyOwnerUpdatesMap(new Map([[owner, nextList]]));
   renderAll();
   showToast('🗑️ Đã xóa thông báo.');
 }
 
 async function loadStateAndRender() {
-  const st = await chrome.storage.local.get(['fbNotifications', 'accounts', 'fbNotifyScanStatus']);
-  notifications = Array.isArray(st.fbNotifications) ? st.fbNotifications : [];
+  renderRoleHeader();
+  const st = await chrome.storage.local.get(['fbNotifications', 'fbNotificationsOwner', 'accounts', 'fbNotifyScanStatus']);
+  ownNotifications = Array.isArray(st.fbNotifications) ? st.fbNotifications : [];
+  storedNotificationsOwner = normalizeNotificationOwner(st.fbNotificationsOwner);
   accounts = Array.isArray(st.accounts) ? st.accounts : [];
+  recomputeVisibleNotifications();
   renderScanTargetDropdown();
   updateScanUI(st.fbNotifyScanStatus || null);
 
@@ -313,14 +537,27 @@ async function loadStateAndRender() {
       const extState = await window.chrome.runtime.sendToExtension({ type: 'GET_STATE', probe: true, timeoutMs: 2500 });
       if (extState?.ok) {
         if (Array.isArray(extState.fbNotifications) && extState.fbNotifications.length > 0) {
-          const { merged } = mergeFacebookNotifications(notifications, extState.fbNotifications);
-          if (JSON.stringify(merged) !== JSON.stringify(notifications)) {
-            notifications = merged;
-            await chrome.storage.local.set({ fbNotifications: notifications });
+          const allowLegacy = canAdoptLegacyUnowned();
+          const scopedIncoming = viewerActor.username
+            ? filterNotificationsByViewerAccess(
+                extState.fbNotifications,
+                { username: viewerActor.username, role: 'member' },
+                { allowUnownedLegacy: allowLegacy }
+              ).map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || viewerActor.username }))
+            : [];
+          const scopedLocal = getScopedOwnNotifications();
+          const { merged } = mergeFacebookNotifications(scopedLocal, scopedIncoming);
+          if (JSON.stringify(merged) !== JSON.stringify(ownNotifications)) {
+            ownNotifications = merged;
+            if (viewerActor.username) storedNotificationsOwner = viewerActor.username;
+            await chrome.storage.local.set({
+              fbNotifications: ownNotifications,
+              ...(viewerActor.username ? { fbNotificationsOwner: viewerActor.username } : {})
+            });
           }
         }
         if (Array.isArray(extState.accounts) && extState.accounts.length > 0) {
-          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261214_2130');
+          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261215_1700');
           const { deletedAccounts = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
           const mergedAccs = applyAccountDeletionTombstones(
             mergeAccountLists(accounts, extState.accounts, false),
@@ -337,25 +574,39 @@ async function loadStateAndRender() {
     } catch (_) {}
   }
 
-  // Đồng bộ ngầm từ Supabase Cloud nếu có
+  // Đồng bộ ngầm từ Supabase Cloud: Admin tải tất cả user, Member chỉ tải của chính mình
   try {
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261214_2130');
-    const username = await getActiveSyncUsername();
+    const {
+      getActiveSyncUsername,
+      hydrateLocalFromSupabase,
+      supabaseFetchAllUserNotifications
+    } = await import('./supabase.js?v=20261215_1700');
+    const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       const hRes = await hydrateLocalFromSupabase(username, { force: false });
       if (hRes?.changed) {
-        const latest = await chrome.storage.local.get(['fbNotifications', 'accounts']);
-        if (Array.isArray(latest.fbNotifications)) notifications = latest.fbNotifications;
+        const latest = await chrome.storage.local.get(['fbNotifications', 'fbNotificationsOwner', 'accounts']);
+        if (Array.isArray(latest.fbNotifications)) ownNotifications = latest.fbNotifications;
+        if (latest.fbNotificationsOwner !== undefined) storedNotificationsOwner = normalizeNotificationOwner(latest.fbNotificationsOwner);
         if (Array.isArray(latest.accounts)) accounts = latest.accounts;
         renderScanTargetDropdown();
       }
     }
+    if (viewerActor.isAdmin) {
+      const adminRes = await supabaseFetchAllUserNotifications();
+      if (adminRes?.ok) {
+        cloudRowsByOwner = new Map((adminRes.ownerRows || []).map(r => [r.ownerUsername, r.items]));
+        cloudAccountsByOwner = new Map(Object.entries(adminRes.accountsByOwner || {}));
+      }
+    }
   } catch (_) {}
 
+  recomputeVisibleNotifications();
   renderAll();
 }
 
 function renderAll() {
+  renderOwnerChips();
   renderKPIs();
   renderAccountChips();
   renderList();
@@ -385,23 +636,39 @@ $('nfStopScanBtn')?.addEventListener('click', async () => {
 });
 
 $('nfMarkAllReadBtn')?.addEventListener('click', async () => {
-  const hasUnread = notifications.some(x => x && !x.deleted && x.status !== 'handled');
-  if (!hasUnread) return;
+  const scopeItems = getOwnerScopedNotifications().filter(x => x && !x.deleted && x.status !== 'handled');
+  if (!scopeItems.length) return;
   const now = Date.now();
-  const next = notifications.map(x => (!x || x.deleted) ? x : { ...x, status: 'handled', updatedAt: now });
-  await persistNotificationsUpdate(next);
+  const targetKeys = new Set(scopeItems.map(buildNotificationCompositeKey));
+  const ownersToUpdate = new Set(scopeItems.map(x => normalizeNotificationOwner(x.ownerUsername) || viewerActor.username));
+  const updates = new Map();
+  for (const owner of ownersToUpdate) {
+    const srcList = getSourceListForOwner(owner);
+    const nextList = srcList.map(x => (!x || x.deleted || !targetKeys.has(buildNotificationCompositeKey(x)))
+      ? x
+      : { ...x, status: 'handled', updatedAt: now });
+    updates.set(owner, nextList);
+  }
+  await applyOwnerUpdatesMap(updates);
   renderAll();
   showToast('✅ Đã đánh dấu tất cả thông báo là đã xử lý.');
 });
 
 $('nfClearHandledBtn')?.addEventListener('click', async () => {
-  const hasHandled = notifications.some(x => x && !x.deleted && x.status === 'handled');
-  if (!hasHandled) {
+  const scopeHandled = getOwnerScopedNotifications().filter(x => x && !x.deleted && x.status === 'handled');
+  if (!scopeHandled.length) {
     showToast('ℹ️ Không có mục nào đã xử lý để dọn.');
     return;
   }
-  const next = markNotificationsDeleted(notifications, x => !x.deleted && x.status === 'handled');
-  await persistNotificationsUpdate(next);
+  const targetKeys = new Set(scopeHandled.map(buildNotificationCompositeKey));
+  const ownersToUpdate = new Set(scopeHandled.map(x => normalizeNotificationOwner(x.ownerUsername) || viewerActor.username));
+  const updates = new Map();
+  for (const owner of ownersToUpdate) {
+    const srcList = getSourceListForOwner(owner);
+    const nextList = markNotificationsDeleted(srcList, x => x && !x.deleted && targetKeys.has(buildNotificationCompositeKey(x)));
+    updates.set(owner, nextList);
+  }
+  await applyOwnerUpdatesMap(updates);
   renderAll();
   showToast('🧹 Đã dọn các thông báo đã xử lý.');
 });
@@ -412,8 +679,14 @@ $('nfClearHandledBtn')?.addEventListener('click', async () => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
-  if (changes.fbNotifications) {
-    notifications = Array.isArray(changes.fbNotifications.newValue) ? changes.fbNotifications.newValue : [];
+  if (changes.fbNotifications || changes.fbNotificationsOwner) {
+    if (changes.fbNotifications) {
+      ownNotifications = Array.isArray(changes.fbNotifications.newValue) ? changes.fbNotifications.newValue : [];
+    }
+    if (changes.fbNotificationsOwner) {
+      storedNotificationsOwner = normalizeNotificationOwner(changes.fbNotificationsOwner.newValue);
+    }
+    recomputeVisibleNotifications();
     renderAll();
   }
   if (changes.accounts) {
@@ -429,8 +702,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.runtime?.onMessage?.addListener((msg) => {
   if (!msg) return;
   if (msg.type === 'FB_NOTIFICATIONS_UPDATED' && Array.isArray(msg.fbNotifications)) {
-    notifications = msg.fbNotifications;
-    chrome.storage.local.set({ fbNotifications: notifications }).catch(() => {});
+    const allowLegacy = canAdoptLegacyUnowned();
+    ownNotifications = viewerActor.username
+      ? filterNotificationsByViewerAccess(
+          msg.fbNotifications,
+          { username: viewerActor.username, role: 'member' },
+          { allowUnownedLegacy: allowLegacy }
+        ).map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || viewerActor.username }))
+      : [];
+    chrome.storage.local.set({ fbNotifications: ownNotifications }).catch(() => {});
+    recomputeVisibleNotifications();
     renderAll();
   }
   if (msg.type === 'FB_NOTIFY_SCAN_PROGRESS' && msg.status) {

@@ -31,11 +31,13 @@ import {
 import { initRemoteWorker, logRemoteStep, syncCampaignProgressToSupabase } from './remote_worker.js';
 import {
   mergeFacebookNotifications,
+  filterNotificationsByViewerAccess,
+  normalizeNotificationOwner,
   formatInteractionZaloMessage
 } from './fb_notifications_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261215_1635';
+const WORKER_VERSION = '20261215_1700';
 
 export function executeExtensionCommand(m) {
   return new Promise((resolve) => {
@@ -3145,9 +3147,36 @@ async function resolveAccountPinAlerts(accountId) {
   });
 }
 
+async function resolveWorkerNotificationOwner() {
+  let username = await resolveActiveSyncUsername().catch(() => '');
+  if (!username) {
+    try {
+      const st = await chrome.storage.local.get(['license', 'ntd_license']);
+      username = normalizeNotificationOwner(st?.license?.username || st?.ntd_license?.username || '');
+    } catch (_) {}
+  }
+  return normalizeNotificationOwner(username);
+}
+
 async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true } = {}) {
-  const { fbNotifications: existing = [] } = await chrome.storage.local.get('fbNotifications');
-  const { merged, newlyAdded } = mergeFacebookNotifications(existing, rawIncomingItems);
+  const username = await resolveWorkerNotificationOwner();
+  const { fbNotifications: existingRaw = [], fbNotificationsOwner = '' } = await chrome.storage.local.get(['fbNotifications', 'fbNotificationsOwner']);
+  const storedOwner = normalizeNotificationOwner(fbNotificationsOwner);
+  const canAdoptLegacy = !username || !storedOwner || storedOwner === username;
+
+  const existing = username
+    ? filterNotificationsByViewerAccess(
+        Array.isArray(existingRaw) ? existingRaw : [],
+        { username, role: 'member' },
+        { allowUnownedLegacy: canAdoptLegacy }
+      ).map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || username }))
+    : (Array.isArray(existingRaw) ? existingRaw : []);
+
+  const taggedIncoming = (Array.isArray(rawIncomingItems) ? rawIncomingItems : [])
+    .filter(x => x && typeof x === 'object')
+    .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || username }));
+
+  const { merged, newlyAdded } = mergeFacebookNotifications(existing, taggedIncoming);
 
   const now = Date.now();
   const pendingZalo = newlyAdded.filter(x => x && x.status !== 'handled' && !x.zaloNotifiedAt);
@@ -3161,23 +3190,18 @@ async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true
     }
   }
 
-  await chrome.storage.local.set({ fbNotifications: finalMerged });
+  const storageUpdate = { fbNotifications: finalMerged };
+  if (username) storageUpdate.fbNotificationsOwner = username;
+  await chrome.storage.local.set(storageUpdate);
   broadcastFbNotifyEvent({
     type: 'FB_NOTIFICATIONS_UPDATED',
     fbNotifications: finalMerged,
     newlyAddedCount: newlyAdded.length
   });
 
-  if (!globalThis.__NTD_TEST_ENV__ && (newlyAdded.length > 0 || finalMerged.length > 0)) {
+  if (!globalThis.__NTD_TEST_ENV__ && username && (newlyAdded.length > 0 || finalMerged.length > 0)) {
     try {
-      let username = await resolveActiveSyncUsername();
-      if (!username) {
-        const st = await chrome.storage.local.get(['license', 'ntd_license']).catch(() => ({}));
-        username = String(st?.license?.username || st?.ntd_license?.username || '').trim().toLowerCase();
-      }
-      if (username) {
-        await pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: false, fbNotifications: finalMerged });
-      }
+      await pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: false, fbNotifications: finalMerged });
     } catch (_) {}
   }
 

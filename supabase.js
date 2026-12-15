@@ -5,7 +5,7 @@
 
 import { sanitizeScheduledJobsForCloud } from './post_schedule_helper.js';
 import { isValidMapsJob, pickBestMapsJob, extractMapsJobSnapshot } from './maps_job_state.js';
-import { mergeFacebookNotifications } from './fb_notifications_helper.js';
+import { mergeFacebookNotifications, filterNotificationsByViewerAccess, normalizeNotificationOwner } from './fb_notifications_helper.js?v=20261215_1655';
 
 // Key lưu trữ cấu hình trong chrome.storage.local
 export const STORAGE_SUPABASE_URL = 'ntd_supabase_url';
@@ -2392,6 +2392,61 @@ export async function supabaseFetchWorkspace(username) {
   }
 }
 
+/**
+ * [ADMIN] Tải toàn bộ thông báo Facebook (`fbNotifications`) và metadata nick (`accounts`) của tất cả nhân viên
+ */
+export async function supabaseFetchAllUserNotifications() {
+  if (!(await isSupabaseConfigured())) return { ok: false, skipped: true, ownerRows: [], accountsByOwner: {} };
+  try {
+    const [notifRows, accRows] = await Promise.all([
+      supabaseRequest('ntd_workspaces?data_key=eq.fbNotifications&select=owner_username,payload,updated_at', { timeout: 12000 }).catch(() => []),
+      supabaseRequest('ntd_workspaces?data_key=eq.accounts&select=owner_username,payload', { timeout: 10000 }).catch(() => [])
+    ]);
+
+    const accountsByOwner = {};
+    if (Array.isArray(accRows)) {
+      for (const r of accRows) {
+        const owner = normalizeNotificationOwner(r?.owner_username);
+        if (!owner || !Array.isArray(r?.payload)) continue;
+        accountsByOwner[owner] = r.payload.map(a => (a && typeof a === 'object' ? { ...a, ownerUsername: owner } : a)).filter(Boolean);
+      }
+    }
+
+    const ownerRows = [];
+    if (Array.isArray(notifRows)) {
+      for (const r of notifRows) {
+        const owner = normalizeNotificationOwner(r?.owner_username);
+        if (!owner) continue;
+        const rawList = Array.isArray(r?.payload) ? r.payload : [];
+        const tagged = rawList
+          .filter(x => x && typeof x === 'object')
+          .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || owner }));
+        ownerRows.push({
+          ownerUsername: owner,
+          updatedAt: r.updated_at || null,
+          items: tagged
+        });
+      }
+    }
+    return { ok: true, ownerRows, accountsByOwner };
+  } catch (err) {
+    if (isMissingTableError(err)) return { ok: false, needTables: true, ownerRows: [], accountsByOwner: {} };
+    throw err;
+  }
+}
+
+/**
+ * [ADMIN] Cập nhật mảng `fbNotifications` cho một user cụ thể trong `ntd_workspaces`
+ */
+export async function supabasePushUserNotifications(ownerUsername, items = []) {
+  const o = normalizeNotificationOwner(ownerUsername);
+  if (!o || !(await isSupabaseConfigured())) return { ok: false, skipped: true };
+  const cleaned = (Array.isArray(items) ? items : [])
+    .filter(x => x && typeof x === 'object')
+    .map(x => ({ ...x, ownerUsername: o }));
+  return await supabaseUpsertWorkspaceKeys(o, { fbNotifications: cleaned });
+}
+
 export async function supabaseUpsertScannedPhones(username, source, rawRows) {
   const u = (username || '').trim().toLowerCase();
   if (!u || !Array.isArray(rawRows) || rawRows.length === 0) return { ok: true, count: 0 };
@@ -2483,6 +2538,16 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
       if (simpleScope && startLedger[simpleScope]?.pending) continue;
       wsMap[k] = options?.[k] !== undefined ? options[k] : local[k];
     }
+  }
+
+  // Bảo vệ cách ly dữ liệu thông báo theo chủ sở hữu: chỉ đẩy các mục thuộc user hiện tại (hoặc mục cũ chưa gắn chủ)
+  if (Array.isArray(wsMap.fbNotifications)) {
+    const scopedNotifs = filterNotificationsByViewerAccess(
+      wsMap.fbNotifications,
+      { username: u, role: 'member' },
+      { allowUnownedLegacy: true }
+    ).map(it => ({ ...it, ownerUsername: normalizeNotificationOwner(it.ownerUsername) || u }));
+    wsMap.fbNotifications = scopedNotifs;
   }
 
   // BẢO VỆ ĐỒNG BỘ NICK & CHỐNG HỒI SINH NICK ĐÃ XÓA:
@@ -2849,6 +2914,7 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
 
   const local = await chrome.storage.local.get([
     ...SYNC_WORKSPACE_KEYS,
+    'fbNotificationsOwner',
     'rinMaps',
     'rinFbGroup',
     'dailyScanStats',
@@ -2943,13 +3009,30 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
     }
   }
 
-  // 3.5. Thông báo tin nhắn & bình luận Facebook đa nick (fbNotifications)
-  const remoteFbNotifs = wsMap.get('fbNotifications');
-  if (Array.isArray(remoteFbNotifs) && remoteFbNotifs.length > 0) {
-    const localFbNotifs = Array.isArray(local.fbNotifications) ? local.fbNotifications : [];
-    const { merged: mergedNotifs } = mergeFacebookNotifications(localFbNotifs, remoteFbNotifs);
-    if (JSON.stringify(mergedNotifs) !== JSON.stringify(localFbNotifs)) {
+  // 3.5. Thông báo tin nhắn & bình luận Facebook đa nick (fbNotifications) - cách ly theo owner_username
+  const localFbNotifsRaw = Array.isArray(local.fbNotifications) ? local.fbNotifications : [];
+  const storedNotifOwner = normalizeNotificationOwner(local.fbNotificationsOwner);
+  const canAdoptLegacyUnowned = !storedNotifOwner || storedNotifOwner === u;
+  const scopedLocalFbNotifs = filterNotificationsByViewerAccess(
+    localFbNotifsRaw,
+    { username: u, role: 'member' },
+    { allowUnownedLegacy: canAdoptLegacyUnowned }
+  ).map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || u }));
+
+  const remoteFbNotifsRaw = wsMap.get('fbNotifications');
+  const taggedRemoteFbNotifs = Array.isArray(remoteFbNotifsRaw)
+    ? remoteFbNotifsRaw
+        .filter(x => x && typeof x === 'object')
+        .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || u }))
+    : [];
+
+  if (taggedRemoteFbNotifs.length > 0 || scopedLocalFbNotifs.length !== localFbNotifsRaw.length || storedNotifOwner !== u) {
+    const { merged: mergedNotifs } = mergeFacebookNotifications(scopedLocalFbNotifs, taggedRemoteFbNotifs);
+    if (JSON.stringify(mergedNotifs) !== JSON.stringify(localFbNotifsRaw)) {
       toSet.fbNotifications = mergedNotifs;
+    }
+    if (storedNotifOwner !== u) {
+      toSet.fbNotificationsOwner = u;
     }
   }
 

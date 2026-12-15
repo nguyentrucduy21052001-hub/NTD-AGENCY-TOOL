@@ -11,6 +11,11 @@ import {
   countUnreadNotifications,
   filterFacebookNotifications,
   buildNotificationAccountSummaries,
+  buildNotificationOwnerSummaries,
+  buildNotificationCompositeKey,
+  filterNotificationsByViewerAccess,
+  mergeNotificationsAcrossOwners,
+  isAdminNotificationActor,
   formatInteractionZaloMessage
 } from '../fb_notifications_helper.js';
 
@@ -235,4 +240,103 @@ test('buildNotificationKey creates stable fallback key and formatInteractionZalo
   assert.match(pinZaloMsg, /1 CẢNH BÁO MÃ PIN MỚI/);
   assert.match(pinZaloMsg, /Kẹt Mã PIN/);
   assert.match(pinZaloMsg, /Nick E2EE/);
+});
+
+test('RBAC: Admin sees all owners notifications while Member only sees their own', () => {
+  const nUserA = normalizeNotificationItem({
+    id: 'msg_shared_id',
+    ownerUsername: 'dng_linhpna',
+    type: 'message',
+    accountId: 'acc_1',
+    accountName: 'Nick Linh',
+    senderName: 'Khách A',
+    snippet: 'Tư vấn gói mạng 0911222333',
+    status: 'unread',
+    updatedAt: 5000
+  });
+  const nUserB = normalizeNotificationItem({
+    id: 'msg_shared_id',
+    ownerUsername: 'dng_hongdta3',
+    type: 'comment',
+    accountId: 'acc_1',
+    accountName: 'Nick Hồng',
+    senderName: 'Khách B',
+    snippet: 'Giá bao nhiêu shop',
+    status: 'handled',
+    updatedAt: 4000
+  });
+  const nLegacy = normalizeNotificationItem({
+    id: 'legacy_1',
+    type: 'message',
+    accountId: 'acc_legacy',
+    accountName: 'Nick Cũ',
+    senderName: 'Khách Cũ',
+    snippet: 'Hello',
+    updatedAt: 3000
+  });
+  const nDeleted = normalizeNotificationItem({
+    id: 'del_1',
+    ownerUsername: 'dng_linhpna',
+    deleted: true,
+    updatedAt: 6000
+  });
+
+  assert.equal(isAdminNotificationActor({ role: 'admin', username: 'dng_duynt121' }), true);
+  assert.equal(isAdminNotificationActor({ role: 'member', username: 'dng_linhpna' }), false);
+
+  // Combine via mergeNotificationsAcrossOwners — same id under two owners must NOT collide
+  const aggregated = mergeNotificationsAcrossOwners([
+    { ownerUsername: 'dng_linhpna', items: [nUserA, nDeleted] },
+    { ownerUsername: 'dng_hongdta3', items: [nUserB] },
+    { ownerUsername: '', items: [nLegacy] }
+  ]);
+  assert.equal(aggregated.length, 3);
+  assert.equal(buildNotificationCompositeKey(nUserA), 'dng_linhpna|msg_shared_id');
+  assert.equal(buildNotificationCompositeKey(nUserB), 'dng_hongdta3|msg_shared_id');
+
+  // Member only sees own notifications (no cross-user leak and no unowned when disabled)
+  const linhOnly = filterFacebookNotifications([nUserA, nUserB, nLegacy], {
+    viewerActor: { username: 'DNG_LinhPNA', role: 'member' },
+    allowUnownedLegacy: false
+  });
+  assert.deepEqual(linhOnly.map(x => x.ownerUsername), ['dng_linhpna']);
+
+  // Member cannot bypass filter via ownerUsername filter param
+  const linhHack = filterFacebookNotifications([nUserA, nUserB], {
+    viewerActor: { username: 'dng_linhpna', role: 'member' },
+    ownerUsername: 'dng_hongdta3'
+  });
+  assert.equal(linhHack.length, 0);
+
+  // Admin sees all owners and can filter by ownerUsername or composite account key
+  const adminAll = filterFacebookNotifications(aggregated, {
+    viewerActor: { username: 'dng_duynt121', role: 'admin' }
+  });
+  assert.equal(adminAll.length, 3);
+
+  const adminFilterHong = filterFacebookNotifications(aggregated, {
+    viewerActor: { username: 'dng_duynt121', role: 'admin' },
+    ownerUsername: 'dng_hongdta3'
+  });
+  assert.equal(adminFilterHong.length, 1);
+  assert.equal(adminFilterHong[0].senderName, 'Khách B');
+
+  const adminFilterCompositeAcc = filterFacebookNotifications(aggregated, {
+    viewerActor: { username: 'dng_duynt121', role: 'admin' },
+    accountId: 'dng_linhpna|acc_1'
+  });
+  assert.equal(adminFilterCompositeAcc.length, 1);
+  assert.equal(adminFilterCompositeAcc[0].senderName, 'Khách A');
+
+  // Owner summaries & Admin per-account summaries
+  const ownerSummaries = buildNotificationOwnerSummaries(aggregated);
+  assert.equal(ownerSummaries[0].ownerUsername, 'dng_linhpna');
+  assert.equal(ownerSummaries[0].unread, 1);
+
+  const accSummaries = buildNotificationAccountSummaries([nUserA, nUserB], [], { isAdmin: true });
+  assert.equal(accSummaries.length, 2);
+  assert.equal(new Set(accSummaries.map(s => s.key)).size, 2);
+
+  // Strictly block empty/missing viewer actor for non-admin
+  assert.deepEqual(filterNotificationsByViewerAccess([nUserA], { username: '', role: 'member' }), []);
 });

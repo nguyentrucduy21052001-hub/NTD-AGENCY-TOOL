@@ -9,6 +9,7 @@
 import { logoutAccount, checkCurrentLicense } from './license.js';
 import { applyTheme, mountThemeToggle, getCurrentTheme } from './theme_toggle.js';
 import { initSyncModal } from './sync_helper.js';
+import { filterNotificationsByViewerAccess, normalizeNotificationOwner } from './fb_notifications_helper.js?v=20261215_1655';
 import {
   WORKSPACES,
   getWorkspaceConfig,
@@ -736,7 +737,9 @@ if (!activeLicense) {
         'rinZalo',
         'warmupStatus',
         'isGroupScanning',
-        'fbNotifications'
+        'fbNotifications',
+        'fbNotificationsOwner',
+        'license'
       ]);
 
       const allAccs = Array.isArray(data.accounts) ? data.accounts : [];
@@ -878,11 +881,23 @@ if (!activeLicense) {
         }
       }
 
-      // Badge Thông báo (Tin nhắn & bình luận chưa xử lý)
+      // Badge Thông báo (Tin nhắn & bình luận chưa xử lý — cách ly theo quyền Admin/Member)
       const badgeNotifs = document.getElementById('sbBadgeNotifications');
       if (badgeNotifs) {
-        const notifs = Array.isArray(data.fbNotifications) ? data.fbNotifications : [];
-        const unreadNotifs = notifs.filter(n => n && !n.deleted && n.status !== 'handled').length;
+        const lic = data.license || activeLicense || {};
+        const actorUser = normalizeNotificationOwner(lic?.username);
+        const actorIsAdmin = String(lic?.role || '').toLowerCase() === 'admin' ||
+          actorUser.startsWith('nguyentrucduy') ||
+          ['admin', 'admin_test'].includes(actorUser);
+        const storedNotifOwner = normalizeNotificationOwner(data.fbNotificationsOwner);
+        const canAdoptUnowned = Boolean(actorUser && (!storedNotifOwner || storedNotifOwner === actorUser));
+        const rawNotifs = Array.isArray(data.fbNotifications) ? data.fbNotifications : [];
+        const visibleNotifs = filterNotificationsByViewerAccess(
+          rawNotifs,
+          { username: actorUser, role: actorIsAdmin ? 'admin' : 'member', isAdmin: actorIsAdmin },
+          { allowUnownedLegacy: canAdoptUnowned }
+        );
+        const unreadNotifs = visibleNotifs.filter(n => n && !n.deleted && n.status !== 'handled').length;
         if (unreadNotifs > 0) {
           badgeNotifs.textContent = unreadNotifs > 99 ? '99+' : String(unreadNotifs);
           badgeNotifs.title = `${unreadNotifs} tin nhắn / bình luận chưa xử lý`;

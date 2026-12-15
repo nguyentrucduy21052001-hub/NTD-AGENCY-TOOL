@@ -19,6 +19,7 @@ html.ntd-dark-theme {
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body.notif-page {
   background: var(--nf-bg);
@@ -74,6 +75,30 @@ body.notif-page {
   font-weight: 900;
   letter-spacing: -0.4px;
   line-height: 1.2;
+}
+.nf-brand-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.nf-role-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 800;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.14);
+  color: #93c5fd;
+  white-space: nowrap;
+}
+.nf-role-pill.admin {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
 }
 
 .nf-header-actions {
@@ -185,6 +210,20 @@ body.notif-page {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.nf-owner-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--nf-border);
+}
+.nf-owner-chip.active {
+  background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+  border-color: #f59e0b;
+  color: #ffffff;
 }
 
 .nf-account-chips {
@@ -365,6 +404,7 @@ body.notif-page .nf-controls-row .nf-toggle-phone span {
   background: var(--nf-surface-2);
 }
 .nf-badge.acc { color: #60a5fa; border-color: rgba(59, 130, 246, 0.35); background: rgba(59, 130, 246, 0.12); }
+.nf-badge.owner { color: #fbbf24; border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.14); }
 .nf-badge.msg { color: #38bdf8; border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.12); }
 .nf-badge.cmt { color: #fbbf24; border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.12); }
 .nf-badge.pin { color: #c084fc; border-color: rgba(168, 85, 247, 0.4); background: rgba(168, 85, 247, 0.14); }
