@@ -35,7 +35,7 @@ import {
 } from './fb_notifications_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261215_1610';
+const WORKER_VERSION = '20261215_1635';
 
 export function executeExtensionCommand(m) {
   return new Promise((resolve) => {
@@ -1005,6 +1005,9 @@ async function injectCookies(cookieInput) {
 
   const keys = Object.keys(cookieObj);
   if (!keys.length) return [];
+
+  // Ép cookie locale=vi_VN để giao diện login / 2FA / Facebook ưu tiên hiển thị tiếng Việt kể cả với acc ngoại
+  cookieObj['locale'] = 'vi_VN';
 
   // 1. Tự động chuẩn hóa xs (nếu chứa dấu : chưa mã hóa URL thành %3A)
   if (cookieObj['xs'] && typeof cookieObj['xs'] === 'string') {
@@ -5749,10 +5752,24 @@ async function inPageCheckApproval() {
            t.includes('tao bai viet') ||
            t.includes('viet gi do') ||
            t.includes('write something') ||
-           t.includes('create a public post');
+           t.includes('create a public post') ||
+           t.includes('tulis sesuatu') ||
+           t.includes('buat postingan') ||
+           t.includes('escribe algo') ||
+           t.includes('crear publicacion') ||
+           t.includes('escreva algo') ||
+           t.includes('criar publicacao') ||
+           t.includes('exprimez-vous') ||
+           t.includes('creer une publication') ||
+           t.includes('เขียนอะไรสักหน่อย') ||
+           t.includes('สร้างโพสต์') ||
+           t.includes('写点什么') ||
+           t.includes('發佈貼文') ||
+           t.includes('发布帖子') ||
+           t.includes('게시물 만들기');
   });
 
-  const sellBtnRegex = /^(?:ban gi do|sell something|tao bai niem yet|create(?: a)? listing)(?:\.{0,3})?$/i;
+  const sellBtnRegex = /^(?:ban gi do|sell something|tao bai niem yet|create(?: a)? listing|jual sesuatu|vender algo|vendre quelque chose|ขายอะไรสักอย่าง)(?:\.{0,3})?$/i;
   const hasSellButton = !composerTrigger && buttonsAndLinks.some(el => {
     if (el.closest('[role="article"]')) return false;
     const t = norm(el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
@@ -6970,19 +6987,26 @@ async function inspectTabFacebookAuthState(tabId) {
           t.includes('switch account') ||
           t.includes('switch profile') ||
           t.includes('use another profile') ||
-          t.includes('log into another')
+          t.includes('log into another') ||
+          t.includes('akun lain') ||
+          t.includes('profil lain') ||
+          t.includes('otra cuenta') ||
+          t.includes('otro perfil') ||
+          t.includes('outra conta') ||
+          t.includes('autre compte') ||
+          t.includes('บัญชีอื่น')
         );
       });
       const hasContinueBtn = allButtons.some(el => {
         const t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').toLowerCase().trim();
-        return /^(tiếp tục|continue|tiếp tục với tư cách|continue as)/i.test(t);
+        return /^(tiếp tục|continue|tiếp tục với tư cách|continue as|lanjutkan|continuar|continuer|ดำเนินการต่อ|繼續|继续)/i.test(t);
       });
       const hasCreateAccountBtn = allButtons.some(el => {
         const t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').toLowerCase().trim();
-        return /^(tạo tài khoản mới|create new account|tạo tài khoản|sign up)/i.test(t);
+        return /^(tạo tài khoản mới|create new account|tạo tài khoản|sign up|buat akun baru|crear cuenta nueva|criar nova conta|créer nouveau compte|สมัครบัญชีใหม่|新建账户|建立新帳號)/i.test(t);
       });
       const pageText = (document.body ? document.body.innerText : '') || '';
-      const hasLoggedOutBanner = /Khám phá những điều bạn yêu thích|Đăng nhập vào Facebook|Bạn chưa đăng nhập|Hãy đăng nhập để tiếp tục|Đăng nhập hoặc đăng ký|Log in or sign up|You must log in to continue|Log into Facebook|Connect with friends/i.test(pageText);
+      const hasLoggedOutBanner = /Khám phá những điều bạn yêu thích|Đăng nhập vào Facebook|Bạn chưa đăng nhập|Hãy đăng nhập để tiếp tục|Đăng nhập hoặc đăng ký|Log in or sign up|You must log in to continue|Log into Facebook|Connect with friends|Masuk ke Facebook|Inicia sesión en Facebook|Entre no Facebook|Connectez-vous à Facebook|เข้าสู่ระบบ Facebook|登录 Facebook|登入 Facebook/i.test(pageText);
 
       const hasSavedProfile = (hasContinueBtn || hasSwitchAccountBtn) && (hasCreateAccountBtn || hasLoggedOutBanner || !document.querySelector('[role="feed"]'));
 
@@ -7065,6 +7089,17 @@ async function performFacebookLogin(m) {
 
     // ── 1. Xóa sạch session và cookies Facebook hiện có trên trình duyệt ─
     await clearAllFacebookSession();
+    // Đặt cookie locale=vi_VN trước khi mở trang đăng nhập để form đăng nhập/2FA hiển thị tiếng Việt
+    await chrome.cookies.set({
+      url: 'https://www.facebook.com/',
+      domain: '.facebook.com',
+      name: 'locale',
+      value: 'vi_VN',
+      path: '/',
+      secure: true,
+      sameSite: 'no_restriction',
+      expirationDate: Math.floor(Date.now() / 1000) + (365 * 24 * 3600)
+    }).catch(() => {});
     broadcastLoginStep('session_cleared');
     await new Promise(r => setTimeout(r, 900));
 

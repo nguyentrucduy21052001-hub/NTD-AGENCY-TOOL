@@ -595,3 +595,109 @@ test('full-page [role="main"] restriction banner stops as blocked instead of ski
   assert.equal(results[0].status, 'blocked');
   assert.equal(results[0].rateLimited, true);
 });
+
+test('content.js posts cleanly on foreign-language and structural-only Facebook group UIs', async () => {
+  const subSource = fs.readFileSync(new URL('../content.js', import.meta.url), 'utf8');
+  for (const scenario of [
+    { name: 'Indonesian', openerText: 'Tulis sesuatu...', postText: 'Posting', structural: false },
+    { name: 'Unknown language structural fallback', openerText: 'Skribe io ajn...', postText: 'Publikigi', structural: true }
+  ]) {
+    let opened = false;
+    let submitted = false;
+    let listener = null;
+    let clock = 1000;
+    const results = [];
+    const makeNode = (extra = {}) => ({
+      isConnected: true, hidden: false, tagName: 'DIV', children: [], dataset: {},
+      innerText: '', textContent: '', closest: () => null, getAttribute: () => null,
+      setAttribute() {}, appendChild() {}, remove() {}, focus() {}, scrollIntoView() {},
+      compareDocumentPosition: () => 4, contains: () => false, querySelector: () => null,
+      querySelectorAll: () => [], getClientRects: () => [{ top: 200, left: 100, width: 320, height: 42 }],
+      getBoundingClientRect: () => ({ top: 200, left: 100, width: 320, height: 42 }),
+      offsetWidth: 320, offsetHeight: 42, offsetParent: {}, dispatchEvent() {}, ...extra
+    });
+    const docEl = makeNode({ dataset: {} });
+    const editorEl = makeNode({
+      getAttribute: k => (k === 'contenteditable' ? 'true' : (k === 'role' ? 'textbox' : null)),
+      textContent: '',
+      innerText: '',
+      dispatchEvent(e) {
+        if (e?.type === 'paste' && e.clipboardData) {
+          this.innerText += e.clipboardData.getData('text/plain');
+          this.textContent = this.innerText;
+        } else if (e?.type === 'beforeinput' && (e.inputType === 'insertText' || e.inputType === 'insertFromPaste')) {
+          const text = e.dataTransfer ? e.dataTransfer.getData('text/plain') : (e.data || '');
+          this.innerText += text;
+          this.textContent = this.innerText;
+        }
+      }
+    });
+    const submitBtn = makeNode({
+      innerText: scenario.postText, textContent: scenario.postText,
+      getAttribute: k => (k === 'role' ? 'button' : (k === 'aria-label' ? scenario.postText : null)),
+      getBoundingClientRect: () => ({ top: 450, left: 100, width: 420, height: 38 }),
+      click() { submitted = true; dialogEl.isConnected = false; }
+    });
+    const dialogEl = makeNode({
+      getAttribute: k => (k === 'role' ? 'dialog' : null),
+      querySelector: s => s.includes('contenteditable') ? editorEl : null,
+      querySelectorAll: s => {
+        if (s.includes('contenteditable')) return [editorEl];
+        if (s.includes('button')) return [submitBtn];
+        return [];
+      }
+    });
+    const composerBox = makeNode({
+      querySelector: s => s.includes('/profile.php') ? makeNode() : null,
+      querySelectorAll: s => s.includes('button') ? [openerBtn, makeNode(), makeNode()] : []
+    });
+    const openerBtn = makeNode({
+      innerText: scenario.openerText, textContent: scenario.openerText,
+      parentElement: composerBox,
+      getAttribute: k => (k === 'role' ? 'button' : (k === 'tabindex' ? '0' : null)),
+      click() { opened = true; }
+    });
+    const mainEl = makeNode({
+      querySelectorAll: s => s.includes('button') ? [openerBtn] : []
+    });
+    const doc = {
+      cookie: 'c_user=1000123456; xs=ok', title: 'Group', body: { innerText: '' },
+      head: docEl, documentElement: docEl, createElement: () => makeNode(),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }), hasFocus: () => true,
+      querySelector: s => s === '[role="main"]' ? mainEl : null,
+      querySelectorAll: s => {
+        if (opened && s.includes('[role="dialog"]')) return [dialogEl];
+        if (s.includes('[role="button"]') || s.includes('button')) return [openerBtn];
+        return [];
+      },
+      execCommand: (_c, _u, v) => { editorEl.textContent += v; editorEl.innerText = editorEl.textContent; return true; }
+    };
+    class FakeEvent { constructor(t, a = {}) { this.type = t; Object.assign(this, a); } }
+    class FakeDate extends Date { static now() { return clock; } }
+    const sandbox = {
+      document: doc, location: { origin: 'https://www.facebook.com', pathname: '/groups/test/', href: 'https://www.facebook.com/groups/test/' },
+      getComputedStyle: el => el === submitBtn
+        ? { display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'rgb(8, 102, 255)' }
+        : { display: 'block', visibility: 'visible', opacity: '1' },
+      Date: FakeDate, setTimeout: (f, ms = 0) => { clock += ms; return setTimeout(f, 0); }, clearTimeout,
+      atob, File, URL, crypto: globalThis.crypto, Node: { DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4 },
+      Event: FakeEvent, MouseEvent: FakeEvent, PointerEvent: FakeEvent, KeyboardEvent: FakeEvent,
+      CustomEvent: FakeEvent, ClipboardEvent: FakeEvent, InputEvent: FakeEvent,
+      DataTransfer: class { constructor() { this.data = {}; this.files = []; this.items = { add: () => {} }; } setData(k, v) { this.data[k] = v; } getData(k) { return this.data[k] || ''; } },
+      scrollTo() {}, scrollBy() {}, innerWidth: 1280, HTMLInputElement: class {},
+      addEventListener() {}, dispatchEvent() {}, hasFocus: () => true,
+      getSelection: () => ({ rangeCount: 0, removeAllRanges() {}, addRange() {} }),
+      chrome: { runtime: { onMessage: { addListener: f => { listener = f; } }, async sendMessage(m) { if (m.type === 'RESULT') results.push(m); return { ok: true }; } } }
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(subSource, sandbox);
+    await new Promise(resolve => listener({
+      type: 'RUN',
+      job: { token: 'foreign-' + scenario.name, url: 'https://www.facebook.com/groups/test/', text: 'Noi dung dang bai quoc te', mode: 'auto', accountId: 'acc1' }
+    }, {}, resolve));
+    for (let i = 0; i < 80 && !results.length; i++) await new Promise(r => setTimeout(r, 15));
+    assert.equal(opened, true, `Failed to open composer for ${scenario.name}: ${JSON.stringify(results)}`);
+    assert.equal(submitted, true, `Failed to click submit for ${scenario.name}: ${JSON.stringify(results)}`);
+    assert.equal(results[0]?.status, 'submitted', `Unexpected status for ${scenario.name}: ${JSON.stringify(results)}`);
+  }
+});

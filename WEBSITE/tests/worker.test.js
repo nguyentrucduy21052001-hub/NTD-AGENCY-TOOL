@@ -20,6 +20,7 @@ let tabCreateCalls = [];
 let tabRemoveCalls = [];
 let tabSendCalls = [];
 let windowUpdateCalls = [];
+let setCookieCalls = [];
 
 globalThis.__NTD_TEST_ENV__ = true;
 
@@ -66,8 +67,9 @@ globalThis.chrome = {
     async getAllCookieStores() {
       return [{ id: '0' }];
     },
-    async set() {
-      return {};
+    async set(details) {
+      setCookieCalls.push(structuredClone(details));
+      return { name: details?.name, value: details?.value };
     },
     async remove() {
       return {};
@@ -757,4 +759,22 @@ test('inPageCheckApproval detects Buy & Sell groups ("Bán gì đó" / "Sell som
   const r3 = await ctx3.inPageCheckApproval();
   assert.equal(r3.status, 'free');
   assert.equal(r3.canPost, true);
+});
+
+test('ACTIVATE_ACCOUNT_SESSION injects locale=vi_VN cookie even when foreign account cookies specify another locale', async () => {
+  resetMockState();
+  data.accounts = [
+    {
+      id: 'acc_foreign',
+      name: 'Foreign FB Acc',
+      type: 'personal',
+      fbId: '1000777',
+      cookies: 'c_user=1000777; xs=foreign_xs; locale=th_TH',
+      status: 'active'
+    }
+  ];
+  setCookieCalls = [];
+  const res = await send('ACTIVATE_ACCOUNT_SESSION', { accountId: 'acc_foreign', openFacebookTab: false });
+  assert.equal(res.ok, true);
+  assert.equal(setCookieCalls.some(c => c.name === 'locale' && c.value === 'vi_VN'), true);
 });

@@ -388,16 +388,19 @@
 
  function findTwoFactorInput() {
   const direct = [...document.querySelectorAll(
-    '#approvals_code, input[name="approvals_code"], input[autocomplete="one-time-code"], input[placeholder*="mã" i], input[placeholder*="code" i], input[aria-label*="mã" i], input[aria-label*="code" i], input[data-testid*="code" i], input[data-testid*="2fa" i]'
+    '#approvals_code, input[name="approvals_code"], input[autocomplete="one-time-code"], input[placeholder*="mã" i], input[placeholder*="code" i], input[placeholder*="kode" i], input[placeholder*="código" i], input[aria-label*="mã" i], input[aria-label*="code" i], input[aria-label*="kode" i], input[aria-label*="código" i], input[data-testid*="code" i], input[data-testid*="2fa" i]'
   )].filter(visible)[0];
   if (direct) return direct;
 
   const inputs = [...document.querySelectorAll('input[type="text"], input[type="number"], input[type="tel"], input:not([type])')].filter(visible);
   for (const el of inputs) {
     const desc = `${el.name || ''} ${el.id || ''} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`.toLowerCase();
-    if (/code|approv|mã|xác thực|otp|totp|digit|chữ số/i.test(desc)) {
+    if (/code|approv|mã|xác thực|otp|totp|digit|chữ số|kode|código|codigo|รหัส|โค้ด|验证码|驗證碼|コード|코드|код|رمز/i.test(desc)) {
       return el;
     }
+  }
+  if (/checkpoint|two_step|two_factor|2fa|approvals|auth_platform/i.test(location.pathname) && inputs.length === 1) {
+    return inputs[0];
   }
   return null;
  }
@@ -409,9 +412,20 @@
   if (direct) return direct;
 
   const btns = [...document.querySelectorAll('button, [role="button"]')].filter(visible);
-  return btns.find(b => {
+  const textMatch = btns.find(b => {
     const t = (b.innerText || b.textContent || b.getAttribute('aria-label') || b.value || '').trim();
-    return /^(Tiếp tục|Continue|Xác nhận|Confirm|Gửi mã|Gửi|Submit|Tiếp|Next)$/i.test(t);
+    return /^(Tiếp tục|Continue|Xác nhận|Confirm|Gửi mã|Gửi|Submit|Tiếp|Next|Lanjutkan|Berikutnya|Siguiente|Continuar|Continuer|Weiter|Susunod|ดำเนินการต่อ|ส่ง|繼續|继续|確定|确定|次へ|계속|확인|Продолжить|Отправить|متابعة|إرسال|जारी रखें)$/i.test(t);
+  });
+  if (textMatch) return textMatch;
+
+  const mainRoot = document.querySelector('[role="main"], form') || document.body;
+  return btns.find(b => {
+    if (mainRoot && !mainRoot.contains(b)) return false;
+    const t = (b.innerText || b.textContent || b.getAttribute('aria-label') || '').trim();
+    if (!t || t.length > 32 || /hủy|cancel|batal|cancelar|annuler|ยกเลิก|取消|thử cách khác|another way/i.test(t)) return false;
+    const bg = typeof getComputedStyle === 'function' ? getComputedStyle(b).backgroundColor : '';
+    const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+    return Boolean(m && Number(m[3]) >= 180 && Number(m[1]) <= 80);
   }) || null;
  }
 
@@ -427,7 +441,7 @@
     // Chọn radio "Lưu trình duyệt" nếu có
     const saveRadio = [...document.querySelectorAll('input[type="radio"], [role="radio"]')].find(r => {
       const parentTxt = (r.closest('label, div')?.innerText || '').toLowerCase();
-      return /lưu trình duyệt|save browser|tin cậy|trust/i.test(parentTxt);
+      return /lưu trình duyệt|save browser|tin cậy|trust|simpan browser|percayai|guardar navegador|confiar|enregistrer|faire confiance|vertrauen|บันทึกเบราว์เซอร์|เชื่อถือ|儲存瀏覽器|信任|ブラウザを保存|신뢰|сохранить браузер|доверять|حفظ المتصفح|الوثوق/i.test(parentTxt);
     });
     if (saveRadio && !saveRadio.checked) {
       try { saveRadio.click(); } catch (_) {}
@@ -439,7 +453,7 @@
       '#checkpointSubmitButton, button[name="submit[Continue]"], button[name="submit[This was me]"], button[type="submit"], input[type="submit"], button, [role="button"]'
     )].filter(visible).find(b => {
       const t = (b.innerText || b.textContent || b.getAttribute('aria-label') || b.value || '').trim();
-      return /^(Tiếp tục|Continue|Đây là tôi|This was me|Tin cậy thiết bị này|Trust this device|Lưu trình duyệt|Save browser|Luôn xác nhận|Always confirm|Đồng ý|I agree|Bỏ qua|Skip|Lúc khác|Not now)$/i.test(t);
+      return /^(Tiếp tục|Continue|Đây là tôi|This was me|Tin cậy thiết bị này|Trust this device|Lưu trình duyệt|Save browser|Luôn xác nhận|Always confirm|Đồng ý|I agree|Bỏ qua|Skip|Lúc khác|Not now|Lanjutkan|Ini saya|Percayai perangkat ini|Simpan browser|Lain kali|Lewati|Continuar|Fui yo|Confiar en este dispositivo|Guardar navegador|Omitir|Continuer|C'était moi|Faire confiance|Enregistrer|Ignorer|ดำเนินการต่อ|นี่คือฉัน|เชื่อถืออุปกรณ์นี้|บันทึกเบราว์เซอร์|ข้าม|繼續|这是我|這是我|信任此設備|信任此设备|儲存瀏覽器|保存浏览器|跳過|跳过|次へ|계속|Продолжить|Это был я|متابعة|هذا أنا)$/i.test(t);
     });
 
     if (followupBtn) {
@@ -638,15 +652,49 @@
   return result;
  }
 
- const OPENER_RE = /Bạn viết gì đi|Viết gì đó|Viết gì đi|Bạn đang nghĩ gì|Bạn muốn chia sẻ|Chia sẻ điều gì đó|Bắt đầu thảo luận|Tạo bài viết|Tạo bài|Viết bài|Write something|What's on your mind|Share something|Start a discussion|Create a post|Create public post/i;
+ const OPENER_RE = /Bạn viết gì đi|Viết gì đó|Viết gì đi|Bạn đang nghĩ gì|Bạn muốn chia sẻ|Chia sẻ điều gì đó|Bắt đầu thảo luận|Tạo bài viết|Tạo bài|Viết bài|Write something|What's on your mind|Share something|Start a discussion|Create a post|Create public post|Tulis sesuatu|Apa yang Anda pikirkan|Buat postingan|Mulai diskusi|Magsulat ng kahit ano|Sumulat ng isang bagay|Gumawa ng post|Escribe algo|Crea una publicación|Crear publicación|¿Qué estás pensando|Escreva algo|Criar publicação|No que você está pensando|Exprimez-vous|Écrire quelque chose|Créer une publication|Schreib etwas|Beitrag erstellen|Was machst du gerade|เขียนอะไรสักหน่อย|สร้างโพสต์|คุณกำลังคิดอะไรอยู่|写点什么|寫些什麼|發佈貼文|发布帖子|分享新鮮事|分享新鲜事|何か書く|投稿を作成|무슨 생각을|게시물 만들기|글 쓰기|Напишите что-нибудь|Создать публикацию|اكتب شيئا|إنشاء منشور|कुछ लिखें|पोस्ट बनाएं|কিছু লিখুন/i;
+ const SELL_ONLY_TRIGGER_RE = /^(?:bán gì đó|sell something|tạo bài niêm yết|create(?: a)? listing|jual sesuatu|vender algo|vendre quelque chose|etwas verkaufen|ขายอะไรสักอย่าง|ออกขายบางสิ่ง|出賣商品|出售商品|出品する|물건 팔기|продать что-нибудь|بيع شيء ما)(?:\.{0,3})?$/i;
+ const DISCUSSION_TAB_RE = /^(Thảo luận|Discussion|Diskusi|Diskusyon|Debate|Discussão|Discussões|Thảo luận nhóm|พูดคุย|การพูดคุย|討論|讨论|ディスカッション|토론|Обсуждение|المناقشة)$/i;
+
+ function findStructuralComposerOpener() {
+  const mainEl = document.querySelector?.('[role="main"]') || (typeof document.body?.querySelectorAll === 'function' ? document.body : document);
+  if (!mainEl || typeof mainEl.querySelectorAll !== 'function') return null;
+  const candidates = [...mainEl.querySelectorAll('[role="button"][tabindex="0"], div[role="button"], button')].filter(visible);
+  for (const btn of candidates) {
+    if (btn.closest('nav, header, [role="banner"], [role="navigation"], [role="article"], [role="tablist"], [role="dialog"]')) continue;
+    const rawTxt = (btn.innerText || btn.textContent || btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    if (!rawTxt || rawTxt.length > 70 || SELL_ONLY_TRIGGER_RE.test(rawTxt)) continue;
+    if (/^(tham gia|join|gabung|unirse|participar|rejoindre|เข้าร่วม|加入|mời|invite|chia sẻ|share|tìm kiếm|search|thêm|more|giới thiệu|about|mọi người|people|members|file|sự kiện|events|media|ảnh|video|reels|thích|like|bình luận|comment)$/i.test(rawTxt)) continue;
+
+    const rect = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+    if (!rect || rect.width < 180 || rect.height < 26 || rect.height > 90) continue;
+    if (rect.top < 60 || rect.top > 950) continue;
+
+    let container = btn.parentElement;
+    let looksLikeComposerBox = false;
+    for (let depth = 0; depth < 4 && container && container !== mainEl; depth++) {
+      if (container.closest('[role="article"]')) break;
+      const siblingButtons = [...container.querySelectorAll('[role="button"], button')].filter(visible);
+      const hasFileInput = Boolean(container.querySelector('input[type="file"]'));
+      const hasProfileLink = Boolean(container.querySelector('a[href*="/user/"], a[href*="/profile.php"], svg[aria-hidden="true"], image'));
+      if (siblingButtons.length >= 3 && (hasFileInput || hasProfileLink)) {
+        looksLikeComposerBox = true;
+        break;
+      }
+      container = container.parentElement;
+    }
+    if (looksLikeComposerBox) return btn;
+  }
+  return null;
+ }
 
  function findOpener() {
   const clickable = [...document.querySelectorAll('[role="button"], button, [role="combobox"], [tabindex="0"]')].filter(visible);
   for (const el of clickable) {
-   if (el.closest('nav, header, [role="banner"], [role="navigation"]')) continue;
+   if (el.closest('nav, header, [role="banner"], [role="navigation"], [role="article"]')) continue;
    const lbl = label(el) || el.getAttribute('aria-placeholder') || el.getAttribute('placeholder') || '';
    if (OPENER_RE.test(lbl)) {
-    if (/^(Thảo luận|Discussion)$/i.test(lbl.trim()) && el.tagName === 'A') continue;
+    if (DISCUSSION_TAB_RE.test(lbl.trim()) && el.tagName === 'A') continue;
     return el;
    }
   }
@@ -655,15 +703,18 @@
   for (const el of textEls) {
    const txt = (el.innerText || el.getAttribute('aria-placeholder') || '').trim();
    if (txt && OPENER_RE.test(txt) && txt.length < 80) {
-    if (el.closest('nav, header, [role="banner"], [role="navigation"]')) continue;
+    if (el.closest('nav, header, [role="banner"], [role="navigation"], [role="article"]')) continue;
     const btn = el.closest('[role="button"], button, [tabindex="0"]') || el;
     if (visible(btn)) return btn;
    }
   }
 
+  const structuralOpener = findStructuralComposerOpener();
+  if (structuralOpener) return structuralOpener;
+
   const discTab = [...document.querySelectorAll('[role="tab"], a, [role="button"]')].filter(visible).find(e => {
    const t = label(e);
-   return /^(Thảo luận|Discussion)$/i.test(t) && !e.closest('header, nav, [role="banner"]');
+   return DISCUSSION_TAB_RE.test(t) && !e.closest('header, nav, [role="banner"]');
   });
   if (discTab && !discTab.dataset.__duyClicked) {
    discTab.dataset.__duyClicked = 'true';
@@ -699,10 +750,10 @@
 
  function findLoginInputs() {
   const passInput =
-   document.querySelector('#pass, input[name="pass"], input[type="password"], input[autocomplete="current-password"], input[placeholder*="Mật khẩu" i], input[placeholder*="Password" i], input[aria-label*="Mật khẩu" i], input[aria-label*="Password" i]') ||
+   document.querySelector('#pass, input[name="pass"], input[type="password"], input[autocomplete="current-password"], input[placeholder*="Mật khẩu" i], input[placeholder*="Password" i], input[placeholder*="Sandi" i], input[placeholder*="Contraseña" i], input[placeholder*="Senha" i], input[placeholder*="Mot de passe" i], input[placeholder*="รหัสผ่าน" i], input[placeholder*="密码" i], input[placeholder*="密碼" i], input[aria-label*="Mật khẩu" i], input[aria-label*="Password" i]') ||
    null;
   let emailInput =
-   document.querySelector('#email, input[name="email"], input[type="email"], input[autocomplete*="username"], input[placeholder*="Email" i], input[placeholder*="di động" i], input[placeholder*="mobile" i], input[aria-label*="Email" i], input[aria-label*="di động" i]') ||
+   document.querySelector('#email, input[name="email"], input[type="email"], input[autocomplete*="username"], input[placeholder*="Email" i], input[placeholder*="di động" i], input[placeholder*="mobile" i], input[placeholder*="ponsel" i], input[placeholder*="teléfono" i], input[placeholder*="número" i], input[placeholder*="อีเมล" i], input[placeholder*="手机" i], input[placeholder*="電話" i], input[aria-label*="Email" i], input[aria-label*="di động" i]') ||
    null;
   if (!emailInput && passInput) {
    let container = passInput.closest('form') || passInput.parentElement;
@@ -723,6 +774,7 @@
   const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(visible);
   return dialogs.find(d => {
    if (d.querySelector('[contenteditable="true"][role="textbox"]')) return false;
+   if (d.querySelector('input[type="password"], input[name="pass"], button[name="login"], [data-testid="royal_login_button"]')) return true;
    const text = (d.innerText || '').toLowerCase();
    return (
     text.includes('xem thêm trên facebook') ||
@@ -731,7 +783,13 @@
     text.includes('log in to facebook') ||
     text.includes('khám phá những điều bạn yêu thích') ||
     text.includes('bạn chưa đăng nhập') ||
-    ((text.includes('đăng nhập') || text.includes('log in')) && Boolean(d.querySelector('input[type="password"], input[name="pass"], input[name="email"], input[placeholder*="Email" i], input[placeholder*="di động" i], button[name="login"], [aria-label*="Đăng nhập" i]')))
+    text.includes('masuk ke facebook') ||
+    text.includes('inicia sesión en facebook') ||
+    text.includes('entre no facebook') ||
+    text.includes('connectez-vous à facebook') ||
+    text.includes('เข้าสู่ระบบ facebook') ||
+    text.includes('登录 facebook') ||
+    text.includes('登入 facebook')
    );
   }) || null;
  }
@@ -748,10 +806,10 @@
   const hasLoginBanner = !hasCUser && (
    hasVisibleAuthInputs ||
    Boolean(loginDialog) ||
-   /Khám phá những điều bạn yêu thích|Đăng nhập vào Facebook|Log into Facebook|Bạn chưa đăng nhập|Hãy đăng nhập để tiếp tục|Đăng nhập hoặc đăng ký|Log in or sign up|You must log in to continue|Xem thêm trên Facebook|See more on Facebook/i.test(pageText) ||
+   /Khám phá những điều bạn yêu thích|Đăng nhập vào Facebook|Log into Facebook|Bạn chưa đăng nhập|Hãy đăng nhập để tiếp tục|Đăng nhập hoặc đăng ký|Log in or sign up|You must log in to continue|Xem thêm trên Facebook|See more on Facebook|Masuk ke Facebook|Inicia sesión en Facebook|Entre no Facebook|Connectez-vous à Facebook|เข้าสู่ระบบ Facebook|登录 Facebook|登入 Facebook|로그인|Войдите в Facebook|تسجيل الدخول إلى فيسبوك/i.test(pageText) ||
    [...document.querySelectorAll('a, button, [role="button"]')].filter(visible).some(el => {
     const t = (el.innerText || el.getAttribute('aria-label') || '').trim();
-    return /^(Tạo tài khoản mới|Create new account|Quên mật khẩu\??|Forgotten password\??|Forgotten account\??)$/i.test(t);
+    return /^(Tạo tài khoản mới|Create new account|Quên mật khẩu\??|Forgotten password\??|Forgotten account\??|Buat akun baru|Lupa kata sandi\??|Crear cuenta nueva|¿Olvidaste tu contraseña\??|Criar nova conta|Créer nouveau compte|สมัครบัญชีใหม่|ลืมรหัสผ่าน|新建账户|建立新帳號|Создать новый аккаунт|إنشاء حساب جديد)$/i.test(t);
    })
   );
 
@@ -892,11 +950,15 @@
   }
 
   const root = loginDialog || document;
+  const loginForm = passInput?.closest?.('form') || emailInput?.closest?.('form') || null;
   const loginBtn = root.querySelector(
-   '[name="login"], #loginbutton, [data-testid="royal_login_button"], button[type="submit"], [role="button"][aria-label*="Đăng nhập" i], [role="button"][aria-label*="Log in" i]'
+   '[name="login"], #loginbutton, [data-testid="royal_login_button"], [data-testid="royal-login-button"], button[type="submit"], [role="button"][aria-label*="Đăng nhập" i], [role="button"][aria-label*="Log in" i]'
   ) || [...root.querySelectorAll('button, [role="button"], input[type="submit"]')].filter(visible).find(b =>
-   /^(Đăng nhập|Log In|Log in)$/i.test((b.innerText || b.value || b.getAttribute('aria-label') || '').trim())
-  );
+   /^(Đăng nhập|Log In|Log in|Sign In|Masuk|Iniciar sesión|Entrar|Se connecter|Anmelden|เข้าสู่ระบบ|登录|登入|ログイン|로그인|Войти|تسجيل الدخول|Mag-log in)$/i.test((b.innerText || b.value || b.getAttribute('aria-label') || '').trim())
+  ) || (loginForm ? [...loginForm.querySelectorAll('[role="button"], button, input[type="submit"]')].filter(visible).find(b => {
+   const t = (b.innerText || b.getAttribute('aria-label') || '').trim();
+   return t.length > 0 && !/tạo tài khoản|create|quên|forgot|lupa/i.test(t);
+  }) : null);
 
   let emailVal = '';
   let passVal = '';
@@ -975,37 +1037,47 @@
   }
 
   const joinBtn = [...document.querySelectorAll('[role="button"], button, a')].filter(visible).find(e => {
+   if (e.closest('[role="article"]')) return false;
    const t = label(e);
-   return /^(Tham gia nhóm|Tham gia|Join group|Join)$/i.test(t);
+   return /^(Tham gia nhóm|Tham gia|Join group|Join|Gabung grup|Gabung|Unirse al grupo|Unirse|Participar do grupo|Participar|Rejoindre le groupe|Rejoindre|Gruppe beitreten|Beitreten|Sumali sa grupo|Sumali|เข้าร่วมกลุ่ม|เข้าร่วม|加入小组|加入社團|グループに参加|그룹 가입|Присоединиться|انضمام إلى المجموعة|انضمام)$/i.test(t);
   });
-  if (joinBtn || /Tham gia nhóm này để đăng bài|Tham gia nhóm để xem hoặc đăng|Join this group to post/i.test(pageText)) {
+  if (joinBtn || /Tham gia nhóm này để đăng bài|Tham gia nhóm để xem hoặc đăng|Join this group to post|Bergabung dengan grup ini untuk memposting|Únete a este grupo para publicar|เข้าร่วมกลุ่มนี้เพื่อโพสต์/i.test(pageText)) {
    return 'Chưa tham gia nhóm (cần tham gia nhóm trước khi đăng).';
+  }
+
+  const sellOnlyBtn = [...document.querySelectorAll('[role="button"], button, div[tabindex="0"], a')].filter(visible).find(e => {
+   if (e.closest('[role="article"]')) return false;
+   const t = (e.innerText || e.textContent || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+   return Boolean(t && t.length <= 55 && SELL_ONLY_TRIGGER_RE.test(t));
+  });
+  if (sellOnlyBtn && !findOpener()) {
+   return 'Nhóm Mua & Bán (chỉ có nút "Bán gì đó", không hỗ trợ đăng bài thường).';
   }
 
   const pendingBtn = [...document.querySelectorAll('[role="button"], button')].filter(visible).find(e => {
    const t = label(e);
-   return /Đã gửi yêu cầu|Hủy yêu cầu tham gia|Requested|Cancel request/i.test(t);
+   return /Đã gửi yêu cầu|Hủy yêu cầu tham gia|Requested|Cancel request|Permintaan terkirim|Batalkan permintaan|Solicitud enviada|Cancelar solicitud|Demande envoyée|ส่งคำขอแล้ว|ยกเลิกคำขอ|已发送请求|已發送要求|요청됨/i.test(t);
   });
-  if (pendingBtn || /yêu cầu tham gia của bạn đang chờ phê duyệt|your request to join is pending/i.test(pageText)) {
+  if (pendingBtn || /yêu cầu tham gia của bạn đang chờ phê duyệt|your request to join is pending|permintaan bergabung anda sedang menunggu|tu solicitud para unirte está pendiente|คำขอเข้าร่วมของคุณกำลังรอ/i.test(pageText)) {
    return 'Yêu cầu tham gia nhóm đang chờ phê duyệt.';
   }
 
-  if (/Chỉ quản trị viên mới có thể đăng bài|Chỉ quản trị viên và người kiểm duyệt|Only admins can post|Only admins and moderators can post/i.test(pageText)) {
+  if (/Chỉ quản trị viên mới có thể đăng bài|Chỉ quản trị viên và người kiểm duyệt|Only admins can post|Only admins and moderators can post|Hanya admin yang dapat memposting|Solo los administradores pueden publicar|Apenas administradores podem publicar|Seuls les administrateurs peuvent publier|เฉพาะผู้ดูแลระบบเท่านั้นที่สามารถโพสต์/i.test(pageText)) {
    return 'Chỉ quản trị viên mới có quyền đăng bài trong nhóm này.';
   }
 
-  if (/Nhóm này đã được lưu trữ|Nhóm đã bị tạm dừng|This group is archived|Group is paused/i.test(pageText)) {
+  if (/Nhóm này đã được lưu trữ|Nhóm đã bị tạm dừng|This group is archived|Group is paused|Grup ini diarsipkan|Este grupo está archivado/i.test(pageText)) {
    return 'Nhóm này đã bị tạm dừng hoặc lưu trữ.';
   }
 
-  if (/Trang này không khả dụng|Nội dung này hiện không khả dụng|This content isn't available|Page not found/i.test(pageText)) {
+  if (/Trang này không khả dụng|Nội dung này hiện không khả dụng|This content isn't available|Page not found|Konten ini tidak tersedia|Halaman ini tidak tersedia|Este contenido no está disponible/i.test(pageText)) {
    return 'Trang nhóm không tồn tại, đã bị xóa hoặc đổi địa chỉ.';
   }
 
   if (/Bạn đã bị chặn đăng bài|Bạn tạm thời không thể đăng bài|Bạn không thể đăng bài ngay lúc này|Bạn hiện không thể sử dụng tính năng này/i.test(pageText)) {
    return 'FACEBOOK_RATE_LIMIT_BLOCKED: Tài khoản bị Facebook hạn chế đăng bài / Spam Rate Limit.';
   }
-  if (/You cannot post/i.test(pageText)) {
+  if (/You cannot post|Anda tidak dapat memposting|No puedes publicar/i.test(pageText)) {
    return 'Tài khoản bị hạn chế đăng bài trong nhóm này.';
   }
 
@@ -1209,7 +1281,7 @@
    }
    const rulesDialog = [...document.querySelectorAll('[role="dialog"]')].filter(visible).find(d => !d.querySelector('[contenteditable="true"]'));
    if (rulesDialog) {
-    const agreeBtn = [...rulesDialog.querySelectorAll('[role="button"], button')].filter(visible).find(e => /Đồng ý|Tôi đồng ý|Tiếp tục|I agree/i.test(label(e)));
+    const agreeBtn = [...rulesDialog.querySelectorAll('[role="button"], button')].filter(visible).find(e => /Đồng ý|Tôi đồng ý|Tiếp tục|Chấp nhận|I agree|Agree|Accept|Continue|Saya setuju|Setuju|Aceptar|Aceitar|J'accepte|Akzeptieren|ฉันยอมรับ|ยอมรับ|ตกลง|同意|동의|Принять|أوافق/i.test(label(e)));
     if (agreeBtn) {
      try { agreeBtn.click(); } catch (_) {}
      await delay(1000);
@@ -1306,7 +1378,7 @@
   if (job.accountType !== 'fanpage' && dialog && (job.accountName || job.accountFbId)) {
     const authorText = getDialogAuthorText();
     const cleanJobName = norm(job.accountName);
-    const isUiChrome = s => /^(tạo bài viết|tạo bài viết công khai|create post|create public post|đăng ẩn danh|bài viết ẩn danh|post anonymously|anonymous post|đăng với tư cách|posting as|nhóm công khai|public group|nhóm riêng tư|private group|công khai|public|bạn bè|friends|bạn của bạn bè|friends of friends|chỉ mình tôi|only me|đóng|close|✕|×|quản trị viên|người kiểm duyệt|người đóng góp|người đóng góp nổi bật|người đóng góp hàng đầu|thành viên mới|new member|top contributor|active member|thành viên hoạt động|admin|moderator|contributor|huy hiệu|đang tải|loading|bạn viết gì đi|write something)$/i.test(String(s || '').trim());
+    const isUiChrome = s => /^(tạo bài viết|tạo bài viết công khai|create post|create public post|buat postingan|buat postingan publik|crear publicación|criar publicação|créer une publication|beitrag erstellen|สร้างโพสต์|发布帖子|發佈貼文|投稿を作成|게시물 만들기|создать публикацию|إنشاء منشور|đăng ẩn danh|bài viết ẩn danh|post anonymously|anonymous post|posting anonim|nhóm công khai|public group|grup publik|grupo público|groupe public|กลุ่มสาธารณะ|nhóm riêng tư|private group|grup privat|grupo privado|กลุ่มส่วนตัว|công khai|public|publik|público|สาธารณะ|bạn bè|friends|teman|amigos|chỉ mình tôi|only me|hanya saya|đóng|close|tutup|cerrar|fermer|ปิด|关闭|關閉|閉じる|닫기|закрыть|إغلاق|✕|×|quản trị viên|người kiểm duyệt|người đóng góp|thành viên mới|admin|moderator|contributor|huy hiệu|đang tải|loading|memuat|bạn viết gì đi|write something|tulis sesuatu|escribe algo)$/i.test(String(s || '').trim());
     const topAuthorNodes = [...dialog.querySelectorAll('a, strong, span[dir="auto"], span')].filter(el => {
       if (!visible(el)) return false;
       if (el.tagName === 'H2' || el.closest('h2')) return false;
@@ -1988,7 +2060,15 @@
    let inputs = [...dialog.querySelectorAll('input[type="file"]')].filter(acceptsImage);
    if (!inputs.length) {
     const oldInputs = new Set(document.querySelectorAll('input[type="file"]'));
-    const photoBtns = buttons(dialog).filter(e => /Ảnh|Photo|video/i.test(label(e)));
+    let photoBtns = buttons(dialog).filter(e => /Ảnh|Photo|video|Foto|Gambar|Larawan|Hình|รูป|วิดีโอ|照片|相片|圖片|图片|動画|写真|사진|Фото|صورة|तस्वीर|छवि/i.test(label(e)));
+    if (!photoBtns.length && editor) {
+      const toolbarBtns = buttons(dialog).filter(e => {
+        if (editor.contains(e) || !(editor.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+        const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null;
+        return r && r.width >= 24 && r.width <= 68 && r.height >= 24 && r.height <= 68 && Boolean(e.querySelector('img'));
+      });
+      if (toolbarBtns.length) photoBtns = [toolbarBtns[0]];
+    }
     const photo = one(photoBtns, 'nút thêm ảnh');
     await check(job);
     photo.click();
@@ -2021,11 +2101,31 @@
   if (job.mode === 'preview') return { status: 'preview', note: 'Đã điền nội dung. Chưa bấm Đăng. Kiểm tra và tự đóng bản nháp trước khi tiếp tục.' };
 
   // Nếu có nút "Tiếp" (Next) trước khi Đăng
-  const nextBtn = buttons(dialog).find(e => /^(Tiếp|Tiếp tục|Next)$/i.test(label(e)) && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
+  const nextBtn = buttons(dialog).find(e => /^(Tiếp|Tiếp tục|Next|Berikutnya|Lanjut|Siguiente|Avançar|Próximo|Suivant|Weiter|Susunod|ถัดไป|ต่อไป|下一步|繼續|继续|次へ|다음|Далее|التالي|आगे)$/i.test(label(e)) && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
   if (nextBtn) {
    try { nextBtn.click(); } catch (_) {}
    await delay(1000);
   }
+
+  const POST_SUBMIT_RE = /^(Đăng|Post|Đăng bài|Đăng bài viết|Publish|Posting|Kirim|Siarkan|Hantar|I-post|Publicar|Publier|Posten|Veröffentlichen|โพสต์|เผยแพร่|發佈|发布|發貼|发帖|投稿|投稿する|게시|Опубликовать|Опубликовать пост|نشر|पब्लिश करें|पोस्ट करें|পোস্ট করুন)$/i;
+  const findStructuralPostSubmitBtn = (dlg, ed) => {
+   const dlgRect = dlg.getBoundingClientRect ? dlg.getBoundingClientRect() : { width: 500, height: 500, top: 0 };
+   const candidates = [...dlg.querySelectorAll('[role="button"], button')].filter(visible).filter(e => {
+    if (ed && (ed.contains(e) || !(ed.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING))) return false;
+    if (e.getAttribute('aria-haspopup')) return false;
+    const lbl = label(e);
+    if (!lbl || lbl.length > 35) return false;
+    if (/^(đóng|close|✕|×|quay lại|back|hủy|cancel|batal|cancelar|annuler|ยกเลิก|取消)$/i.test(lbl)) return false;
+    const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null;
+    if (!r || r.height < 26 || r.height > 64) return false;
+    const isWideFooterCta = r.width >= Math.max(160, (dlgRect.width || 400) * 0.45);
+    const bg = typeof getComputedStyle === 'function' ? getComputedStyle(e).backgroundColor : '';
+    const rgb = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+    const isFbBlueCta = Boolean(rgb && Number(rgb[3]) >= 180 && Number(rgb[1]) <= 80);
+    return isWideFooterCta || isFbBlueCta;
+   });
+   return candidates.length ? candidates[candidates.length - 1] : null;
+  };
 
   const post = await wait(() => {
    const spamCheck = detectFacebookSpamRateLimit(dialog);
@@ -2036,12 +2136,12 @@
    const allBtns = [...dialog.querySelectorAll('[role="button"], button')].filter(visible);
    const postBtns = allBtns.filter(e => {
     const lbl = label(e);
-    return /^(Đăng|Post|Đăng bài|Đăng bài viết|Publish)$/i.test(lbl);
+    return POST_SUBMIT_RE.test(lbl);
    });
 
-   if (!postBtns.length) return null;
+   const btn = postBtns[0] || findStructuralPostSubmitBtn(dialog, editor);
+   if (!btn) return null;
 
-   const btn = postBtns[0];
    const isDisabled = btn.disabled || btn.getAttribute('aria-disabled') === 'true';
    if (!isDisabled) {
     return btn;
@@ -2121,7 +2221,7 @@
   if (SPAM_RATE_LIMIT_RE.test(alerts) || SPAM_ALERT_SOFT_RE.test(alerts)) {
    return { status: 'blocked', note: '🛑 Facebook cảnh báo spam hoặc thao tác nhanh! Đã dừng chiến dịch để bảo vệ tài khoản.', rateLimited: true, closeTab: true };
   }
-  if (/couldn.t post|could not post|unable to post|something went wrong|không thể đăng|đã xảy ra lỗi/i.test(alerts)) {
+  if (/couldn.t post|could not post|unable to post|something went wrong|không thể đăng|đã xảy ra lỗi|tidak dapat memposting|terjadi kesalahan|no se pudo publicar|algo salió mal|impossible de publier|ไม่สามารถโพสต์|เกิดข้อผิดพลาด|无法发布|發佈失敗|게시할 수 없/i.test(alerts)) {
    const netErr = getNetworkCapturedRateLimitError();
    if (netErr?.isBlocked) {
     return { status: 'blocked', note: netErr.reason, errorCode: netErr.errorCode, rateLimited: true, closeTab: true };
@@ -2131,7 +2231,7 @@
 
   // Quét tìm link bài viết vừa đăng (thử trong tối đa 6 giây để chờ Facebook phản hồi GraphQL, render toast thông báo hoặc feed)
   let postUrl = '';
-  let isPending = /pending approval|chờ phê duyệt|chờ duyệt|submitted for approval/i.test(alerts);
+  let isPending = /pending approval|chờ phê duyệt|chờ duyệt|submitted for approval|menunggu persetujuan|pendiente de aprobación|รอการอนุมัติ|等待批准|승인 대기/i.test(alerts);
   const cleanExpected = (expected || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
   const textSnippet = cleanExpected.slice(0, 30);
   const targetAccName = (job.accountName || '').trim().toLowerCase();
@@ -2155,10 +2255,10 @@
    const toastContainers = [...document.querySelectorAll('[role="alert"], [role="status"], div[data-pagelet*="Toast"], div[aria-live="polite"]')].filter(visible);
    for (const container of toastContainers) {
     const cText = (container.innerText || container.textContent || '').toLowerCase();
-    const isPostConfirm = /bài viết của bạn|đã được chia sẻ|đã chia sẻ|chờ phê duyệt|chờ duyệt|đang chờ duyệt|bài viết đã được gửi|bài viết đã đăng|your post|published|shared|submitted for approval|pending approval/i.test(cText);
+    const isPostConfirm = /bài viết của bạn|đã được chia sẻ|đã chia sẻ|chờ phê duyệt|chờ duyệt|đang chờ duyệt|bài viết đã được gửi|bài viết đã đăng|your post|published|shared|submitted for approval|pending approval|postingan anda|telah dibagikan|menunggu persetujuan|tu publicación|se compartió|pendiente de aprobación|โพสต์ของคุณ|รอการอนุมัติ/i.test(cText);
 
     if (isPostConfirm) {
-     if (/chờ phê duyệt|chờ duyệt|pending approval|submitted/i.test(cText)) {
+     if (/chờ phê duyệt|chờ duyệt|pending approval|submitted|menunggu persetujuan|pendiente de aprobación|รอการอนุมัติ|等待批准|승인 대기/i.test(cText)) {
       isPending = true;
      }
      const anchors = container.querySelectorAll('a');
@@ -2285,7 +2385,7 @@
    };
   }
 
-  if (/post (has been )?(published|shared)|đã đăng bài|bài viết đã được đăng/i.test(alerts)) {
+  if (/post (has been )?(published|shared)|đã đăng bài|bài viết đã được đăng|postingan.*dibagikan|publicación.*compartida|โพสต์.*เรียบร้อย/i.test(alerts)) {
    return {
     status: 'submitted',
     note: 'Facebook thông báo đã gửi bài viết thành công.',

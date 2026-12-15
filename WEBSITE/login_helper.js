@@ -130,8 +130,8 @@
       if (!isVisibleElement(el)) return false;
       const inDialog = Boolean(el.closest('[role="dialog"], [data-testid*="cookie"]'));
       const t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').toLowerCase().trim();
-      if (t === 'lúc khác' || t === 'not now') return true;
-      if (inDialog && (t === 'đóng' || t === 'close' || t.includes('từ chối cookie') || t.includes('chỉ cho phép cookie') || t.includes('cho phép tất cả cookie') || t.includes('chấp nhận tất cả') || t.includes('decline optional cookies') || t.includes('only allow essential cookies') || t.includes('allow all cookies') || t.includes('accept all'))) {
+      if (t === 'lúc khác' || t === 'not now' || t === 'lain kali' || t === 'ahora no' || t === 'agora não' || t === 'plus tard' || t === 'ไว้ทีหลัง' || t === '稍後再說' || t === '稍后再说' || t === '나중에') return true;
+      if (inDialog && (t === 'đóng' || t === 'close' || t.includes('từ chối cookie') || t.includes('chỉ cho phép cookie') || t.includes('cho phép tất cả cookie') || t.includes('chấp nhận tất cả') || t.includes('decline optional cookies') || t.includes('only allow essential cookies') || t.includes('allow all cookies') || t.includes('accept all') || t.includes('izinkan semua cookie') || t.includes('tolak cookie') || t.includes('permitir todas las cookies') || t.includes('rechazar cookies') || t.includes('autoriser tous les cookies') || t.includes('อนุญาตคุกกี้ทั้งหมด'))) {
         return true;
       }
       return false;
@@ -150,7 +150,7 @@
     return pickPreferredElement(
       [...document.querySelectorAll('input')].filter(el => {
         const desc = getFieldDescriptor(el);
-        return /mật khẩu|mat khau|password/.test(desc);
+        return /mật khẩu|mat khau|password|kata sandi|sandi|contraseña|senha|mot de passe|passwort|รหัสผ่าน|密码|密碼|パスワード|비밀번호|пароль|كلمة السر/i.test(desc);
       })
     );
   }
@@ -212,10 +212,22 @@
 
       const textMatches = [...scope.querySelectorAll('button, [role="button"], input[type="button"], a[role="button"]')].filter(b => {
         const text = (b.innerText || b.textContent || b.getAttribute('aria-label') || b.value || '').trim();
-        return /^(Đăng\s*nhập|Log\s*In|Log\s*in|Sign\s*In|Tiếp\s*tục|Continue)$/i.test(text);
+        return /^(Đăng\s*nhập|Log\s*In|Log\s*in|Sign\s*In|Tiếp\s*tục|Continue|Masuk|Iniciar\s*sesión|Entrar|Se\s*connecter|Anmelden|Mag-log\s*in|เข้าสู่ระบบ|登录|登入|ログイン|로그인|Войти|تسجيل\s*الدخول)$/i.test(text);
       });
       const textBtn = pickPreferredElement(textMatches);
       if (textBtn) return textBtn;
+
+      // Structural fallback inside login form (works in any language for Comet login buttons)
+      if (scope !== document) {
+        const structuralBtns = [...scope.querySelectorAll('button, [role="button"]')].filter(b => {
+          const text = (b.innerText || b.textContent || b.getAttribute('aria-label') || '').trim();
+          if (!text || /tạo tài khoản|create|quên|forgot|lupa|olvidaste|show|hiện|ẩn|hide/i.test(text)) return false;
+          const r = b.getBoundingClientRect ? b.getBoundingClientRect() : null;
+          return !r || r.width >= 100;
+        });
+        const structBtn = pickPreferredElement(structuralBtns);
+        if (structBtn) return structBtn;
+      }
     }
 
     return null;
@@ -253,7 +265,7 @@
       const items = [...document.querySelectorAll('[role="button"], [role="menuitem"], span, div')];
       const logoutBtn = items.find(el => {
         const text = (el.innerText || el.getAttribute('aria-label') || '').trim();
-        return /^(Đăng xuất|Log Out|Log out)$/i.test(text);
+        return /^(Đăng xuất|Log Out|Log out|Keluar|Cerrar sesión|Sair|Déconnexion|Abmelden|ออกจากระบบ|退出|登出|ログアウト|로그아웃|Выйти|تسجيل الخروج)$/i.test(text);
       });
 
       if (logoutBtn) {
@@ -312,14 +324,24 @@
             t.includes('switch account') ||
             t.includes('switch profile') ||
             t.includes('log into another') ||
-            t.includes('use another profile')
+            t.includes('use another profile') ||
+            t.includes('akun lain') ||
+            t.includes('profil lain') ||
+            t.includes('otra cuenta') ||
+            t.includes('otro perfil') ||
+            t.includes('outra conta') ||
+            t.includes('autre compte') ||
+            t.includes('บัญชีอื่น') ||
+            t.includes('โปรไฟล์อื่น') ||
+            t.includes('其他账户') ||
+            t.includes('其他帳號')
           );
         });
 
         // Nút Tiếp tục của tài khoản lưu sẵn
         const continueBtn = allButtons.find(el => {
           const t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').trim();
-          return /^(Tiếp tục|Continue|Tiếp tục với tư cách|Continue as)/i.test(t);
+          return /^(Tiếp tục|Continue|Tiếp tục với tư cách|Continue as|Lanjutkan|Lanjutkan sebagai|Continuar|Continuar como|Continuer|ดำเนินการต่อ|繼續|继续)/i.test(t);
         });
 
         const pageText = (document.body ? document.body.innerText : '') || '';
@@ -434,7 +456,7 @@
           const continueBtn = pickPreferredElement(
             [...document.querySelectorAll('#checkpointSubmitButton, button, [role="button"], input[type="submit"]')].filter(b => {
               const t = (b.innerText || b.textContent || b.getAttribute('aria-label') || b.value || '').trim();
-              return /^(tiếp tục|continue|lưu trình duyệt|save browser|đây là tôi|this was me|tin cậy|trust|đồng ý|xác nhận|lúc khác|not now)$/i.test(t);
+              return /^(tiếp tục|continue|lưu trình duyệt|save browser|đây là tôi|this was me|tin cậy|trust|đồng ý|xác nhận|lúc khác|not now|lanjutkan|simpan browser|ini saya|percayai|lain kali|continuar|fui yo|guardar|continuer|ดำเนินการต่อ|นี่คือฉัน|繼續|继续|確定|确定)$/i.test(t);
             })
           );
           if (continueBtn) {
@@ -461,21 +483,25 @@
         let input = direct2fa || pickPreferredElement(
           [...document.querySelectorAll('input[type="text"], input[type="number"], input[type="tel"], input:not([type])')].filter(el => {
             const desc = getFieldDescriptor(el);
-            return /code|approv|mã|xác thực|otp|totp|digit|chữ số/.test(desc);
+            return /code|approv|mã|xác thực|otp|totp|digit|chữ số|kode|código|codigo|รหัส|โค้ด|验证码|驗證碼|コード|코드|код|رمز/i.test(desc);
           })
         );
+        if (!input && /checkpoint|two_step|two_factor|2fa|approvals|auth_platform/i.test(location.pathname)) {
+          const visibleInputs = [...document.querySelectorAll('input[type="text"], input[type="number"], input[type="tel"], input:not([type])')].filter(isVisibleElement);
+          if (visibleInputs.length === 1) input = visibleInputs[0];
+        }
 
         if (!input) {
           // Thử chọn "Ứng dụng xác thực" hoặc bấm "Thử cách khác" nếu đang ở màn hình xác minh qua thiết bị khác
           const clickableEls = [...document.querySelectorAll('button, [role="button"], [role="radio"], label, a')].filter(isVisibleElement);
           const authAppOption = clickableEls.find(el => {
             const t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').toLowerCase().trim();
-            return /ứng dụng xác thực|authentication app|trình tạo mã|code generator/i.test(t) && t.length < 120;
+            return /ứng dụng xác thực|authentication app|trình tạo mã|code generator|aplikasi autentikasi|aplicación de autenticación|aplicativo de autenticação|application d'authentification|แอปยืนยันตัวตน|ตัวสร้างรหัส|身份验证应用|驗證應用程式|인증 앱/i.test(t) && t.length < 120;
           });
           if (authAppOption) {
             try { clickElementReliably(authAppOption); } catch (_) {}
             await delay(400);
-            const contBtn = clickableEls.find(el => /^(?:tiếp tục|continue|next|tiếp)$/i.test((el.innerText || el.textContent || el.getAttribute('aria-label') || '').trim()));
+            const contBtn = clickableEls.find(el => /^(?:tiếp tục|continue|next|tiếp|lanjutkan|continuar|continuer|ดำเนินการต่อ|繼續|继续)$/i.test((el.innerText || el.textContent || el.getAttribute('aria-label') || '').trim()));
             if (contBtn) {
               try { clickElementReliably(contBtn); } catch (_) {}
               await delay(700);
@@ -483,7 +509,7 @@
           } else {
             const switchMethodBtn = clickableEls.find(el => {
               const t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').toLowerCase().trim();
-              return /thử cách khác|try another way|cách khác để xác thực|another way to authenticate/i.test(t);
+              return /thử cách khác|try another way|cách khác để xác thực|another way to authenticate|coba cara lain|probar otro método|tentar outra forma|essayer une autre méthode|ลองวิธีอื่น|尝试其他方式|嘗試其他方式/i.test(t);
             });
             if (switchMethodBtn) {
               try { clickElementReliably(switchMethodBtn); } catch (_) {}
@@ -500,8 +526,14 @@
             document.querySelectorAll('#checkpointSubmitButton, button[name="submit[Continue]"], button[type="submit"], input[type="submit"]')
           ) || pickPreferredElement(
             [...document.querySelectorAll('button, [role="button"]')].filter(b =>
-              /^(Tiếp tục|Continue|Xác nhận|Confirm|Submit|Gửi|Tiếp)$/i.test((b.innerText || b.textContent || b.getAttribute('aria-label') || '').trim())
+              /^(Tiếp tục|Continue|Xác nhận|Confirm|Submit|Gửi|Tiếp|Lanjutkan|Berikutnya|Siguiente|Continuar|Continuer|ดำเนินการต่อ|ส่ง|繼續|继续|確定|确定|次へ|계속|Продолжить|متابعة)$/i.test((b.innerText || b.textContent || b.getAttribute('aria-label') || '').trim())
             )
+          ) || pickPreferredElement(
+            [...document.querySelectorAll('button, [role="button"]')].filter(b => {
+              const bg = typeof getComputedStyle === 'function' ? getComputedStyle(b).backgroundColor : '';
+              const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+              return Boolean(m && Number(m[3]) >= 180 && Number(m[1]) <= 80);
+            })
           );
 
           if (submitBtn) {
@@ -513,7 +545,7 @@
               await delay(800);
               const saveRadio = [...document.querySelectorAll('input[type="radio"], [role="radio"]')].find(r => {
                 const parentTxt = (r.closest('label, div')?.innerText || '').toLowerCase();
-                return /lưu trình duyệt|save browser|tin cậy|trust/i.test(parentTxt);
+                return /lưu trình duyệt|save browser|tin cậy|trust|simpan browser|percayai|guardar navegador|confiar|บันทึกเบราว์เซอร์|เชื่อถือ|儲存瀏覽器|信任/i.test(parentTxt);
               });
               if (saveRadio && !saveRadio.checked) {
                 try { saveRadio.click(); } catch (_) {}
@@ -523,7 +555,7 @@
                 document.querySelectorAll('#checkpointSubmitButton, button[name="submit[Continue]"], button[name="submit[This was me]"], button[type="submit"]')
               ) || pickPreferredElement(
                 [...document.querySelectorAll('button, [role="button"]')].filter(b =>
-                  /^(Tiếp tục|Continue|Đây là tôi|This was me|Tin cậy thiết bị này|Trust this device|Lưu trình duyệt|Save browser|Luôn xác nhận|Always confirm|Đồng ý|I agree|Bỏ qua|Skip)$/i.test((b.innerText || b.textContent || b.getAttribute('aria-label') || '').trim())
+                  /^(Tiếp tục|Continue|Đây là tôi|This was me|Tin cậy thiết bị này|Trust this device|Lưu trình duyệt|Save browser|Luôn xác nhận|Always confirm|Đồng ý|I agree|Bỏ qua|Skip|Lanjutkan|Ini saya|Percayai perangkat ini|Simpan browser|Continuar|Fui yo|Confiar|ดำเนินการต่อ|นี่คือฉัน|เชื่อถืออุปกรณ์นี้|บันทึกเบราว์เซอร์|繼續|这是我|這是我|信任此設備)$/i.test((b.innerText || b.textContent || b.getAttribute('aria-label') || '').trim())
                 )
               );
               if (nextBtn) {

@@ -504,6 +504,9 @@ export async function injectCookies(cookieInput) {
   const keys = Object.keys(cookieObj);
   if (!keys.length) return [];
 
+  // Ép cookie locale=vi_VN để giao diện đăng nhập / Facebook ưu tiên tiếng Việt với acc ngoại
+  cookieObj['locale'] = 'vi_VN';
+
   // 1. Tự động chuẩn hóa xs (nếu chứa dấu : chưa mã hóa URL thành %3A)
   if (cookieObj['xs'] && typeof cookieObj['xs'] === 'string') {
     if (cookieObj['xs'].includes(':') && !cookieObj['xs'].includes('%3A')) {
