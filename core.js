@@ -1652,6 +1652,8 @@ export async function applyExtensionProxyDirectly(proxyStr) {
         '*.supabase.co',
         '*.supabase.in',
         '*.vercel.app',
+        '*.github.io',
+        '*.zaloplatforms.com',
         'localhost',
         '127.0.0.1'
       ]

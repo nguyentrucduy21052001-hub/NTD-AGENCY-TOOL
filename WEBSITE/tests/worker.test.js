@@ -147,7 +147,9 @@ globalThis.chrome = {
     }
   },
   webRequest: {
-    onAuthRequired: events()
+    onAuthRequired: events(),
+    onCompleted: events(),
+    onErrorOccurred: events()
   }
 };
 
@@ -633,4 +635,67 @@ test('Zalo Bot rinPair, rinTest, and rinZalo cleanup work and bypass CORS via we
   } finally {
     globalThis.fetch = prevFetch;
   }
+});
+
+test('Proxy 407 auth loop caps retries to avoid ERR_TOO_MANY_RETRIES and pauses campaign cleanly', async () => {
+  resetMockState();
+  data.accounts = [
+    {
+      id: 'acc_proxy',
+      name: 'Nick Proxy Loi',
+      type: 'personal',
+      fbId: '1000888',
+      cookies: 'c_user=1000888; xs=ok_xs',
+      proxy: '14.224.147.200:23118:u1:p1',
+      status: 'active'
+    }
+  ];
+
+  // Apply proxy so activeProxyAuth / activeProxyConfig are populated
+  const applyRes = await send('APPLY_PROXY', { proxy: '14.224.147.200:23118:u1:p1' });
+  assert.equal(applyRes.ok, true);
+
+  const authHandler = chrome.webRequest.onAuthRequired.fn;
+  const invokeAuth = (details) => new Promise(resolve => {
+    const syncRet = authHandler(details, (resp) => resolve(resp));
+    if (syncRet !== true) resolve({});
+  });
+
+  // First 2 attempts supply credentials for matching challenger; 3rd attempt cancels loop cleanly
+  const r1 = await invokeAuth({ isProxy: true, requestId: 'req_407', challenger: { host: '14.224.147.200', port: 23118 } });
+  const r2 = await invokeAuth({ isProxy: true, requestId: 'req_407', challenger: { host: '14.224.147.200', port: 23118 } });
+  const r3 = await invokeAuth({ isProxy: true, requestId: 'req_407', challenger: { host: '14.224.147.200', port: 23118 } });
+  assert.deepEqual(r1, { authCredentials: { username: 'u1', password: 'p1' } });
+  assert.deepEqual(r2, { authCredentials: { username: 'u1', password: 'p1' } });
+  assert.deepEqual(r3, { cancel: true });
+
+  // Simulate active campaign whose main tab hit net::ERR_TOO_MANY_RETRIES
+  data.campaigns = {
+    acc_proxy: {
+      state: 'running',
+      accountId: 'acc_proxy',
+      accountName: 'Nick Proxy Loi',
+      jobs: [{ url: 'https://www.facebook.com/groups/123', status: 'working' }],
+      index: 0,
+      postedCount: 0,
+      active: { token: 'tok_407', tabId: 777, since: Date.now() }
+    }
+  };
+  chrome.webRequest.onErrorOccurred.fn({
+    requestId: 'req_err',
+    tabId: 777,
+    type: 'main_frame',
+    error: 'net::ERR_TOO_MANY_RETRIES'
+  });
+
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal(data.campaigns.acc_proxy.state, 'paused');
+  assert.match(data.campaigns.acc_proxy.breakNote, /407|ERR_TOO_MANY_RETRIES|Proxy/i);
+  assert.equal(data.activeProxyConfig, undefined);
+
+  // Invalid proxy format on ACTIVATE_ACCOUNT_SESSION returns proxyError=true
+  data.accounts[0].proxy = 'invalid_proxy_no_port';
+  const actRes = await send('ACTIVATE_ACCOUNT_SESSION', { accountId: 'acc_proxy', openFacebookTab: true });
+  assert.equal(actRes.ok, false);
+  assert.equal(actRes.proxyError, true);
 });

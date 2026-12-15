@@ -35,7 +35,7 @@ import {
 } from './fb_notifications_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261215_0855';
+const WORKER_VERSION = '20261215_1520';
 
 export function executeExtensionCommand(m) {
   return new Promise((resolve) => {
@@ -166,6 +166,11 @@ async function recordWorkerDailyScan(type, count = 1) {
 // ── Proxy Management & Auth Provider ──────────────────────────────────────────
 let activeProxyConfig = null;
 let activeProxyAuth = null;
+const proxyAuthAttempts = new Map();
+const proxyHealthCache = new Map();
+let lastProxyAuthFailure = null;
+let testingProxyInFlight = false;
+let campaignProxyInUse = false;
 
 // Khôi phục cấu hình Proxy & Auth từ storage khi Service Worker thức giấc
 if (typeof chrome !== 'undefined' && chrome.storage?.local) {
@@ -197,6 +202,22 @@ function isAuthMatchingChallenger(authObj, challenger) {
   return true;
 }
 
+function recordProxyAuthFailure(details) {
+  lastProxyAuthFailure = {
+    host: details?.challenger?.host || activeProxyAuth?.host || '',
+    port: details?.challenger?.port || activeProxyAuth?.port || '',
+    at: Date.now()
+  };
+}
+
+function isRecentProxyAuthFailure(host = '', port = '', withinMs = 15000) {
+  if (!lastProxyAuthFailure) return false;
+  if (Date.now() - lastProxyAuthFailure.at > withinMs) return false;
+  if (host && lastProxyAuthFailure.host && lastProxyAuthFailure.host !== host) return false;
+  if (port && lastProxyAuthFailure.port && Number(lastProxyAuthFailure.port) !== Number(port)) return false;
+  return true;
+}
+
 // Khởi tạo bộ chặn chứng thực mật khẩu Proxy tự động (chrome.webRequest.onAuthRequired)
 if (typeof chrome !== 'undefined' && chrome.webRequest && chrome.webRequest.onAuthRequired) {
   try {
@@ -208,7 +229,19 @@ if (typeof chrome !== 'undefined' && chrome.webRequest && chrome.webRequest.onAu
           return;
         }
 
-        // 1. Kiểm tra nhanh trong bộ nhớ RAM (nếu proxy auth trùng khớp hoặc không phân biệt)
+        const reqKey = String(details.requestId || `${details.challenger?.host || 'proxy'}:${details.challenger?.port || ''}`);
+        if (proxyAuthAttempts.size > 400) proxyAuthAttempts.clear();
+        const attemptCount = proxyAuthAttempts.get(reqKey) || 0;
+        if (attemptCount >= 2) {
+          // Chặn vòng lặp vô tận HTTP 407 khiến Chrome bật lỗi ERR_TOO_MANY_RETRIES
+          recordProxyAuthFailure(details);
+          proxyAuthAttempts.delete(reqKey);
+          if (typeof callback === 'function') callback({ cancel: true });
+          return;
+        }
+        proxyAuthAttempts.set(reqKey, attemptCount + 1);
+
+        // 1. Kiểm tra nhanh trong bộ nhớ RAM (chỉ dùng nếu khớp host:port của proxy)
         if (activeProxyAuth && isAuthMatchingChallenger(activeProxyAuth, details.challenger)) {
           const creds = buildProxyAuthCreds(activeProxyAuth);
           if (creds) {
@@ -220,7 +253,7 @@ if (typeof chrome !== 'undefined' && chrome.webRequest && chrome.webRequest.onAu
         // 2. Tra cứu bất đồng bộ trong storage (phòng trường hợp Service Worker vừa thức giấc sau khi ngủ)
         if (typeof chrome.storage !== 'undefined' && chrome.storage.local) {
           chrome.storage.local.get(['activeProxyAuth', 'accounts', 'activeProxyConfig'], (data) => {
-            // A. Kiểm tra activeProxyAuth đã lưu trong storage
+            // A. Kiểm tra activeProxyAuth đã lưu trong storage (phải khớp host:port nếu challenger có)
             const storedAuth = data?.activeProxyAuth;
             if (storedAuth && isAuthMatchingChallenger(storedAuth, details.challenger)) {
               const creds = buildProxyAuthCreds(storedAuth);
@@ -256,24 +289,27 @@ if (typeof chrome !== 'undefined' && chrome.webRequest && chrome.webRequest.onAu
               }
             }
 
-            // C. Fallback: Nếu có bất kỳ cấu hình proxy auth nào có user/pass thì dùng luôn
-            if (activeProxyAuth?.username) {
-              const creds = buildProxyAuthCreds(activeProxyAuth);
-              if (creds) {
-                if (typeof callback === 'function') callback(creds);
-                return;
+            // C. Fallback an toàn: chỉ dùng nếu challenger không báo host/port rõ ràng
+            if (!chHost) {
+              if (activeProxyAuth?.username) {
+                const creds = buildProxyAuthCreds(activeProxyAuth);
+                if (creds) {
+                  if (typeof callback === 'function') callback(creds);
+                  return;
+                }
               }
-            }
-            if (storedAuth?.username) {
-              const creds = buildProxyAuthCreds(storedAuth);
-              if (creds) {
-                activeProxyAuth = storedAuth;
-                if (typeof callback === 'function') callback(creds);
-                return;
+              if (storedAuth?.username) {
+                const creds = buildProxyAuthCreds(storedAuth);
+                if (creds) {
+                  activeProxyAuth = storedAuth;
+                  if (typeof callback === 'function') callback(creds);
+                  return;
+                }
               }
             }
 
-            // D. Không có thông tin xác thực nào
+            // D. Không có thông tin xác thực khớp
+            recordProxyAuthFailure(details);
             if (typeof callback === 'function') callback({});
           });
         } else {
@@ -291,7 +327,15 @@ if (typeof chrome !== 'undefined' && chrome.webRequest && chrome.webRequest.onAu
       chrome.webRequest.onAuthRequired.addListener(
         (details) => {
           if (!details.isProxy) return {};
-          if (activeProxyAuth?.username) {
+          const reqKey = String(details.requestId || `${details.challenger?.host || 'proxy'}:${details.challenger?.port || ''}`);
+          const attemptCount = proxyAuthAttempts.get(reqKey) || 0;
+          if (attemptCount >= 2) {
+            recordProxyAuthFailure(details);
+            proxyAuthAttempts.delete(reqKey);
+            return { cancel: true };
+          }
+          proxyAuthAttempts.set(reqKey, attemptCount + 1);
+          if (activeProxyAuth?.username && isAuthMatchingChallenger(activeProxyAuth, details.challenger)) {
             return buildProxyAuthCreds(activeProxyAuth) || {};
           }
           return {};
@@ -302,6 +346,63 @@ if (typeof chrome !== 'undefined' && chrome.webRequest && chrome.webRequest.onAu
     } catch (e2) {
       console.warn('[ProxyAuth] Không thể đăng ký onAuthRequired listener:', e2);
     }
+  }
+
+  if (chrome.webRequest.onCompleted?.addListener) {
+    chrome.webRequest.onCompleted.addListener(
+      (details) => {
+        if (details?.requestId) proxyAuthAttempts.delete(String(details.requestId));
+      },
+      { urls: ['<all_urls>'] }
+    );
+  }
+
+  if (chrome.webRequest.onErrorOccurred?.addListener) {
+    chrome.webRequest.onErrorOccurred.addListener(
+      (details) => {
+        if (details?.requestId) proxyAuthAttempts.delete(String(details.requestId));
+        if (!details || details.type !== 'main_frame' || details.tabId <= 0 || testingProxyInFlight) return;
+        const proxyNetErrors = new Set([
+          'net::ERR_TOO_MANY_RETRIES',
+          'net::ERR_PROXY_CONNECTION_FAILED',
+          'net::ERR_TUNNEL_CONNECTION_FAILED',
+          'net::ERR_PROXY_AUTH_UNSUPPORTED'
+        ]);
+        if (!proxyNetErrors.has(details.error)) return;
+        if (!activeProxyConfig && !isRecentProxyAuthFailure('', '', 10000)) return;
+
+        const isAuthFail = isRecentProxyAuthFailure('', '', 10000) || details.error === 'net::ERR_TOO_MANY_RETRIES' || details.error === 'net::ERR_PROXY_AUTH_UNSUPPORTED';
+        const failHost = activeProxyConfig?.rules?.singleProxy?.host || lastProxyAuthFailure?.host || '';
+        const failPort = activeProxyConfig?.rules?.singleProxy?.port || lastProxyAuthFailure?.port || '';
+        const hostLabel = failHost ? ` (${failHost}${failPort ? ':' + failPort : ''})` : '';
+        const errMsg = isAuthFail
+          ? `Proxy${hostLabel} bị từ chối xác thực (HTTP 407 / ERR_TOO_MANY_RETRIES — sai User/Pass hoặc Proxy đã hết hạn). Đã tự động ngắt Proxy lỗi.`
+          : `Lỗi kết nối Proxy${hostLabel} (${details.error}). Đã tự động ngắt Proxy lỗi.`;
+
+        proxyHealthCache.clear();
+        clearExtensionProxy().catch(() => {});
+
+        readCampaigns().then(campaigns => {
+          for (const [accId, camp] of Object.entries(campaigns || {})) {
+            if (camp?.state === 'running' && camp.active?.tabId === details.tabId) {
+              const token = camp.active.token;
+              locked(accId, () => failOrSkipTurnOnError(accId, {
+                status: 'error',
+                note: errMsg,
+                expectedToken: token,
+                expectedTabId: details.tabId,
+                forcePause: true,
+                advanceIndex: false,
+                breakNote: '🛑 ' + errMsg,
+                zaloNote: errMsg
+              })).catch(() => {});
+              break;
+            }
+          }
+        }).catch(() => {});
+      },
+      { urls: ['*://*.facebook.com/*', '*://facebook.com/*'] }
+    );
   }
 }
 
@@ -381,6 +482,7 @@ async function applyExtensionProxy(proxyStr) {
 async function clearExtensionProxy() {
   activeProxyConfig = null;
   activeProxyAuth = null;
+  campaignProxyInUse = false;
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     await chrome.storage.local.remove(['activeProxyConfig', 'activeProxyAuth', 'activeProxyRaw']).catch(() => {});
   }
@@ -391,6 +493,68 @@ async function clearExtensionProxy() {
       resolve({ ok: true, direct: true });
     });
   });
+}
+
+async function ensureAccountProxyReady(proxyStr, accountName = '', opts = {}) {
+  const cleanProxy = typeof proxyStr === 'string' ? proxyStr.trim() : '';
+  if (!cleanProxy) {
+    await clearExtensionProxy();
+    return { ok: true, direct: true };
+  }
+
+  const parsed = parseProxyString(cleanProxy);
+  if (!parsed) {
+    await clearExtensionProxy();
+    const err = new Error(`Định dạng Proxy của "${accountName || 'Tài khoản'}" không hợp lệ.`);
+    err.isProxyError = true;
+    throw err;
+  }
+
+  const applyRes = await applyExtensionProxy(cleanProxy);
+  if (opts.markCampaignProxy) campaignProxyInUse = true;
+
+  if (globalThis.__NTD_TEST_ENV__ || opts.skipHealthCheck || !applyRes?.ok || typeof fetch !== 'function') {
+    return applyRes;
+  }
+
+  const cachedAt = proxyHealthCache.get(cleanProxy);
+  if (cachedAt && (Date.now() - cachedAt) < 90000) {
+    return { ...applyRes, cached: true };
+  }
+
+  const probeStartedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5500);
+  try {
+    await fetch(`https://www.facebook.com/favicon.ico?_px=${probeStartedAt}`, {
+      method: 'HEAD',
+      mode: 'no-cors',
+      cache: 'no-store',
+      signal: controller.signal
+    });
+    if (lastProxyAuthFailure && lastProxyAuthFailure.at >= probeStartedAt && isRecentProxyAuthFailure(parsed.host, parsed.port, 10000)) {
+      throw new Error('HTTP_407_AUTH_FAILED');
+    }
+    proxyHealthCache.set(cleanProxy, Date.now());
+    return applyRes;
+  } catch (probeErr) {
+    proxyHealthCache.delete(cleanProxy);
+    await clearExtensionProxy();
+    const isAuthFail = probeErr?.message === 'HTTP_407_AUTH_FAILED' ||
+      (lastProxyAuthFailure && lastProxyAuthFailure.at >= probeStartedAt && isRecentProxyAuthFailure(parsed.host, parsed.port, 10000));
+    const isTimeout = probeErr?.name === 'AbortError';
+    const label = `"${accountName || 'Tài khoản'}" (${parsed.host}:${parsed.port})`;
+    const msg = isAuthFail
+      ? `Proxy của ${label} bị từ chối xác thực (HTTP 407 — sai User/Pass hoặc Proxy đã hết hạn). Đã tự động ngắt Proxy lỗi; vui lòng kiểm tra lại hoặc xóa Proxy trong Quản lý tài khoản.`
+      : isTimeout
+        ? `Proxy của ${label} quá thời gian phản hồi (> 5.5s). Proxy có thể đã hết hạn hoặc bị chết.`
+        : `Không thể kết nối qua Proxy của ${label}. Proxy có thể đã hết hạn, sai Port hoặc bị nhà mạng chặn.`;
+    const err = new Error(msg);
+    err.isProxyError = true;
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Tự động dọn dẹp các bản ghi campaigns cũ nếu bị phình to do chứa base64 và dọn ảnh rác
@@ -1752,13 +1916,9 @@ async function prepareAccountSession(accountId, opts = {}) {
     let rawCookies = (acc.cookies && acc.cookies.trim()) ? acc.cookies : (parentAcc?.cookies || '');
     let cookieObj = sanitizeFacebookCookieObj(parseUniversalCookies(rawCookies));
 
-    // Áp dụng Proxy riêng của tài khoản (hoặc nick mẹ của Fanpage), nếu không có thì trở về Direct IP
+    // Áp dụng & kiểm tra Proxy riêng của tài khoản (hoặc nick mẹ của Fanpage), nếu không có thì trở về Direct IP
     const proxyToUse = acc.proxy || parentAcc?.proxy || null;
-    if (proxyToUse) {
-      await applyExtensionProxy(proxyToUse);
-    } else {
-      await clearExtensionProxy();
-    }
+    await ensureAccountProxyReady(proxyToUse, acc.name, { markCampaignProxy: true });
 
     // Lưu lại cookie vào chính Fanpage nếu chưa có để đảm bảo độc lập
     if (acc.type === 'fanpage' && !acc.cookies && rawCookies) {
@@ -2410,7 +2570,7 @@ async function tick(accountId) {
       }, 25000);
     }
   } catch (e) {
-    const isFatalAuth = /cookie|phiên|đăng nhập|hết hạn|không tìm thấy|unauthorized|2fa|checkpoint/i.test(e.message || '');
+    const isFatalAuth = /cookie|phiên|đăng nhập|hết hạn|không tìm thấy|unauthorized|2fa|checkpoint|proxy|407|err_too_many_retries/i.test(e.message || '');
     await failOrSkipTurnOnError(accountId, {
       status: 'error',
       note: e.message || 'Lỗi mở tab Facebook.',
@@ -3522,8 +3682,7 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
           if (!cookieObj?.c_user || !cookieObj?.xs) continue;
 
           const proxyToUse = acc.proxy || parentAcc?.proxy || null;
-          if (proxyToUse) await applyExtensionProxy(proxyToUse);
-          else await clearExtensionProxy();
+          await ensureAccountProxyReady(proxyToUse, acc.name);
 
           await clearFacebookCookiesOnly(false);
           await clearFacebookStorageForSwitch();
@@ -6302,6 +6461,9 @@ async function maybeStopGlobalAlarm() {
       }
     }
     await chrome.storage.local.remove('coordinator');
+    if (campaignProxyInUse) {
+      await clearExtensionProxy().catch(() => {});
+    }
     updateKeepAwake(false);
   }
 }
@@ -6845,7 +7007,7 @@ async function performFacebookLogin(m) {
   try {
     // Áp dụng proxy riêng nếu được cung cấp trong lệnh đăng nhập
     if (m.proxy) {
-      await applyExtensionProxy(m.proxy);
+      await ensureAccountProxyReady(m.proxy, m.accountName || m.email || 'Tài khoản');
     } else if (m.proxy === '' || m.proxy === null) {
       await clearExtensionProxy();
     }
@@ -7276,6 +7438,8 @@ function handleRuntimeMessage(m, sender, reply) {
 
       const prevConfig = activeProxyConfig;
       const prevAuth = activeProxyAuth;
+      const testStartAt = Date.now();
+      testingProxyInFlight = true;
 
       try {
         await applyExtensionProxy(rawProxy);
@@ -7311,12 +7475,15 @@ function handleRuntimeMessage(m, sender, reply) {
         });
       } catch (err) {
         const isTimeout = err.name === 'AbortError' || /abort/i.test(err.message || '');
+        const authFailed407 = /407/i.test(err.message || '') ||
+          (lastProxyAuthFailure && lastProxyAuthFailure.at >= testStartAt && isRecentProxyAuthFailure(parsed.host, parsed.port, 15000));
         let errMsg = isTimeout
           ? 'Hết thời gian chờ (Timeout > 12s). Proxy có thể bị chết, sai Port hoặc chặn kết nối.'
           : (err.message || 'Không thể kết nối qua Proxy này.');
-        if (/407/i.test(errMsg)) {
+        if (authFailed407) {
+          proxyHealthCache.delete(rawProxy.trim());
           errMsg = parsed.username
-            ? 'Sai Tên người dùng hoặc Mật khẩu Proxy (HTTP 407). Vui lòng kiểm tra lại User và Pass của Proxy!'
+            ? 'Sai Tên người dùng hoặc Mật khẩu Proxy hoặc Proxy đã hết hạn (HTTP 407). Vui lòng kiểm tra lại User và Pass của Proxy!'
             : 'Proxy yêu cầu Tên đăng nhập & Mật khẩu (HTTP 407). Hãy nhập định dạng IP:Port:User:Pass hoặc cài Whitelist IP trên trang bán Proxy!';
         }
         reply({
@@ -7324,6 +7491,7 @@ function handleRuntimeMessage(m, sender, reply) {
           error: errMsg
         });
       } finally {
+        testingProxyInFlight = false;
         if (prevConfig) {
           activeProxyConfig = prevConfig;
           activeProxyAuth = prevAuth;
@@ -8184,11 +8352,7 @@ function handleRuntimeMessage(m, sender, reply) {
             ? accounts.find(a => a.id === acc.parentAccountId)
             : null;
           const proxyToUse = acc.proxy || parentAcc?.proxy || null;
-          if (proxyToUse) {
-            await applyExtensionProxy(proxyToUse);
-          } else {
-            await clearExtensionProxy();
-          }
+          await ensureAccountProxyReady(proxyToUse, acc.name);
 
           const rawCookies = (acc.cookies && acc.cookies.trim()) ? acc.cookies : '';
           const cookieObj = rawCookies ? sanitizeFacebookCookieObj(parseUniversalCookies(rawCookies)) : {};
@@ -8434,7 +8598,7 @@ function handleRuntimeMessage(m, sender, reply) {
           endSessionSwitch(activateSwitchSeq, 2500);
         }
       } catch (err) {
-        reply({ ok: false, error: err.message });
+        reply({ ok: false, error: err.message, proxyError: Boolean(err?.isProxyError) });
       }
     })();
     return true;
@@ -8717,11 +8881,7 @@ function handleRuntimeMessage(m, sender, reply) {
         ? accounts.find(a => a.id === acc.parentAccountId)
         : null;
       const proxyToUse = acc?.proxy || parentAcc?.proxy || null;
-      if (proxyToUse) {
-        await applyExtensionProxy(proxyToUse);
-      } else {
-        await clearExtensionProxy();
-      }
+      await ensureAccountProxyReady(proxyToUse, acc?.name || '');
       const res = await activateAccountSessionDirectly(m.accountId, m.openFacebookTab);
       const pageId = (acc?.type === 'fanpage') ? String(acc.pageId || acc.fbId || '') : null;
       if (acc?.type === 'fanpage' && pageId && res?.tabId) {
@@ -9940,6 +10100,7 @@ chrome.runtime.onMessageExternal?.addListener((request, sender, sendResponse) =>
           }
         }
         updateKeepAwake(false);
+        await clearExtensionProxy().catch(() => {});
         await chrome.storage.local.remove('campaigns');
         broadcastCampaignUpdate();
         for (const tid of tabsToClose) {

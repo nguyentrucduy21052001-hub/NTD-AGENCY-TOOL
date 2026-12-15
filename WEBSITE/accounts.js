@@ -358,7 +358,11 @@ async function activateSessionWithFallback(accountId, openFacebookTab = true) {
         openFacebookTab
       });
       if (res && res.ok) return res;
+      if (res && res.proxyError) {
+        throw new Error(res.error || 'Proxy của tài khoản bị lỗi.');
+      }
     } catch (err) {
+      if (/proxy|407|err_too_many_retries/i.test(err?.message || '')) throw err;
       console.warn('sendToExtension ACTIVATE_ACCOUNT_SESSION failed:', err);
     }
   }
@@ -372,10 +376,14 @@ async function activateSessionWithFallback(accountId, openFacebookTab = true) {
       openFacebookTab
     });
     if (res && res.ok) return res;
+    if (res && res.proxyError) {
+      throw new Error(res.error || 'Proxy của tài khoản bị lỗi.');
+    }
     // Nếu worker chưa reload hoặc lỗi bất kỳ, fallback nạp trực tiếp từ tab
     console.warn('Worker trả về không thành công, chạy trực tiếp fallback:', res);
     return await activateAccountSessionDirectly(accountId, openFacebookTab);
   } catch (err) {
+    if (/proxy|407|err_too_many_retries/i.test(err?.message || '')) throw err;
     console.warn('Không thể gửi tin nhắn tới worker, chạy trực tiếp fallback:', err);
     return await activateAccountSessionDirectly(accountId, openFacebookTab);
   }
