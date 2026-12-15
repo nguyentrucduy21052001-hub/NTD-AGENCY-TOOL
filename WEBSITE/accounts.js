@@ -22,7 +22,9 @@ import {
   parseProxyString,
   formatProxyDisplay,
   normalizeProxyString,
-  mergeIsolatedAccountsFromSource
+  mergeIsolatedAccountsFromSource,
+  snapshotOpenEditBox,
+  restoreOpenEditBox
 } from './core.js';
 import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261214_2130';
 
@@ -1652,10 +1654,30 @@ function openRenameModal({ id, currentName, fbId = '', type = 'personal' }) {
 }
 
 // ── Render account list (Chỉ tài khoản cá nhân / VIA) ─────────────────────────
-async function render() {
+let activeEditAccountId = null;
+let _renderSeq = 0;
+let _deferredPassiveRender = false;
+let _focusOutFlushTimer = null;
+
+function isUserTypingInsideEditBox(listEl) {
+  if (!listEl || typeof document === 'undefined') return false;
+  const active = document.activeElement;
+  return Boolean(active && listEl.contains(active) && active.closest?.('.acc-edit-box'));
+}
+
+async function render(opts = {}) {
+  const listElQuick = $('accList');
+  if (opts?.passive && isUserTypingInsideEditBox(listElQuick)) {
+    _deferredPassiveRender = true;
+    return;
+  }
+
+  const seq = ++_renderSeq;
   const accounts = await loadAccounts();
+  if (seq !== _renderSeq) return;
   const personalAccounts = accounts.filter(a => a.type !== 'fanpage');
   const allGroups = await loadAccountGroupsList();
+  if (seq !== _renderSeq) return;
 
   // Cập nhật dropdown chọn nhóm ở form thêm nick và toolbar bulk
   const updateGroupDropdowns = () => {
@@ -1717,6 +1739,7 @@ async function render() {
   }
 
   const { campaigns, groupCategories, dailyPostStats, draft: savedDraft } = await chrome.storage.local.get(['campaigns', 'groupCategories', 'dailyPostStats', 'draft']);
+  if (seq !== _renderSeq) return;
   const cats = groupCategories || [];
   const statsMap = dailyPostStats || {};
   const todayStr = getTodayDateStr();
@@ -1730,13 +1753,16 @@ async function render() {
 
   const list = $('accList');
   if (!list) return;
+  const editSnapshot = snapshotOpenEditBox(list, activeEditAccountId);
   list.replaceChildren();
 
   if (!personalAccounts.length) {
+    activeEditAccountId = null;
     list.innerHTML = `<div class="empty-state"><p>Chưa có tài khoản Facebook cá nhân nào. Hãy thêm tài khoản đầu tiên!</p></div>`;
     return;
   }
   if (!filteredAccounts.length) {
+    activeEditAccountId = null;
     list.innerHTML = `<div class="empty-state"><p>Không có tài khoản nào trong nhóm "${currentAccGroupFilter}". Hãy chọn nhóm khác hoặc gán nick vào nhóm này!</p></div>`;
     return;
   }
@@ -1915,9 +1941,10 @@ async function render() {
       const isOpen = box.style.display !== 'none';
       list.querySelectorAll('.acc-edit-box').forEach(b => { if (b !== box) b.style.display = 'none'; });
       box.style.display = isOpen ? 'none' : 'block';
+      activeEditAccountId = isOpen ? null : id;
       if (!isOpen) {
         const textarea = box.querySelector('.edit-groups');
-        if (textarea) textarea.focus();
+        if (textarea) textarea.focus({ preventScroll: true });
       }
     };
   });
@@ -1928,6 +1955,7 @@ async function render() {
       const id = btn.dataset.id;
       const box = $(`editBox_${id}`);
       if (box) box.style.display = 'none';
+      if (activeEditAccountId === id) activeEditAccountId = null;
     };
   });
 
@@ -1991,6 +2019,7 @@ async function render() {
       }
 
       msg(`✅ Đã cập nhật tài khoản "${newName}".`);
+      if (activeEditAccountId === id) activeEditAccountId = null;
       render();
     };
   });
@@ -2276,6 +2305,13 @@ async function render() {
       updateBulkBar();
     };
   }
+
+  if (editSnapshot) {
+    const restored = restoreOpenEditBox(list, editSnapshot);
+    if (!restored && activeEditAccountId === editSnapshot.id) {
+      activeEditAccountId = null;
+    }
+  }
 }
 
 // ── Đồng bộ danh sách tài khoản ngay lập tức lên Supabase khi thêm/sửa/xóa ───────
@@ -2357,6 +2393,7 @@ if (clearAllAccountsBtn) {
     personal.forEach(p => { if (campaigns[p.id]) delete campaigns[p.id]; });
     await chrome.storage.local.set({ campaigns });
     msg('✅ Đã xóa toàn bộ nick Facebook cá nhân! Hệ thống đã cập nhật số lượng về 0.', 'ok');
+    activeEditAccountId = null;
     render();
     await syncAccountsToCloudImmediately(remaining, { allowReduce: true });
   };
@@ -2393,11 +2430,23 @@ async function syncExtensionRateLimitIntoLocal() {
 // ── Init (Tối ưu hiệu năng: Debounce & Lọc sự kiện thay đổi liên quan) ────────
 render();
 
+$('accList')?.addEventListener('focusout', () => {
+  if (!_deferredPassiveRender) return;
+  if (_focusOutFlushTimer) clearTimeout(_focusOutFlushTimer);
+  _focusOutFlushTimer = setTimeout(() => {
+    const listEl = $('accList');
+    if (_deferredPassiveRender && !isUserTypingInsideEditBox(listEl)) {
+      _deferredPassiveRender = false;
+      render({ passive: true });
+    }
+  }, 150);
+});
+
 let _accRenderDebounce = null;
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && (changes.accounts || changes.dailyPostStats || changes.campaigns)) {
     if (_accRenderDebounce) clearTimeout(_accRenderDebounce);
-    _accRenderDebounce = setTimeout(render, 150);
+    _accRenderDebounce = setTimeout(() => render({ passive: true }), 150);
   }
 });
 
@@ -2413,7 +2462,7 @@ chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
       const hRes = await hydrateLocalFromSupabase(username, { force: false });
       cloudChanged = Boolean(hRes?.changed);
     }
-    if (extUpdated || cloudChanged) await render();
+    if (extUpdated || cloudChanged) await render({ passive: true });
   } catch (_) {}
 })();
 
@@ -2577,7 +2626,7 @@ chrome.runtime.onMessage.addListener(async m => {
   }
   if (m?.type === 'COOKIE_AUTO_SYNCED') {
     msg(`⚡ Đã tự động cập nhật cookie mới cho "${m.accountName}" (FB ID: ${m.fbId})!`, 'ok');
-    render();
+    render({ passive: true });
   }
   if (m.type === 'LOGIN_STEP' && m.step) {
     if (m.step === 'session_cleared') {

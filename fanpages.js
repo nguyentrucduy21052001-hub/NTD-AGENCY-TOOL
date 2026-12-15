@@ -4,7 +4,9 @@ await enforceLicenseGate();
 import {
   getTodayDateStr,
   parseUniversalCookies,
-  activateAccountSessionDirectly
+  activateAccountSessionDirectly,
+  snapshotOpenEditBox,
+  restoreOpenEditBox
 } from './core.js';
 import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261214_2130';
 
@@ -353,8 +355,27 @@ function openRenameModal({ id, currentName, fbId = '', type = 'fanpage' }) {
 }
 
 // ── Render danh sách Fanpage ──────────────────────────────────────────────────
-async function render() {
+let activeEditFanpageId = null;
+let _fpRenderSeq = 0;
+let _fpDeferredPassiveRender = false;
+let _fpFocusOutFlushTimer = null;
+
+function isUserTypingInsideFanpageEditBox(listEl) {
+  if (!listEl || typeof document === 'undefined') return false;
+  const active = document.activeElement;
+  return Boolean(active && listEl.contains(active) && active.closest?.('.acc-edit-box'));
+}
+
+async function render(opts = {}) {
+  const listElQuick = $('fanpageList');
+  if (opts?.passive && isUserTypingInsideFanpageEditBox(listElQuick)) {
+    _fpDeferredPassiveRender = true;
+    return;
+  }
+
+  const seq = ++_fpRenderSeq;
   const accounts = await loadAccounts();
+  if (seq !== _fpRenderSeq) return;
 
   // Tự động kiểm tra và kế thừa cookies từ tài khoản cá nhân quản trị
   let accountsChanged = false;
@@ -378,6 +399,7 @@ async function render() {
   }
 
   const { campaigns, groupCategories, dailyPostStats } = await chrome.storage.local.get(['campaigns', 'groupCategories', 'dailyPostStats']);
+  if (seq !== _fpRenderSeq) return;
   const cats = groupCategories || [];
   const statsMap = dailyPostStats || {};
   const todayStr = getTodayDateStr();
@@ -392,9 +414,11 @@ async function render() {
 
   const list = $('fanpageList');
   if (!list) return;
+  const editSnapshot = snapshotOpenEditBox(list, activeEditFanpageId);
   list.replaceChildren();
 
   if (!fanpages.length) {
+    activeEditFanpageId = null;
     list.innerHTML = `
       <div class="empty-state">
         <p>Chưa có Fanpage nào được thêm. Hãy nhập thông tin để thêm Fanpage đầu tiên!</p>
@@ -536,9 +560,10 @@ async function render() {
       const isOpen = box.style.display !== 'none';
       list.querySelectorAll('.acc-edit-box').forEach(b => { if (b !== box) b.style.display = 'none'; });
       box.style.display = isOpen ? 'none' : 'block';
+      activeEditFanpageId = isOpen ? null : id;
       if (!isOpen) {
         const textarea = box.querySelector('.edit-groups');
-        if (textarea) textarea.focus();
+        if (textarea) textarea.focus({ preventScroll: true });
       }
     };
   });
@@ -549,6 +574,7 @@ async function render() {
       const id = btn.dataset.id;
       const box = $(`editBox_${id}`);
       if (box) box.style.display = 'none';
+      if (activeEditFanpageId === id) activeEditFanpageId = null;
     };
   });
 
@@ -606,6 +632,7 @@ async function render() {
       }
 
       msg(`✅ Đã cập nhật Fanpage "${newName}".`);
+      if (activeEditFanpageId === id) activeEditFanpageId = null;
       render();
     };
   });
@@ -674,10 +701,18 @@ async function render() {
       const { campaigns } = await chrome.storage.local.get('campaigns');
       if (campaigns?.[id]) { delete campaigns[id]; await chrome.storage.local.set({ campaigns }); }
       msg(`Đã xóa Fanpage "${acc.name}".`);
+      if (activeEditFanpageId === id) activeEditFanpageId = null;
       render();
       await syncAccountsToCloudImmediately(savedList, { allowReduce: true });
     };
   });
+
+  if (editSnapshot) {
+    const restored = restoreOpenEditBox(list, editSnapshot);
+    if (!restored && activeEditFanpageId === editSnapshot.id) {
+      activeEditFanpageId = null;
+    }
+  }
 }
 
 // ── Đồng bộ danh sách tài khoản ngay lập tức lên Supabase khi thêm/sửa/xóa Fanpage ─
@@ -799,13 +834,25 @@ $('syncAllPagesCookiesBtn')?.addEventListener('click', async () => {
 updateParentAccountOptions();
 render();
 
+$('fanpageList')?.addEventListener('focusout', () => {
+  if (!_fpDeferredPassiveRender) return;
+  if (_fpFocusOutFlushTimer) clearTimeout(_fpFocusOutFlushTimer);
+  _fpFocusOutFlushTimer = setTimeout(() => {
+    const listEl = $('fanpageList');
+    if (_fpDeferredPassiveRender && !isUserTypingInsideFanpageEditBox(listEl)) {
+      _fpDeferredPassiveRender = false;
+      render({ passive: true });
+    }
+  }, 150);
+});
+
 let _fpRenderDebounce = null;
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && (changes.accounts || changes.dailyPostStats || changes.campaigns)) {
     if (_fpRenderDebounce) clearTimeout(_fpRenderDebounce);
     _fpRenderDebounce = setTimeout(() => {
       updateParentAccountOptions();
-      render();
+      render({ passive: true });
     }, 150);
   }
 });

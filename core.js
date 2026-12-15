@@ -1768,6 +1768,92 @@ export function mergeIsolatedAccountsFromSource(targetAccounts, sourceAccounts, 
   return { changed, accounts: targetList };
 }
 
+/**
+ * Snapshot trạng thái hộp chỉnh sửa (⚙️) đang mở trước khi danh sách re-render
+ * để không bị tự đóng mất hoặc mất dữ liệu đang nhập khi background cập nhật storage.
+ */
+export function snapshotOpenEditBox(listEl, activeEditId = null) {
+  if (!listEl) return null;
+  let openBox = activeEditId ? listEl.querySelector?.(`#editBox_${activeEditId}`) : null;
+  if (!openBox || openBox.style?.display === 'none') {
+    const boxes = [...(listEl.querySelectorAll?.('.acc-edit-box') || [])];
+    openBox = boxes.find(b => b.style?.display && b.style.display !== 'none') || null;
+  }
+  if (!openBox || openBox.style?.display === 'none') return null;
+
+  const id = String(openBox.id || '').replace(/^editBox_/, '') || activeEditId || '';
+  if (!id) return null;
+
+  const fields = {};
+  let focusedFieldClass = null;
+  let selectionStart = null;
+  let selectionEnd = null;
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+
+  for (const el of [...(openBox.querySelectorAll?.('input, select, textarea') || [])]) {
+    const cls = [...(el.classList || [])].find(c => c.startsWith('edit-') || c === 'cat-fill-select');
+    if (!cls) continue;
+    fields[cls] = el.value;
+    if (activeEl && activeEl === el) {
+      focusedFieldClass = cls;
+      try {
+        if (typeof el.selectionStart === 'number') selectionStart = el.selectionStart;
+        if (typeof el.selectionEnd === 'number') selectionEnd = el.selectionEnd;
+      } catch (_) {}
+    }
+  }
+
+  const proxyStatusEl = listEl.querySelector?.(`#editProxyStatus_${id}`);
+  const proxyStatus = (proxyStatusEl && proxyStatusEl.style?.display && proxyStatusEl.style.display !== 'none')
+    ? {
+        display: proxyStatusEl.style.display,
+        className: proxyStatusEl.className,
+        textContent: proxyStatusEl.textContent
+      }
+    : null;
+
+  return { id, fields, focusedFieldClass, selectionStart, selectionEnd, proxyStatus };
+}
+
+/**
+ * Khôi phục hộp chỉnh sửa (⚙️) đang mở cùng toàn bộ dữ liệu nháp người dùng đang nhập sau re-render.
+ */
+export function restoreOpenEditBox(listEl, snapshot) {
+  if (!listEl || !snapshot?.id) return false;
+  const box = listEl.querySelector?.(`#editBox_${snapshot.id}`);
+  if (!box) return false;
+
+  box.style.display = 'block';
+  for (const [cls, val] of Object.entries(snapshot.fields || {})) {
+    const el = box.querySelector?.(`.${cls}`);
+    if (el && val !== undefined) {
+      el.value = val;
+    }
+  }
+
+  if (snapshot.proxyStatus) {
+    const statusEl = listEl.querySelector?.(`#editProxyStatus_${snapshot.id}`);
+    if (statusEl) {
+      statusEl.style.display = snapshot.proxyStatus.display;
+      statusEl.className = snapshot.proxyStatus.className;
+      statusEl.textContent = snapshot.proxyStatus.textContent;
+    }
+  }
+
+  if (snapshot.focusedFieldClass) {
+    const target = box.querySelector?.(`.${snapshot.focusedFieldClass}`);
+    if (target && typeof target.focus === 'function') {
+      try { target.focus({ preventScroll: true }); } catch (_) { try { target.focus(); } catch (_) {} }
+      try {
+        if (typeof snapshot.selectionStart === 'number' && typeof target.setSelectionRange === 'function') {
+          target.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd ?? snapshot.selectionStart);
+        }
+      } catch (_) {}
+    }
+  }
+  return true;
+}
+
 
 
 
