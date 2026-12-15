@@ -35,7 +35,7 @@ import {
 } from './fb_notifications_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261214_2130';
+const WORKER_VERSION = '20261215_0855';
 
 export function executeExtensionCommand(m) {
   return new Promise((resolve) => {
@@ -336,6 +336,8 @@ async function applyExtensionProxy(proxyStr) {
         '*.supabase.co',
         '*.supabase.in',
         '*.vercel.app',
+        '*.github.io',
+        '*.zaloplatforms.com',
         'localhost',
         '127.0.0.1'
       ]
@@ -2784,7 +2786,12 @@ async function mapsZaloApi(token, method, body) {
     return d.result;
   } catch (e) {
     if (e.name === 'AbortError') throw Error('Kết nối Zalo quá thời gian.');
-    if (e instanceof TypeError) throw Error('Không kết nối được Zalo. Kiểm tra mạng.');
+    if (e instanceof TypeError) {
+      if (isWebEmbeddedWorker) {
+        throw Error('Không kết nối được Bot Zalo trực tiếp từ trang Web (chặn CORS). Vui lòng bật hoặc tải lại Extension NTD Agency trên Chrome.');
+      }
+      throw Error('Không kết nối được Zalo. Kiểm tra mạng hoặc cấu hình Proxy.');
+    }
     throw e;
   } finally {
     clearTimeout(timer);
@@ -8041,13 +8048,17 @@ function handleRuntimeMessage(m, sender, reply) {
     (async () => {
       try {
         const { rinZalo: c } = await chrome.storage.local.get('rinZalo');
-        if (!c?.token || !c.chat) throw Error('Nhập Token và ghép Zalo trước.');
-        await mapsZaloApi(c.token, 'sendMessage', {
-          chat_id: c.chat,
+        const token = String(m.token || c?.token || '').trim();
+        const chat = String(m.chat || c?.chat || '').trim();
+        if (!token || !chat) throw Error('Nhập Token và ghép Zalo trước.');
+        await mapsZaloApi(token, 'sendMessage', {
+          chat_id: chat,
           text: '✅ NTD Agency: Kết nối thử thành công!\nTiện ích sẽ tự động gửi thông báo khi hoàn tất chiến dịch, khi bị dừng/lỗi giữa chừng hoặc khi quét Google Maps xong.'
         });
+        await chrome.storage.local.set({ rinDelivery: { at: Date.now(), ok: true, message: 'Zalo đã nhận tin nhắn thử thành công.' } });
         reply({ ok: true });
       } catch (e) {
+        await chrome.storage.local.set({ rinDelivery: { at: Date.now(), ok: false, message: e.message } }).catch(() => {});
         reply({ ok: false, error: e.message });
       }
     })();
@@ -9852,6 +9863,18 @@ async function applySyncDataToExtension(requestData, allowClearLicense = false, 
         sanitized.accountGroupsList = baseGroups;
       }
     }
+  }
+  const removeKeys = [];
+  if ('rinZalo' in sanitized && sanitized.rinZalo === null) {
+    delete sanitized.rinZalo;
+    removeKeys.push('rinZalo');
+  }
+  if ('rinDelivery' in sanitized && sanitized.rinDelivery === null) {
+    delete sanitized.rinDelivery;
+    removeKeys.push('rinDelivery');
+  }
+  if (removeKeys.length > 0) {
+    await chrome.storage.local.remove(removeKeys);
   }
   if (Object.keys(sanitized).length > 0) {
     await chrome.storage.local.set(sanitized);

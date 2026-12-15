@@ -1103,6 +1103,15 @@ if (!activeLicense) {
         hydrateRes = await sb.hydrateLocalFromSupabase(username, { force: false });
         if (hydrateRes && hydrateRes.ok) {
           try { sessionStorage.setItem(hydrateTsKey, String(Date.now())); } catch (_) {}
+          if (hydrateRes.updatedKeys?.includes('rinZalo') && window.chrome?.runtime?.sendToExtension) {
+            const stZalo = await chrome.storage.local.get('rinZalo').catch(() => ({}));
+            if (stZalo?.rinZalo && typeof stZalo.rinZalo === 'object') {
+              window.chrome.runtime.sendToExtension({
+                type: 'SYNC_DATA_TO_EXTENSION',
+                data: { rinZalo: stZalo.rinZalo }
+              }).catch(() => {});
+            }
+          }
         }
       } finally {
         setTimeout(() => { _applyingRemoteSupabaseSync = false; }, 400);

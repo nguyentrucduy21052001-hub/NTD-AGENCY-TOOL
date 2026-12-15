@@ -522,3 +522,115 @@ test('non-delete SYNC_DATA_TO_EXTENSION preserves existing accounts unless tombs
   assert.ok(data.accounts.some(a => a.id === 'acc_keep'));
   assert.ok(data.accounts.some(a => a.id === 'acc_new'));
 });
+
+test('Zalo Bot rinPair, rinTest, and rinZalo cleanup work and bypass CORS via web_adapter bridge', async () => {
+  resetMockState();
+  const prevFetch = globalThis.fetch;
+  const fetchCalls = [];
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url, body: init?.body ? JSON.parse(init.body) : null });
+    if (String(url).endsWith('/getUpdates')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            result: [
+              { message: { text: 'NTD-PAIR99', chat: { chat_type: 'PRIVATE', id: '589f0142930b7a55231a' } } }
+            ]
+          };
+        }
+      };
+    }
+    if (String(url).endsWith('/sendMessage')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, result: { message_id: 'm1' } };
+        }
+      };
+    }
+    throw new Error('Unexpected fetch URL: ' + url);
+  };
+
+  try {
+    const pairResp = await send('rinPair', { token: '123456:TESTTOKEN', code: 'NTD-PAIR99' });
+    assert.equal(pairResp.ok, true);
+    assert.equal(pairResp.chat, '589f0142930b7a55231a');
+
+    // rinTest works directly via passed token/chat even before local storage sync, and updates rinDelivery
+    const testResp = await send('rinTest', { token: '123456:TESTTOKEN', chat: '589f0142930b7a55231a' });
+    assert.equal(testResp.ok, true);
+    assert.equal(data.rinDelivery?.ok, true);
+    assert.equal(fetchCalls.length, 2);
+
+    // SYNC_DATA_TO_EXTENSION with rinZalo: null removes rinZalo & rinDelivery cleanly
+    data.rinZalo = { enabled: true, token: '123456:TESTTOKEN', chat: '589f0142930b7a55231a' };
+    await send('SYNC_DATA_TO_EXTENSION', { data: { rinZalo: null, rinQueue: [], rinDelivery: null } });
+    assert.equal('rinZalo' in data, false);
+    assert.equal('rinDelivery' in data, false);
+
+    // Verify web_adapter.js forwards Zalo commands to EXT_PRIVILEGED and rejects web CORS fallback
+    const fs = await import('node:fs');
+    const vm = await import('node:vm');
+    const adapterSrc = fs.readFileSync(new URL('../web_adapter.js', import.meta.url), 'utf8');
+    const lsMap = new Map();
+    const fakeDoc = {
+      documentElement: { dataset: {} },
+      addEventListener() {}
+    };
+    const bridgedMsgs = [];
+    const fakeWin = {
+      location: { href: 'https://nguyentrucduy21052001-hub.github.io/settings.html' },
+      addEventListener() {},
+      removeEventListener() {},
+      postMessage() {},
+      dispatchEvent() {},
+      chrome: { runtime: {} },
+      localStorage: {
+        get length() { return lsMap.size; },
+        key(i) { return Array.from(lsMap.keys())[i] ?? null; },
+        getItem(k) { return lsMap.has(k) ? lsMap.get(k) : null; },
+        setItem(k, v) { lsMap.set(k, String(v)); },
+        removeItem(k) { lsMap.delete(k); }
+      },
+      CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+      BroadcastChannel: undefined,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      console
+    };
+    fakeWin.window = fakeWin;
+    fakeWin.document = fakeDoc;
+    vm.runInNewContext(adapterSrc, fakeWin);
+
+    fakeWin.chrome.runtime.sendToExtension = async (msg) => {
+      bridgedMsgs.push(msg);
+      if (msg.type === 'rinTest') {
+        return { ok: false, error: 'Zalo từ chối (HTTP 401): Unauthorized' };
+      }
+      return { ok: true };
+    };
+    const bridgeErr = await fakeWin.chrome.runtime.sendMessage({ type: 'rinTest', token: 'bad', chat: 'c1' });
+    assert.equal(bridgedMsgs.some(m => m.type === 'rinTest'), true);
+    assert.equal(bridgeErr.ok, false);
+    assert.match(bridgeErr.error, /HTTP 401/);
+
+    // When extension is unavailable on web, return actionable CORS/Extension message instead of falling back to fetch
+    fakeWin.chrome.runtime.sendToExtension = async () => ({
+      ok: false,
+      extensionUnavailable: true,
+      error: 'Extension Runner timeout'
+    });
+    const noExtResp = await fakeWin.chrome.runtime.sendMessage({ type: 'rinPair', token: '123:abc', code: 'NTD-1' });
+    assert.equal(noExtResp.ok, false);
+    assert.equal(noExtResp.extensionUnsupported, true);
+    assert.match(noExtResp.error, /CORS|Extension/);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

@@ -258,7 +258,8 @@
           const requestId = 'req_' + Math.random().toString(36).slice(2);
           const isFastProbe = Boolean(message?.probe) && document.documentElement.dataset.ntdExtensionConnected !== 'true';
           const isLongCommand = message?.type === 'DO_LOGIN' || message?.type === 'ACTIVATE_ACCOUNT_SESSION';
-          const timeoutMs = Number(message?.timeoutMs) || (isFastProbe ? 1500 : (isLongCommand ? 180000 : 15000));
+          const isZaloBridgeCmd = message?.type === 'rinPair' || message?.type === 'rinTest' || message?.type === 'rinNotify';
+          const timeoutMs = Number(message?.timeoutMs) || (isFastProbe ? 1500 : (isLongCommand ? 180000 : (isZaloBridgeCmd ? 25000 : 15000)));
           const timer = setTimeout(() => {
             window.removeEventListener('message', handler);
             done({ ok: false, extensionUnavailable: document.documentElement.dataset.ntdExtensionConnected !== 'true', error: 'Extension Runner timeout' });
@@ -330,7 +331,7 @@
   // Nạp ngầm Background Worker vào Web Platform để xử lý toàn bộ tác vụ đăng bài, chiến dịch và quét số
   let _workerLoadPromise = null;
   try {
-    _workerLoadPromise = import('./worker.js?v=20261214_1050')
+    _workerLoadPromise = import('./worker.js?v=20261215_0855')
       .then(() => {
         console.log('✅ [NTD Agency] Background Worker đã nạp thành công vào Web Platform!');
         return true;
@@ -446,6 +447,10 @@
         'FB_NOTIFY_SCAN_START',
         'FB_NOTIFY_SCAN_STOP',
         'FB_NOTIFY_SCAN_GET_STATUS',
+        'rinPair',
+        'rinTest',
+        'rinNotify',
+        'rinPower',
         'UNIVERSAL_TABS_CREATE',
         'UNIVERSAL_TABS_UPDATE',
         'UNIVERSAL_TABS_GET',
@@ -548,18 +553,21 @@
       }
 
       const isScheduleCmd = Boolean(message?.type && message.type.startsWith('SCHEDULE_'));
+      const isZaloCmd = message?.type === 'rinPair' || message?.type === 'rinTest' || message?.type === 'rinNotify' || message?.type === 'rinPower';
 
       if (message?.type && EXT_PRIVILEGED.has(message.type) && typeof window.chrome?.runtime?.sendToExtension === 'function') {
         try {
           const extResp = await window.chrome.runtime.sendToExtension(message);
           const isAuthCmd = message.type === 'DO_LOGIN' || message.type === 'ACTIVATE_ACCOUNT_SESSION';
           const isProxyCmd = message.type === 'TEST_PROXY';
+          const hasRealBridgeReply = Boolean(extResp && !extResp.extensionUnavailable && extResp.error !== 'Extension Runner timeout' && extResp.error !== 'Chưa nạp Tiện ích Extension');
           const hasExtAnswer = extResp && (
             extResp.ok ||
             extResp.success ||
             isScheduleCmd ||
             isProxyCmd ||
-            (isAuthCmd && !extResp.extensionUnavailable && extResp.error !== 'Extension Runner timeout' && extResp.error !== 'Chưa nạp Tiện ích Extension')
+            (isZaloCmd && hasRealBridgeReply) ||
+            (isAuthCmd && hasRealBridgeReply)
           );
           if (hasExtAnswer) {
             sendResponse(extResp);
@@ -575,6 +583,20 @@
             return;
           }
         } catch (_) {}
+      }
+
+      if (isZaloCmd) {
+        if (message.type === 'rinPower') {
+          sendResponse({ ok: true, webFallback: true });
+          return;
+        }
+        sendResponse({
+          ok: false,
+          webFallback: true,
+          extensionUnsupported: true,
+          error: 'Không kết nối được Bot Zalo qua trang Web (bị trình duyệt chặn CORS). Vui lòng cài, bật hoặc tải lại Extension NTD Agency trong chrome://extensions rồi thử lại.'
+        });
+        return;
       }
 
       if (isScheduleCmd) {

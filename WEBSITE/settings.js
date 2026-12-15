@@ -239,6 +239,12 @@ function setupZaloAndPowerEvents() {
   $('keepAwake').onchange = async () => {
     const isChecked = $('keepAwake').checked;
     await chrome.storage.local.set({ rinKeepAwake: isChecked });
+    if (window.chrome?.runtime?.sendToExtension) {
+      window.chrome.runtime.sendToExtension({
+        type: 'SYNC_DATA_TO_EXTENSION',
+        data: { rinKeepAwake: isChecked }
+      }).catch(() => {});
+    }
     $('powerStatus').textContent = isChecked
       ? 'Chế độ giữ máy thức đã bật (sẵn sàng khi chạy).'
       : 'Không giữ máy thức.';

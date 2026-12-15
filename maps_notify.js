@@ -9,8 +9,20 @@ export async function rpc(m) {
   return r;
 }
 
+async function syncZaloToExtension(data) {
+  if (typeof window !== 'undefined' && typeof window.chrome?.runtime?.sendToExtension === 'function') {
+    await window.chrome.runtime.sendToExtension({
+      type: 'SYNC_DATA_TO_EXTENSION',
+      data
+    }).catch(() => {});
+  }
+}
+
 export async function loadZaloSettings() {
   const { rinZalo: c = {}, rinKeepAwake: k = true } = await chrome.storage.local.get(['rinZalo', 'rinKeepAwake']);
+  if (c?.token && c?.chat) {
+    syncZaloToExtension({ rinZalo: c, rinKeepAwake: Boolean(k) }).catch(() => {});
+  }
   return {
     enabled: !!c.enabled,
     token: c.token || '',
@@ -40,20 +52,27 @@ export async function saveZaloSettings({ enabled, token, chat, notifyFbDone = tr
   }
 
   const { rinZalo: old } = await chrome.storage.local.get('rinZalo');
+  const syncPayload = {
+    rinZalo: c,
+    rinKeepAwake: Boolean(keepAwake)
+  };
   if (old && (old.token !== c.token || old.chat !== c.chat)) {
     await chrome.storage.local.remove('rinQueue');
+    syncPayload.rinQueue = [];
   }
 
   await chrome.storage.local.set({
     rinZalo: c,
     rinKeepAwake: Boolean(keepAwake)
   });
+  await syncZaloToExtension(syncPayload);
 
   return c.enabled ? 'Đã lưu và bật thông báo Zalo thành công.' : 'Đã lưu cấu hình (Gửi Zalo đang tắt).';
 }
 
 export async function forgetZaloSettings() {
   await chrome.storage.local.remove(['rinZalo', 'rinQueue', 'rinDelivery']);
+  await syncZaloToExtension({ rinZalo: null, rinQueue: [], rinDelivery: null });
 }
 
 export async function pairZaloBot(token, onWaiting) {
@@ -68,7 +87,7 @@ export async function pairZaloBot(token, onWaiting) {
   }
 
   while (Date.now() < deadline) {
-    const r = await rpc({ type: 'rinPair', token: trimmedToken, code });
+    const r = await rpc({ type: 'rinPair', token: trimmedToken, code, timeoutMs: 25000 });
     if (r.chat) {
       return r.chat;
     }
@@ -79,7 +98,12 @@ export async function pairZaloBot(token, onWaiting) {
 
 export async function testZaloBot(settings) {
   await saveZaloSettings(settings);
-  await rpc({ type: 'rinTest' });
+  await rpc({
+    type: 'rinTest',
+    token: String(settings?.token || '').trim(),
+    chat: String(settings?.chat || '').trim(),
+    timeoutMs: 25000
+  });
 }
 
 export async function setMapsPower(on, isKeepAwakeChecked) {
