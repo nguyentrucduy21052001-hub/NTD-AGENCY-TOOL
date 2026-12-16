@@ -25,7 +25,7 @@ import {
   isNotificationWithinLast24Hours,
   dedupeDailyNotifications,
   pruneExpiredNotifications
-} from './fb_notifications_helper.js?v=20261216_1655';
+} from './fb_notifications_helper.js?v=20261216_2025';
 
 const $ = id => document.getElementById(id);
 
@@ -410,7 +410,7 @@ function renderList() {
     const isUnread = item.status !== 'handled';
     const isMsg = item.type === 'message';
     const isPin = item.type === 'pin';
-    const typeLabel = isMsg ? '💬 Tin nhắn' : (isPin ? (item.pinStatus === 'wrong_pin' ? '🔐 Sai Mã PIN' : '🔐 Cần Mã PIN') : '💭 Bình luận');
+    const typeLabel = isMsg ? '💬 Tin nhắn' : (isPin ? (item.pinStatus === 'wrong_pin' ? '🔐 Sai Mã PIN' : (item.pinStatus === 'pin_fill_failed' ? '🔐 Lỗi tự điền PIN' : '🔐 Cần Mã PIN')) : '💭 Bình luận');
     const typeCls = isMsg ? 'msg' : (isPin ? 'pin' : 'cmt');
     const typeEmoji = isMsg ? '💬' : (isPin ? '🔐' : '💭');
     const phoneBadge = item.hasPhone

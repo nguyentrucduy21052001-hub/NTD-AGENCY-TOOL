@@ -56,7 +56,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261216_1655';
+const WORKER_VERSION = '20261216_2025';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -3480,25 +3480,112 @@ function detectAndHandleMessengerPinDomScript(pinValue = '') {
     const PIN_PROMPT_RE = /(nhập mã pin|tạo mã pin|mã pin của bạn|khôi phục tin nhắn|khôi phục đoạn chat|bộ nhớ an toàn|mã hóa đầu cuối|enter your pin|enter pin|use your pin|secure storage|end-to-end encrypted|restore your chat history|sync your chat history|cannot read|couldn't load encrypted)/i;
     const WRONG_PIN_RE = /(mã pin không đúng|sai mã pin|pin không hợp lệ|không khớp|incorrect pin|wrong pin|invalid pin|didn't match)/i;
 
-    const isVisible = (el) => {
-      if (!el) return false;
-      const st = getComputedStyle(el);
-      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
+    const isDialogVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      } catch (_) {
+        return true;
+      }
     };
 
-    const setNativeInputValue = (el, val) => {
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-      el.focus();
+    const isInputRenderable = (el) => {
+      if (!el || !el.isConnected || el.disabled) return false;
+      try {
+        const st = getComputedStyle(el);
+        // Meta thường ẩn <input> chính bằng opacity:0 / width:1px bên dưới 6 ô "-" giả
+        return st.display !== 'none' && st.visibility !== 'hidden';
+      } catch (_) {
+        return true;
+      }
+    };
+
+    const dispatchDigitOrValue = (el, val, { replaceAll = true } = {}) => {
+      try { el.focus(); } catch (_) {}
+      try { el.click(); } catch (_) {}
+      const lastChar = String(val || '').slice(-1) || '0';
+      try {
+        el.dispatchEvent(new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: lastChar,
+          code: /^\d$/.test(lastChar) ? `Digit${lastChar}` : undefined
+        }));
+      } catch (_) {}
+      try {
+        if (typeof InputEvent !== 'undefined') {
+          el.dispatchEvent(new InputEvent('beforeinput', {
+            bubbles: true,
+            cancelable: true,
+            inputType: 'insertText',
+            data: val
+          }));
+        }
+      } catch (_) {}
+      const tracker = el._valueTracker;
+      if (tracker && typeof tracker.setValue === 'function') {
+        try { tracker.setValue(replaceAll ? '' : (el.value || '')); } catch (_) {}
+      }
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement?.prototype || {}, 'value')?.set;
       if (setter) setter.call(el, val);
       else el.value = val;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      try {
+        if (typeof InputEvent !== 'undefined') {
+          el.dispatchEvent(new InputEvent('input', {
+            bubbles: true,
+            composed: true,
+            inputType: 'insertText',
+            data: val
+          }));
+        } else {
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      } catch (_) {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: val.slice(-1) || '0' }));
+      try {
+        el.dispatchEvent(new KeyboardEvent('keyup', {
+          bubbles: true,
+          key: lastChar,
+          code: /^\d$/.test(lastChar) ? `Digit${lastChar}` : undefined
+        }));
+      } catch (_) {}
     };
 
-    const dialogs = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].filter(isVisible);
+    const tryReactPasteOrOnChange = (el, val) => {
+      try {
+        const rpKey = Object.keys(el).find(k => k.startsWith('__reactProps$'));
+        const rp = rpKey ? el[rpKey] : null;
+        if (rp && typeof rp.onPaste === 'function' && typeof DataTransfer !== 'undefined') {
+          const dt = new DataTransfer();
+          dt.setData('text/plain', val);
+          rp.onPaste({
+            clipboardData: dt,
+            target: el,
+            currentTarget: el,
+            preventDefault: () => {},
+            stopPropagation: () => {},
+            persist: () => {}
+          });
+          return true;
+        }
+      } catch (_) {}
+      try {
+        if (typeof DataTransfer !== 'undefined' && typeof ClipboardEvent !== 'undefined') {
+          const dt = new DataTransfer();
+          dt.setData('text/plain', val);
+          el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    };
+
+    const dialogs = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].filter(isDialogVisible);
     const containers = dialogs.length ? dialogs : [document.querySelector('[role="main"]') || document.body].filter(Boolean);
 
     let promptBox = null;
@@ -3518,17 +3605,23 @@ function detectAndHandleMessengerPinDomScript(pinValue = '') {
 
     const allInputs = [...promptBox.querySelectorAll('input')].filter(inp => {
       const t = (inp.type || 'text').toLowerCase();
-      return t !== 'hidden' && t !== 'checkbox' && t !== 'radio' && !inp.disabled && isVisible(inp);
+      return t !== 'hidden' && t !== 'checkbox' && t !== 'radio' && t !== 'button' && t !== 'submit' && isInputRenderable(inp);
     });
-    const digitBoxes = allInputs.filter(inp => inp.maxLength === 1);
+    const visibleTextboxes = [...promptBox.querySelectorAll('[role="textbox"][contenteditable="true"], [contenteditable="true"]')].filter(isDialogVisible);
+    const explicitDigitBoxes = allInputs.filter(inp => inp.maxLength === 1);
+    const multiSingleInputs = (explicitDigitBoxes.length >= 4)
+      ? explicitDigitBoxes
+      : ((allInputs.length >= 4 && allInputs.length <= 8 && allInputs.every(inp => inp.maxLength <= 1 || inp.maxLength === 524288))
+          ? allInputs
+          : []);
     const pinInput = allInputs.find(inp => {
       const meta = `${inp.type} ${inp.inputMode} ${inp.autocomplete} ${inp.getAttribute('aria-label') || ''} ${inp.placeholder || ''}`.toLowerCase();
-      return /password|numeric|one-time-code|pin|code/.test(meta);
+      return /password|numeric|tel|one-time-code|pin|code/.test(meta);
     }) || allInputs[0] || null;
 
-    if (!digitBoxes.length && !pinInput && cleanPin) {
+    if (!multiSingleInputs.length && !pinInput && !visibleTextboxes.length && cleanPin) {
       const entryBtn = [...promptBox.querySelectorAll('button, [role="button"], a')].find(btn => {
-        if (!isVisible(btn)) return false;
+        if (!isDialogVisible(btn)) return false;
         const t = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
         return /^(?:nhập mã pin|dùng mã pin|sử dụng mã pin|enter pin|use pin)$/i.test(t);
       });
@@ -3538,34 +3631,67 @@ function detectAndHandleMessengerPinDomScript(pinValue = '') {
       }
     }
 
-    if (cleanPin && !wrongPin && (digitBoxes.length >= 4 || pinInput)) {
-      if (digitBoxes.length >= 4) {
+    if (cleanPin && !wrongPin && (multiSingleInputs.length >= 4 || pinInput || visibleTextboxes.length > 0)) {
+      if (multiSingleInputs.length >= 4) {
         const chars = cleanPin.split('');
-        for (let i = 0; i < Math.min(digitBoxes.length, chars.length); i++) {
-          setNativeInputValue(digitBoxes[i], chars[i]);
+        tryReactPasteOrOnChange(multiSingleInputs[0], cleanPin);
+        for (let i = 0; i < Math.min(multiSingleInputs.length, chars.length); i++) {
+          dispatchDigitOrValue(multiSingleInputs[i], chars[i], { replaceAll: true });
         }
       } else if (pinInput) {
-        setNativeInputValue(pinInput, cleanPin);
+        try { pinInput.focus(); pinInput.click(); } catch (_) {}
+        tryReactPasteOrOnChange(pinInput, cleanPin);
+        // Nếu paste chưa tự điền vào input, gõ tích lũy từng ký tự để React OTP tracker nhận đủ 6 số
+        if (String(pinInput.value || '').replace(/\s+/g, '') !== cleanPin) {
+          let accVal = '';
+          for (const ch of cleanPin) {
+            accVal += ch;
+            dispatchDigitOrValue(pinInput, accVal, { replaceAll: false });
+          }
+        }
+        if (String(pinInput.value || '').replace(/\s+/g, '') !== cleanPin) {
+          dispatchDigitOrValue(pinInput, cleanPin, { replaceAll: true });
+        }
+      } else if (visibleTextboxes.length >= 4) {
+        const chars = cleanPin.split('');
+        for (let i = 0; i < Math.min(visibleTextboxes.length, chars.length); i++) {
+          const tb = visibleTextboxes[i];
+          try { tb.focus(); tb.click(); } catch (_) {}
+          try { document.execCommand?.('insertText', false, chars[i]); } catch (_) {}
+        }
+      } else if (visibleTextboxes[0]) {
+        const tb = visibleTextboxes[0];
+        try { tb.focus(); tb.click(); } catch (_) {}
+        tryReactPasteOrOnChange(tb, cleanPin);
+        try { document.execCommand?.('insertText', false, cleanPin); } catch (_) {}
       }
 
       const submitBtn = [...promptBox.querySelectorAll('button, [role="button"]')].find(btn => {
-        if (!isVisible(btn) || btn.disabled) return false;
+        if (!isDialogVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
         const t = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
         return /^(?:tiếp tục|xác nhận|mở khóa|đồng bộ|continue|confirm|submit|verify|unlock)$/i.test(t);
       });
       if (submitBtn) {
         submitBtn.click();
       } else {
-        const targetInp = digitBoxes[digitBoxes.length - 1] || pinInput;
-        targetInp?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', code: 'Enter', keyCode: 13 }));
-        targetInp?.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', code: 'Enter', keyCode: 13 }));
+        const targetInp = multiSingleInputs[multiSingleInputs.length - 1] || pinInput || visibleTextboxes[visibleTextboxes.length - 1];
+        try {
+          targetInp?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
+          targetInp?.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
+        } catch (_) {}
       }
-      return { hasPinPrompt: true, attempted: true, wrongPin: false, missingPin: false };
+      return {
+        hasPinPrompt: true,
+        attempted: true,
+        wrongPin: false,
+        missingPin: false,
+        mode: multiSingleInputs.length >= 4 ? 'multi_boxes' : (pinInput ? 'single_input' : 'contenteditable')
+      };
     }
 
     if (!cleanPin) {
       const dismissBtn = [...promptBox.querySelectorAll('button, [role="button"]')].find(btn => {
-        if (!isVisible(btn)) return false;
+        if (!isDialogVisible(btn)) return false;
         const t = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
         return /^(?:để sau|không phải bây giờ|bỏ qua|đóng|not now|skip|close|later)$/i.test(t);
       });
@@ -3588,6 +3714,7 @@ async function handleMessengerPinOnTab(tabId, rawPin = '', waitSettle = true) {
   const execCheck = async (pinArg) => {
     const r = await chrome.scripting.executeScript({
       target: { tabId },
+      world: 'MAIN',
       func: detectAndHandleMessengerPinDomScript,
       args: [pinArg]
     }).catch(() => []);
@@ -3599,9 +3726,21 @@ async function handleMessengerPinOnTab(tabId, rawPin = '', waitSettle = true) {
     await sleepMs(1200);
     state = await execCheck(cleanPin);
   }
+  // Nếu thấy popup PIN nhưng input trong dialog chưa render kịp -> thử lại tối đa 2 nhịp ngắn
+  if (state.hasPinPrompt && !state.attempted && !state.wrongPin && cleanPin && !fbNotifyScanStop) {
+    for (let retry = 0; retry < 2 && !state.attempted && !fbNotifyScanStop; retry++) {
+      await sleepMs(900);
+      state = await execCheck(cleanPin);
+    }
+  }
   if (state.attempted && waitSettle && !fbNotifyScanStop) {
-    await sleepMs(3500);
-    const after = await execCheck('');
+    // Chờ hộp thoại PIN tự đóng sau khi nhập 6 số (tối đa ~4s)
+    let after = { hasPinPrompt: true, wrongPin: false };
+    for (let w = 0; w < 6 && !fbNotifyScanStop; w++) {
+      await sleepMs(650);
+      after = await execCheck('');
+      if (!after.hasPinPrompt || after.wrongPin) break;
+    }
     return {
       hasPinPrompt: after.hasPinPrompt,
       attempted: true,
@@ -4252,10 +4391,17 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
   if (!(await shouldAbortForBusyFb()) && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
     await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/messages/', active: false }).catch(() => {});
     const readyMsg = await waitForTabCompleteAndSettle(tabId, 16000, 2600);
+    const parentAcc = (acc.type === 'fanpage' && acc.parentAccountId)
+      ? (await readAccounts()).find(p => p.id === acc.parentAccountId)
+      : null;
+    const effectivePin = String(acc.messengerPin || parentAcc?.messengerPin || '').replace(/\s+/g, '').trim();
     if (readyMsg && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
-      const pinState = await handleMessengerPinOnTab(tabId, acc.messengerPin || '', true);
-      if (pinState.hasPinPrompt && !pinState.cleared && !acc.messengerPin) {
+      const pinState = await handleMessengerPinOnTab(tabId, effectivePin, true);
+      if (pinState.hasPinPrompt && !pinState.cleared && !effectivePin) {
         await sleepMs(900);
+      } else if (pinState.attempted && pinState.cleared) {
+        // Chờ thêm ngắn để Messenger giải mã & render lại các đoạn chat vừa mở khóa bằng PIN
+        await sleepMs(1800);
       }
 
       const msgRes = await chrome.scripting.executeScript({
@@ -4282,8 +4428,11 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
           await chrome.tabs.update(tabId, { url: it.targetUrl, active: false }).catch(() => {});
           const readyThread = await waitForTabCompleteAndSettle(tabId, 13000, 2400);
           if (readyThread && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
-            if (!pinState.hasPinPrompt || acc.messengerPin) {
-              await handleMessengerPinOnTab(tabId, acc.messengerPin || '', true).catch(() => {});
+            if (!pinState.hasPinPrompt || effectivePin) {
+              const threadPin = await handleMessengerPinOnTab(tabId, effectivePin, true).catch(() => null);
+              if (threadPin?.attempted && threadPin?.cleared) {
+                await sleepMs(1200);
+              }
             }
             const threadRes = await chrome.scripting.executeScript({
               target: { tabId },
@@ -4342,17 +4491,24 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
         }
       }
 
-      if (pinState.hasPinPrompt && !pinState.cleared && (pinState.wrongPin || items.length === 0)) {
-        const isWrong = Boolean(pinState.wrongPin);
+      if (pinState.hasPinPrompt && !pinState.cleared && (pinState.wrongPin || !effectivePin || items.length === 0)) {
+        const hasSavedPin = Boolean(effectivePin);
+        const isWrong = Boolean(pinState.wrongPin) || (hasSavedPin && Boolean(pinState.attempted));
+        const fillFailed = hasSavedPin && !isWrong;
+        const pinStatus = isWrong ? 'wrong_pin' : (fillFailed ? 'pin_fill_failed' : 'missing_pin');
         collected.push({
           ...baseAccountMeta,
-          id: `pin|${acc.id}|${isWrong ? 'wrong_pin' : 'missing_pin'}`,
+          id: `pin|${acc.id}|${pinStatus}`,
           type: 'pin',
-          pinStatus: isWrong ? 'wrong_pin' : 'missing_pin',
-          senderName: isWrong ? 'Sai Mã PIN Messenger' : 'Messenger yêu cầu Mã PIN',
+          pinStatus,
+          senderName: isWrong
+            ? 'Sai Mã PIN Messenger'
+            : (fillFailed ? 'Không tự nhập được Mã PIN Messenger' : 'Messenger yêu cầu Mã PIN'),
           snippet: isWrong
             ? 'Mã PIN Messenger đã lưu không mở khóa được đoạn chat mã hóa đầu cuối. Hãy kiểm tra lại Mã PIN trong Quản lý tài khoản (⚙️).'
-            : 'Nick đang bật Mã PIN khôi phục tin nhắn (E2EE) và chưa lưu Mã PIN. Vào Quản lý tài khoản bấm ⚙️ để lưu Mã PIN 6 số cho nick này.',
+            : (fillFailed
+                ? 'Nick đã lưu Mã PIN nhưng không tự điền được vào hộp thoại PIN của Facebook. Hãy bấm "Mở nick trả lời" để mở khóa trực tiếp.'
+                : 'Nick đang bật Mã PIN khôi phục tin nhắn (E2EE) và chưa lưu Mã PIN. Vào Quản lý tài khoản bấm ⚙️ để lưu Mã PIN 6 số cho nick này.'),
           targetUrl: 'https://www.facebook.com/messages/',
           postUrl: '',
           timeLabel: 'Vừa kiểm tra'
@@ -8293,6 +8449,8 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
     if (exActive && !inActive && !(inReleasedAt > 0 && inReleasedAt >= exRestrictedAt)) {
       const mergedAcc = {
         ...inAcc,
+        messengerPin: inAcc.messengerPin || exAcc.messengerPin || null,
+        twoFactor: inAcc.twoFactor || exAcc.twoFactor || null,
         previousAccountGroup: exAcc.previousAccountGroup || (inAcc.accountGroup !== 'Acc nuôi' ? (inAcc.accountGroup || '') : ''),
         accountGroup: 'Acc nuôi',
         rateLimitRestricted: true,
@@ -8303,7 +8461,13 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
       delete mergedAcc.rateLimitReleasedAt;
       return mergedAcc;
     }
-    return inAcc;
+    return {
+      ...inAcc,
+      messengerPin: ('messengerPin' in inAcc && inAcc.messengerPin !== undefined && inAcc.messengerPin !== '')
+        ? inAcc.messengerPin
+        : (inAcc.messengerPinCleared ? null : (exAcc.messengerPin || null)),
+      twoFactor: inAcc.twoFactor || exAcc.twoFactor || null
+    };
   });
 }
 

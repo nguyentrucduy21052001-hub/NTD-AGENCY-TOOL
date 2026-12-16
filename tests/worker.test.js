@@ -1226,3 +1226,100 @@ test('extractFbCommentDetailDomScript prioritizes post modal dialog over backgro
   assert.equal(res.postSnippet, '');
   assert.equal(res.groupName, 'Hội Cá Chép Phi Tần Đà Nẵng');
 });
+
+test('detectAndHandleMessengerPinDomScript fills 6-box PIN inputs without maxLength=1, hidden opacity:0 OTP inputs, and SYNC_DATA_TO_EXTENSION preserves messengerPin', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const startIdx = workerSrc.indexOf('function detectAndHandleMessengerPinDomScript(');
+  const endIdx = workerSrc.indexOf('async function handleMessengerPinOnTab(');
+  assert.ok(startIdx > 0 && endIdx > startIdx);
+  const fnSrc = workerSrc.slice(startIdx, endIdx);
+
+  const makeMockInput = ({ maxLength = -1, opacity = '1', autocomplete = 'one-time-code' } = {}) => ({
+    isConnected: true,
+    type: 'text',
+    inputMode: 'numeric',
+    autocomplete,
+    maxLength,
+    disabled: false,
+    value: '',
+    styleOpacity: opacity,
+    events: [],
+    getAttribute: () => '',
+    getBoundingClientRect: () => (opacity === '0' ? { width: 1, height: 1 } : { width: 42, height: 48 }),
+    focus() {},
+    click() {},
+    dispatchEvent(ev) {
+      this.events.push(ev?.type);
+    }
+  });
+
+  class MockEvent {
+    constructor(type, init = {}) { this.type = type; Object.assign(this, init); }
+  }
+  class MockDataTransfer {
+    constructor() { this.m = {}; }
+    setData(k, v) { this.m[k] = v; }
+    getData(k) { return this.m[k] || ''; }
+  }
+
+  // Case 1: 6 separate PIN boxes whose maxLength defaults to -1 (no HTML maxlength="1" attr)
+  const boxes6 = Array.from({ length: 6 }, () => makeMockInput({ maxLength: -1, opacity: '1' }));
+  const dlg1 = {
+    isConnected: true,
+    innerText: 'Nhập mã PIN để khôi phục đoạn chat của bạn\nQuên mã PIN?',
+    getBoundingClientRect: () => ({ width: 520, height: 380 }),
+    querySelectorAll: (sel) => (sel === 'input' ? boxes6 : [])
+  };
+  const ctx1 = {
+    window: {},
+    Event: MockEvent,
+    InputEvent: MockEvent,
+    KeyboardEvent: MockEvent,
+    ClipboardEvent: MockEvent,
+    DataTransfer: MockDataTransfer,
+    getComputedStyle: (el) => ({ display: 'block', visibility: 'visible', opacity: el.styleOpacity || '1' }),
+    document: {
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel.includes('[role="dialog"]') ? [dlg1] : [])
+    }
+  };
+  vm.runInNewContext(fnSrc, ctx1);
+  const res1 = ctx1.detectAndHandleMessengerPinDomScript('222222');
+  assert.equal(res1.hasPinPrompt, true);
+  assert.equal(res1.attempted, true);
+  assert.equal(res1.mode, 'multi_boxes');
+  assert.deepEqual(boxes6.map(b => b.value), ['2', '2', '2', '2', '2', '2']);
+
+  // Case 2: Single backing input hidden with opacity:0 and 1x1 rect behind fake "-" display cells
+  const hiddenInput = makeMockInput({ maxLength: 6, opacity: '0', autocomplete: 'one-time-code' });
+  const dlg2 = {
+    isConnected: true,
+    innerText: 'Nhập mã PIN để khôi phục đoạn chat của bạn\n-\n-\n-\n-\n-\n-\nQuên mã PIN?',
+    getBoundingClientRect: () => ({ width: 520, height: 380 }),
+    querySelectorAll: (sel) => (sel === 'input' ? [hiddenInput] : [])
+  };
+  const ctx2 = {
+    ...ctx1,
+    document: {
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel.includes('[role="dialog"]') ? [dlg2] : [])
+    }
+  };
+  vm.runInNewContext(fnSrc, ctx2);
+  const res2 = ctx2.detectAndHandleMessengerPinDomScript('222222');
+  assert.equal(res2.hasPinPrompt, true);
+  assert.equal(res2.attempted, true);
+  assert.equal(res2.mode, 'single_input');
+  assert.equal(hiddenInput.value, '222222');
+
+  // Case 3: Stale SYNC_DATA_TO_EXTENSION without messengerPin preserves stored messengerPin on matching account
+  resetMockState();
+  data.accounts = [{ id: 'acc_pin', name: 'Lê Quân', fbId: '61596259767173', messengerPin: '222222', cookies: 'c_user=61596259767173; xs=ok' }];
+  await send('SYNC_DATA_TO_EXTENSION', {
+    data: { accounts: [{ id: 'acc_pin', name: 'Lê Quân', fbId: '61596259767173', cookies: 'c_user=61596259767173; xs=ok' }] }
+  });
+  const savedPinAcc = data.accounts.find(a => a.id === 'acc_pin');
+  assert.equal(savedPinAcc?.messengerPin, '222222');
+});
