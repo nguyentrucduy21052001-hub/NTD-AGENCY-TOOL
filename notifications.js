@@ -23,7 +23,7 @@ import {
   isNotificationWithinLast24Hours,
   dedupeDailyNotifications,
   pruneExpiredNotifications
-} from './fb_notifications_helper.js?v=20261216_1050';
+} from './fb_notifications_helper.js?v=20261216_1105';
 
 const $ = id => document.getElementById(id);
 
@@ -153,7 +153,7 @@ async function persistOwnNotifications(nextOwnList) {
     }).catch(() => {});
   }
   try {
-    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261216_1050');
+    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261216_1105');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       await pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: true, fbNotifications: cleanOwn }).catch(() => {});
@@ -162,7 +162,7 @@ async function persistOwnNotifications(nextOwnList) {
 }
 
 async function applyOwnerUpdatesMap(ownerUpdates) {
-  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261216_1050');
+  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261216_1105');
   const tasks = [];
   for (const [owner, nextList] of ownerUpdates.entries()) {
     const normOwner = normalizeNotificationOwner(owner);
@@ -495,9 +495,42 @@ function updateScanUI(status) {
     const cur = Math.min(total, Number(status.currentIndex) || 0);
     const pct = Math.round((cur / total) * 100);
     const skipPart = (status.skippedCount || 0) > 0 ? ` · Bỏ qua ${status.skippedCount} trùng` : '';
-    if ($('nfProgressLabel')) $('nfProgressLabel').textContent = `⏳ Đang quét nick: ${status.currentAccountName || '...'} (Thêm ${status.foundCount || 0} mới${skipPart})`;
+    const prefix = status.isAuto ? '⏰ Tự động quét 1h' : '⏳ Đang quét nick';
+    if ($('nfProgressLabel')) $('nfProgressLabel').textContent = `${prefix}: ${status.currentAccountName || '...'} (Thêm ${status.foundCount || 0} mới${skipPart})`;
     if ($('nfProgressCount')) $('nfProgressCount').textContent = `${cur}/${total} nick`;
     if ($('nfProgressFill')) $('nfProgressFill').style.width = `${pct}%`;
+  }
+}
+
+function renderAutoScanStatusUI(autoStatus = {}) {
+  const chk = $('nfAutoScan1hCheck');
+  const pill = $('nfAutoScanPill');
+  const enabled = autoStatus?.enabled !== false;
+  if (chk) chk.checked = enabled;
+  if (!pill) return;
+
+  if (!enabled) {
+    pill.textContent = '⏸️ Tự quét 1h: Đang tắt';
+    pill.title = 'Tự động quét sau mỗi 1 giờ đang tắt. Tích chọn "⏰ Tự động quét 1h" bên dưới để bật lại.';
+    return;
+  }
+
+  if (autoStatus?.deferred && autoStatus?.skipReason) {
+    pill.textContent = '⏳ Tự quét 1h: Đang nhường FB';
+    pill.title = `Tạm hoãn tự quét vì: ${autoStatus.skipReason}. Hệ thống sẽ tự chạy ngay khi không còn tiến trình Facebook nào hoạt động.`;
+    return;
+  }
+
+  const lastAt = Number(autoStatus?.lastRunAt) || 0;
+  if (lastAt > 0) {
+    const dt = new Date(lastAt);
+    const hh = String(dt.getHours()).padStart(2, '0');
+    const mm = String(dt.getMinutes()).padStart(2, '0');
+    pill.textContent = `⏰ Tự quét 1h: Bật (${hh}:${mm})`;
+    pill.title = `Lần tự quét gần nhất: ${hh}:${mm}. Chỉ chạy khi không có tiến trình Facebook nào khác đang hoạt động.`;
+  } else {
+    pill.textContent = '⏰ Tự quét 1h: Bật';
+    pill.title = 'Tự động quét sau mỗi 1 giờ (chỉ chạy khi không có Đăng bài, Nuôi nick, Quét nhóm hay Đăng nhập Facebook nào đang chạy).';
   }
 }
 
@@ -605,12 +638,24 @@ async function loadStateAndRender() {
     'accounts',
     'fbNotifyScanStatus',
     'fbNotifyDedupeDaily',
+    'fbNotifyAutoScanEnabled',
+    'fbNotifyAutoScanLastRunAt',
+    'fbNotifyAutoScanNextAt',
+    'fbNotifyAutoScanDeferred',
+    'fbNotifyAutoScanSkipReason',
     'postedPostRecords',
     'campaigns'
   ]);
   if ($('nfDedupeDailyCheck') && typeof st.fbNotifyDedupeDaily === 'boolean') {
     $('nfDedupeDailyCheck').checked = st.fbNotifyDedupeDaily;
   }
+  renderAutoScanStatusUI({
+    enabled: st.fbNotifyAutoScanEnabled !== false,
+    lastRunAt: st.fbNotifyAutoScanLastRunAt || 0,
+    nextAt: st.fbNotifyAutoScanNextAt || null,
+    deferred: Boolean(st.fbNotifyAutoScanDeferred),
+    skipReason: st.fbNotifyAutoScanSkipReason || ''
+  });
   ownNotifications = Array.isArray(st.fbNotifications) ? st.fbNotifications : [];
   storedNotificationsOwner = normalizeNotificationOwner(st.fbNotificationsOwner);
   accounts = Array.isArray(st.accounts) ? st.accounts : [];
@@ -646,7 +691,7 @@ async function loadStateAndRender() {
           }
         }
         if (Array.isArray(extState.accounts) && extState.accounts.length > 0) {
-          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261216_1050');
+          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261216_1105');
           const { deletedAccounts = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
           const mergedAccs = applyAccountDeletionTombstones(
             mergeAccountLists(accounts, extState.accounts, false),
@@ -659,6 +704,7 @@ async function loadStateAndRender() {
           }
         }
         if (extState.fbNotifyScanStatus) updateScanUI(extState.fbNotifyScanStatus);
+        if (extState.fbNotifyAutoScanStatus) renderAutoScanStatusUI(extState.fbNotifyAutoScanStatus);
       }
     } catch (_) {}
   }
@@ -669,7 +715,7 @@ async function loadStateAndRender() {
       getActiveSyncUsername,
       hydrateLocalFromSupabase,
       supabaseFetchAllUserNotifications
-    } = await import('./supabase.js?v=20261216_1050');
+    } = await import('./supabase.js?v=20261216_1105');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       const hRes = await hydrateLocalFromSupabase(username, { force: false });
@@ -843,6 +889,18 @@ $('nfDedupeDailyCheck')?.addEventListener('change', () => {
   chrome.storage.local.set({ fbNotifyDedupeDaily: isDedupeDailyEnabled() }).catch(() => {});
   renderAll();
 });
+$('nfAutoScan1hCheck')?.addEventListener('change', async () => {
+  const enabled = Boolean($('nfAutoScan1hCheck')?.checked);
+  await chrome.storage.local.set({ fbNotifyAutoScanEnabled: enabled }).catch(() => {});
+  renderAutoScanStatusUI({ enabled });
+  try {
+    const res = await sendExtCommand({ type: 'FB_NOTIFY_SET_AUTO_SCAN', enabled });
+    if (res?.ok) renderAutoScanStatusUI(res);
+  } catch (_) {}
+  showToast(enabled
+    ? '⏰ Đã BẬT tự động quét tin nhắn & bình luận mỗi 1 giờ (chỉ chạy khi Facebook không bận).'
+    : '⏸️ Đã TẮT chế độ tự động quét mỗi 1 giờ.');
+});
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
@@ -864,6 +922,26 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes.fbNotifyScanStatus) {
     updateScanUI(changes.fbNotifyScanStatus.newValue || null);
   }
+  if (
+    changes.fbNotifyAutoScanEnabled ||
+    changes.fbNotifyAutoScanLastRunAt ||
+    changes.fbNotifyAutoScanDeferred ||
+    changes.fbNotifyAutoScanSkipReason
+  ) {
+    chrome.storage.local.get([
+      'fbNotifyAutoScanEnabled',
+      'fbNotifyAutoScanLastRunAt',
+      'fbNotifyAutoScanNextAt',
+      'fbNotifyAutoScanDeferred',
+      'fbNotifyAutoScanSkipReason'
+    ]).then(cur => renderAutoScanStatusUI({
+      enabled: cur.fbNotifyAutoScanEnabled !== false,
+      lastRunAt: cur.fbNotifyAutoScanLastRunAt || 0,
+      nextAt: cur.fbNotifyAutoScanNextAt || null,
+      deferred: Boolean(cur.fbNotifyAutoScanDeferred),
+      skipReason: cur.fbNotifyAutoScanSkipReason || ''
+    })).catch(() => {});
+  }
 });
 
 chrome.runtime?.onMessage?.addListener((msg) => {
@@ -883,6 +961,9 @@ chrome.runtime?.onMessage?.addListener((msg) => {
   }
   if (msg.type === 'FB_NOTIFY_SCAN_PROGRESS' && msg.status) {
     updateScanUI(msg.status);
+  }
+  if (msg.type === 'FB_NOTIFY_AUTO_SCAN_STATUS' && msg.status) {
+    renderAutoScanStatusUI(msg.status);
   }
   if (msg.type === 'FB_NOTIFY_SCAN_DONE' && msg.status) {
     updateScanUI(msg.status);

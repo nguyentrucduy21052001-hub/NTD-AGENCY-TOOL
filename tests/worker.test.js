@@ -778,3 +778,55 @@ test('ACTIVATE_ACCOUNT_SESSION injects locale=vi_VN cookie even when foreign acc
   assert.equal(res.ok, true);
   assert.equal(setCookieCalls.some(c => c.name === 'locale' && c.value === 'vi_VN'), true);
 });
+
+test('1h auto notification scan skips when any Facebook process is running and runs only when Facebook is idle', async () => {
+  resetMockState();
+  const workerMod = await import('../worker.js');
+
+  // Chờ cooldown endSessionSwitch(..., 2500) từ test ACTIVATE_ACCOUNT_SESSION trước đó nhả ra
+  await new Promise(r => setTimeout(r, 2650));
+
+  // 1. Toggle status via runtime messages
+  const offRes = await send('FB_NOTIFY_SET_AUTO_SCAN', { enabled: false });
+  assert.equal(offRes.ok, true);
+  assert.equal(offRes.enabled, false);
+  const disabledRun = await workerMod.runAutoFbNotificationScanIfIdle({ trigger: 'alarm' });
+  assert.equal(disabledRun.skipped, true);
+  assert.equal(disabledRun.reason, 'disabled');
+
+  const onRes = await send('FB_NOTIFY_SET_AUTO_SCAN', { enabled: true });
+  assert.equal(onRes.ok, true);
+  assert.equal(onRes.enabled, true);
+
+  // 2. When a Facebook posting campaign is running -> auto scan must skip & defer without running
+  data.campaigns = {
+    acc1: { id: 'c1', accountId: 'acc1', state: 'running', index: 0, jobs: [{ url: 'https://facebook.com/groups/a', status: 'queued' }] }
+  };
+  const busyRes = await workerMod.runAutoFbNotificationScanIfIdle({ trigger: 'alarm' });
+  assert.equal(busyRes.ok, false);
+  assert.equal(busyRes.busy, true);
+  assert.equal(busyRes.skipped, true);
+  assert.match(busyRes.reason, /Đăng bài Facebook/);
+  assert.equal(data.fbNotifyAutoScanDeferred, true);
+
+  const stRes = await send('FB_NOTIFY_GET_AUTO_SCAN_STATUS');
+  assert.equal(stRes.ok, true);
+  assert.equal(stRes.enabled, true);
+  assert.equal(stRes.deferred, true);
+
+  // 3. Once Facebook campaign pauses/stops and 1h interval elapsed -> periodic retry runs auto scan cleanly
+  data.campaigns.acc1.state = 'paused';
+  data.fbNotifyAutoScanLastRunAt = Date.now() - (workerMod.FB_NOTIFY_AUTO_SCAN_INTERVAL_MS + 5000);
+  const activeBefore = await workerMod.getActiveFacebookProcessStatus();
+  assert.equal(activeBefore.busy, false);
+
+  const idleRes = await workerMod.runAutoFbNotificationScanIfIdle({ trigger: 'periodic_retry' });
+  assert.equal(idleRes.ok, true);
+  assert.equal(idleRes.started, true);
+  assert.equal(idleRes.isAuto, true);
+  assert.equal(data.fbNotifyAutoScanDeferred, false);
+
+  // Stop background scan cleanly before finishing test
+  await send('FB_NOTIFY_SCAN_STOP');
+  await new Promise(r => setTimeout(r, 40));
+});
