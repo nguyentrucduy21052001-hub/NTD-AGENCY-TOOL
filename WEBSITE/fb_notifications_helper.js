@@ -74,6 +74,37 @@ const OWN_POST_EN_RE = /(?:commented on your (?:post|photo|picture|video|reel|li
 const MESSENGER_SYSTEM_NOISE_RE = /(?:bảo mật bằng tính năng mã hóa đầu cuối|mã hóa đầu cuối|end-to-end encrypt|cuộc gọi nhỡ|missed a call|missed your call|đã bật tin nhắn tự hủy|turned on disappearing messages|đã đặt biệt danh|changed the nickname|đã đổi chủ đề|changed the theme|bắt đầu cuộc trò chuyện|created this group|đã thêm bạn vào nhóm|added you to the group|đã rời khỏi nhóm|left the group|sent an attachment\.)/i;
 const GROUP_CHAT_NAME_RE = /(?:,\s*others\s*$|,\s*\d+\s*người khác\s*$|\bvà\s+\d+\s+người khác\s*$)/i;
 
+const BAD_GROUP_NAME_RE = /^(?:facebook|thông báo|notifications|trang chủ|home|bài viết|post|đoạn chat|chats?|tin nhắn|messages?|messenger|nhóm|groups?|video|watch|reels?|marketplace|menu|tất cả bình luận|all comments|phù hợp nhất|most relevant|mới nhất|newest|bình luận|comments?)$/i;
+const POST_TITLE_PREFIX_RE = /^(?:bài viết của|post by|video của|ảnh của|photo by)\b/i;
+
+export function isInvalidNotificationGroupName(name = '') {
+  const clean = String(name || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return false;
+  return BAD_GROUP_NAME_RE.test(clean) || POST_TITLE_PREFIX_RE.test(clean);
+}
+
+export function sanitizeNotificationGroupName(name = '') {
+  const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!clean || isInvalidNotificationGroupName(clean)) return '';
+  return clean;
+}
+
+export function extractGroupNameFromNotifText(text = '') {
+  const raw = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  const mVi = raw.match(/(?:bài viết|ảnh|hình ảnh|video|thước phim|reels?|livestream|trạng thái|liên kết|bài đăng)\s+của\s+(?:bạn|[^.\n]{1,60}?)\s+trong\s+([^.\n:]{3,110}?)(?:[.!:]|\s+\d+\s*(?:phút|giờ|ngày|tuần|giây)\b|$)/i);
+  if (mVi && mVi[1]) {
+    const clean = sanitizeNotificationGroupName(mVi[1]);
+    if (clean) return clean;
+  }
+  const mEn = raw.match(/(?:commented|replied)\s+on\s+(?:your|[^.\n]{1,60}?'s)\s+(?:post|photo|picture|video|reel|live video|status|link)\s+in\s+([^.\n:]{3,110}?)(?:[.!:]|\s+\d+\s*(?:min|mins|hr|hrs|h|m|d|day|days)\b|$)/i);
+  if (mEn && mEn[1]) {
+    const clean = sanitizeNotificationGroupName(mEn[1]);
+    if (clean) return clean;
+  }
+  return '';
+}
+
 function foldSimple(str = '') {
   return String(str || '')
     .toLowerCase()
@@ -335,8 +366,13 @@ export function buildNotificationCompositeKey(item = {}) {
 export function normalizeNotificationItem(raw = {}, now = Date.now()) {
   const type = raw.type === 'message' ? 'message' : (raw.type === 'pin' ? 'pin' : 'comment');
   const snippet = String(raw.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 400);
-  const postSnippet = String(raw.postSnippet || '').replace(/\s+/g, ' ').trim().slice(0, 220);
-  const groupName = String(raw.groupName || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const rawGroupRaw = String(raw.groupName || '').replace(/\s+/g, ' ').trim();
+  const safeGroupName = sanitizeNotificationGroupName(rawGroupRaw);
+  const hadPoisonedGroup = Boolean(rawGroupRaw) && !safeGroupName;
+  const groupName = safeGroupName || (type === 'comment' ? extractGroupNameFromNotifText(snippet) : '');
+  const postSnippet = hadPoisonedGroup
+    ? ''
+    : String(raw.postSnippet || '').replace(/\s+/g, ' ').trim().slice(0, 220);
   const targetUrl = normalizeFacebookTargetUrl(raw.targetUrl || raw.postUrl || '');
   const postUrl = normalizeFacebookTargetUrl(raw.postUrl || '');
   const phones = Array.isArray(raw.phones) && raw.phones.length > 0
@@ -657,6 +693,10 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
       const nextPhones = item.phones.length
         ? (prev.phones.length ? [...new Set([...prev.phones, ...item.phones])] : item.phones)
         : (prev.phones.length ? prev.phones : (item.type === 'pin' ? [] : extractPhonesFromText(`${item.senderName || prev.senderName || ''} ${nextSnippet}`)));
+      const nextPostSnippet = (raw.detailFetched && !hasGenericNotificationPreviewOnly(item))
+        ? (item.postSnippet || '')
+        : (item.postSnippet || (isInvalidNotificationGroupName(prev.groupName) ? '' : prev.postSnippet) || '');
+      const nextGroupName = sanitizeNotificationGroupName(item.groupName) || sanitizeNotificationGroupName(prev.groupName) || extractGroupNameFromNotifText(item.snippet || prev.snippet) || '';
       const merged = {
         ...prev,
         id: prev.id,
@@ -666,8 +706,8 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
         accountFbId: item.accountFbId || prev.accountFbId,
         senderName: item.senderName || prev.senderName,
         snippet: nextSnippet,
-        postSnippet: item.postSnippet || prev.postSnippet || '',
-        groupName: item.groupName || prev.groupName || '',
+        postSnippet: nextPostSnippet,
+        groupName: nextGroupName,
         ownPostVerified: Boolean(prev.ownPostVerified || item.ownPostVerified),
         targetUrl: item.targetUrl || prev.targetUrl,
         postUrl: item.postUrl || prev.postUrl,
@@ -754,7 +794,7 @@ export function mergeNotificationsAcrossOwners(ownerEntries = [], maxTotal = 120
           ...item,
           snippet: (!hasGenericNotificationPreviewOnly(item) && item.snippet) ? item.snippet : (prev.snippet || item.snippet),
           postSnippet: item.postSnippet || prev.postSnippet || '',
-          groupName: item.groupName || prev.groupName || '',
+          groupName: sanitizeNotificationGroupName(item.groupName) || sanitizeNotificationGroupName(prev.groupName) || extractGroupNameFromNotifText(item.snippet || prev.snippet) || '',
           ownPostVerified: Boolean(prev.ownPostVerified || item.ownPostVerified),
           status: (prev.status === 'handled' || item.status === 'handled')
             ? ((item.updatedAt || 0) >= (prev.updatedAt || 0) ? item.status : prev.status)
@@ -926,8 +966,9 @@ export function formatInteractionZaloMessage(items = []) {
     } else if (it.type === 'message') {
       lines.push('📝 "(Tin nhắn mã hóa đầu cuối — bấm link bên dưới để mở xem trực tiếp)"');
     }
-    if (it.groupName || it.postSnippet) {
-      const ctxParts = [it.groupName, it.postSnippet ? `"${it.postSnippet.slice(0, 80)}${it.postSnippet.length > 80 ? '...' : ''}"` : ''].filter(Boolean);
+    const cleanGroup = sanitizeNotificationGroupName(it.groupName);
+    if (cleanGroup || it.postSnippet) {
+      const ctxParts = [cleanGroup, it.postSnippet ? `"${it.postSnippet.slice(0, 80)}${it.postSnippet.length > 80 ? '...' : ''}"` : ''].filter(Boolean);
       lines.push(`📌 Bài viết: ${ctxParts.join(' — ')}`);
     }
     if (it.phones?.length) {

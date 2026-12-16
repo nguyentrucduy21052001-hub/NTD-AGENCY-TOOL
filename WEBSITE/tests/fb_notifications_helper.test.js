@@ -28,6 +28,8 @@ import {
   hasGenericNotificationPreviewOnly,
   isSameDayNotificationDuplicate,
   dedupeDailyNotifications,
+  sanitizeNotificationGroupName,
+  extractGroupNameFromNotifText,
   formatInteractionZaloMessage
 } from '../fb_notifications_helper.js';
 
@@ -677,4 +679,54 @@ test('daily duplicate filter skips repeated same-day scans across volatile notif
   assert.deepEqual(filtered[0].phones, ['0933444555']);
   const dedupeStats = dedupeDailyNotifications(dupList);
   assert.equal(dedupeStats.removedCount, 2);
+});
+
+test('sanitizeNotificationGroupName strips UI chrome like "Đoạn chat", extracts real group from notif text, and cleans poisoned items', () => {
+  assert.equal(sanitizeNotificationGroupName('Đoạn chat'), '');
+  assert.equal(sanitizeNotificationGroupName('Chats'), '');
+  assert.equal(sanitizeNotificationGroupName('Bài viết của Ánh'), '');
+  assert.equal(sanitizeNotificationGroupName('Hội Cá Chép Phi Tần Đà Nẵng'), 'Hội Cá Chép Phi Tần Đà Nẵng');
+
+  assert.equal(
+    extractGroupNameFromNotifText('Chưa đọc Thanh Luu đã bình luận về video của bạn trong Hội Cá Chép Phi Tần Đà Nẵng. 25 phút'),
+    'Hội Cá Chép Phi Tần Đà Nẵng'
+  );
+
+  // Poisoned legacy item with groupName="Đoạn chat" and wrong background postSnippet gets healed automatically
+  const poisoned = normalizeNotificationItem({
+    id: 'cmt_thanh_luu',
+    type: 'comment',
+    accountId: 'acc_anhtu',
+    accountName: 'Ánh Tú',
+    senderName: 'Thanh Luu',
+    snippet: 'Chưa đọc Thanh Luu đã bình luận về video của bạn trong Hội Cá Chép Phi Tần Đà Nẵng. 25 phút',
+    groupName: 'Đoạn chat',
+    postSnippet: 'Cuối năm rồi AE nào cần công việc apply nào hẹ hẹ',
+    targetUrl: 'https://www.facebook.com/groups/772207231098261/?comment_id=148027125362518'
+  });
+  assert.equal(poisoned.groupName, 'Hội Cá Chép Phi Tần Đà Nẵng');
+  assert.equal(poisoned.postSnippet, '');
+
+  // Merging fresh detail fetch replaces generic preview with actual comment "Ib ad"
+  const upgraded = mergeFacebookNotifications([poisoned], [{
+    id: 'cmt_thanh_luu',
+    type: 'comment',
+    accountId: 'acc_anhtu',
+    accountName: 'Ánh Tú',
+    senderName: 'Thanh Luu',
+    snippet: 'Ib ad',
+    groupName: 'Hội Cá Chép Phi Tần Đà Nẵng',
+    postSnippet: '',
+    detailFetched: true,
+    targetUrl: 'https://www.facebook.com/groups/772207231098261/?comment_id=148027125362518'
+  }]);
+  assert.equal(upgraded.merged[0].snippet, 'Ib ad');
+  assert.equal(upgraded.merged[0].groupName, 'Hội Cá Chép Phi Tần Đà Nẵng');
+  assert.equal(upgraded.merged[0].postSnippet, '');
+
+  const zaloMsg = formatInteractionZaloMessage(upgraded.merged);
+  assert.ok(zaloMsg.includes('Ib ad'));
+  assert.ok(zaloMsg.includes('Hội Cá Chép Phi Tần Đà Nẵng'));
+  assert.equal(zaloMsg.includes('Đoạn chat'), false);
+  assert.equal(zaloMsg.includes('Cuối năm rồi'), false);
 });

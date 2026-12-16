@@ -1069,3 +1069,132 @@ test('executeCommentOnPostDomScript activates focused-state submit button, verif
   assert.equal(stuckRes.status, 'error');
   assert.match(stuckRes.note, /không bấm gửi được|chữ vẫn còn trong ô nhập/i);
 });
+
+test('extractFbCommentDetailDomScript prioritizes post modal dialog over background feed, avoids "Đoạn chat" heading, and extracts exact comment body', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const startIdx = workerSrc.indexOf('async function extractFbCommentDetailDomScript(');
+  const endIdx = workerSrc.indexOf('async function waitForTabCompleteAndSettle(');
+  assert.ok(startIdx > 0 && endIdx > startIdx);
+  const fnSrc = workerSrc.slice(startIdx, endIdx);
+
+  const makeEl = ({
+    innerText = '',
+    textContent = innerText,
+    href = '',
+    ariaLabel = '',
+    role = '',
+    rect = { width: 400, height: 40 },
+    closestMap = {},
+    queryOneMap = {},
+    queryAllMap = {}
+  } = {}) => ({
+    isConnected: true,
+    innerText,
+    textContent,
+    href,
+    attributes: { 'aria-label': ariaLabel, role, href },
+    getAttribute(k) { return this.attributes[k] || null; },
+    getBoundingClientRect: () => rect,
+    parentElement: { closest: () => null },
+    closest(sel) {
+      for (const [k, v] of Object.entries(closestMap)) {
+        if (sel.includes(k)) return v;
+      }
+      return null;
+    },
+    querySelector(sel) {
+      for (const [k, v] of Object.entries(queryOneMap)) {
+        if (sel.includes(k)) return v;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      for (const [k, v] of Object.entries(queryAllMap)) {
+        if (sel.includes(k)) return v;
+      }
+      return [];
+    }
+  });
+
+  // Reply block by Ánh Tú mentioning Thanh Luu
+  const replyTextNode = makeEl({ innerText: 'Thanh Luu đã bay ạ', closestMap: {} });
+  const replyLink = makeEl({ href: 'https://www.facebook.com/groups/772207231098261/?comment_id=148027125362518&reply_comment_id=999' });
+  const replyArticle = makeEl({
+    role: 'article',
+    ariaLabel: 'Phản hồi của Ánh Tú 40 phút trước',
+    innerText: 'Ánh Tú\nThanh Luu đã bay ạ\n40 phút',
+    queryOneMap: { 'comment_id': replyLink },
+    queryAllMap: { 'a[href]': [replyLink], 'div[dir="auto"]': [replyTextNode] }
+  });
+  replyLink.closest = (s) => (s.includes('[role="article"]') ? replyArticle : null);
+  replyTextNode.closest = (s) => (s.includes('[role="article"]') ? replyArticle : null);
+
+  // Target comment block by Thanh Luu ("Ib ad") inside dialog (FIRST [role="article"] in modal)
+  const cmtLink = makeEl({ href: 'https://www.facebook.com/groups/772207231098261/?comment_id=148027125362518' });
+  const cmtAuthor = makeEl({ innerText: 'Thanh Luu' });
+  const cmtBody = makeEl({ innerText: 'Ib ad' });
+  const cmtArticle = makeEl({
+    role: 'article',
+    ariaLabel: 'Bình luận của Thanh Luu 1 giờ trước',
+    innerText: 'Thanh Luu\nIb ad\n1 giờ',
+    queryOneMap: { 'comment_id': cmtLink },
+    queryAllMap: {
+      'a[href]': [cmtLink],
+      'strong': [cmtAuthor],
+      'div[dir="auto"]': [cmtAuthor, cmtBody, replyTextNode]
+    }
+  });
+  cmtLink.closest = (s) => (s.includes('[role="article"]') ? cmtArticle : null);
+  cmtAuthor.closest = (s) => (s.includes('[role="article"]') ? cmtArticle : null);
+  cmtBody.closest = (s) => (s.includes('[role="article"]') ? cmtArticle : null);
+
+  // Post modal [role="dialog"] for video with NO text caption
+  const dialog = makeEl({
+    innerText: 'Bài viết của Ánh\nThanh Luu\nIb ad',
+    rect: { width: 680, height: 640 },
+    queryOneMap: {
+      '[role="article"]': cmtArticle
+    },
+    queryAllMap: {
+      'a[href*="comment_id="]': [cmtLink, replyLink],
+      '[role="article"]': [cmtArticle, replyArticle],
+      'data-ad-preview': []
+    }
+  });
+
+  // Background group feed [role="main"] behind modal contains unrelated post & "Đoạn chat" h1
+  const chatH1 = makeEl({ innerText: 'Đoạn chat' });
+  const realGroupLink = makeEl({ innerText: 'Hội Cá Chép Phi Tần Đà Nẵng', href: '/groups/772207231098261/' });
+  const bgPostMsg = makeEl({ innerText: 'Cuối năm rồi AE nào cần công việc apply nào hẹ hẹ' });
+  const mainFeed = makeEl({
+    rect: { width: 1200, height: 900 },
+    queryOneMap: { '[role="article"]': bgPostMsg },
+    queryAllMap: {
+      'groups/772207231098261': [realGroupLink],
+      'h1': [chatH1],
+      'data-ad-preview': [bgPostMsg],
+      '[role="article"]': [bgPostMsg]
+    }
+  });
+
+  const ctx = {
+    setTimeout,
+    URL,
+    location: { origin: 'https://www.facebook.com', pathname: '/groups/772207231098261/' },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    document: {
+      title: 'Hội Cá Chép Phi Tần Đà Nẵng | Facebook',
+      body: mainFeed,
+      querySelector: (sel) => (sel === '[role="main"]' ? mainFeed : null),
+      querySelectorAll: (sel) => (sel === '[role="dialog"]' ? [dialog] : [])
+    }
+  };
+
+  vm.runInNewContext(fnSrc, ctx);
+  const res = await ctx.extractFbCommentDetailDomScript('Thanh Luu', '148027125362518');
+  assert.equal(res.commentText, 'Ib ad');
+  assert.equal(res.postSnippet, '');
+  assert.equal(res.groupName, 'Hội Cá Chép Phi Tần Đà Nẵng');
+});

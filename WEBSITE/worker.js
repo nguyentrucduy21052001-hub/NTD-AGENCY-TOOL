@@ -34,7 +34,11 @@ import {
   filterNotificationsByViewerAccess,
   normalizeNotificationOwner,
   extractPostIdentityFromUrl,
+  extractPhonesFromText,
   extractCommentBodyFromNotifText,
+  extractGroupNameFromNotifText,
+  sanitizeNotificationGroupName,
+  isInvalidNotificationGroupName,
   hasGenericNotificationPreviewOnly,
   isSameDayNotificationDuplicate,
   normalizeFacebookTargetUrl,
@@ -52,7 +56,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261216_1540';
+const WORKER_VERSION = '20261216_1555';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -3798,115 +3802,262 @@ function extractFbMessageThreadDetailDomScript(senderName = '') {
   }
 }
 
-function extractFbCommentDetailDomScript(senderName = '', commentId = '') {
+async function extractFbCommentDetailDomScript(senderName = '', commentId = '') {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
   try {
     const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').replace(/\s+/g, ' ').trim();
     const senderFold = fold(senderName);
-    const main = document.querySelector('[role="main"]') || document.body;
-    if (!main) return { commentText: '', postSnippet: '', groupName: '', canonicalUrl: '', postUrl: '' };
+
+    const visible = (el) => {
+      if (!el || !el.isConnected) return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 10 && r.height > 10;
+      } catch (_) {
+        return Boolean(el.isConnected);
+      }
+    };
+
+    const findActivePostModal = () => {
+      const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(d => {
+        if (!visible(d)) return false;
+        try {
+          const r = d.getBoundingClientRect();
+          if (r.width < 240 || r.height < 180) return false;
+        } catch (_) {}
+        const headTxt = (d.innerText || '').slice(0, 140);
+        if (/^\s*(?:thông báo|notifications|đoạn chat|chats?|tin nhắn|messages?)\b/i.test(headTxt)) return false;
+        return Boolean(
+          d.querySelector('[role="article"], [role="textbox"], [data-ad-preview="message"], [data-ad-comet-preview="message"], a[href*="comment_id="], a[href*="reply_comment_id="]')
+        );
+      });
+      return dialogs.length ? dialogs[dialogs.length - 1] : null;
+    };
+
+    // Chờ ngắn tối đa ~2.1s nếu modal/comment mới mở chưa render kịp các block bình luận
+    let activeDialog = findActivePostModal();
+    for (let w = 0; w < 6; w++) {
+      const probeRoot = activeDialog || document.querySelector('[role="main"]') || document.body;
+      const hasAnyComments = Boolean(probeRoot?.querySelector('[role="article"] a[href*="comment_id="], [role="article"] a[href*="reply_comment_id="], [aria-label*="Bình luận của" i], [aria-label*="Comment by" i]'));
+      if (hasAnyComments) break;
+      await sleep(350);
+      activeDialog = findActivePostModal();
+    }
+
+    const mainFeed = document.querySelector('[role="main"]');
+    const isModal = Boolean(activeDialog);
+    const scopeRoot = activeDialog || mainFeed || document.body;
+    if (!scopeRoot) return { commentText: '', postSnippet: '', groupName: '', canonicalUrl: '', postUrl: '' };
+
+    const BAD_GROUP_NAME_RE = /^(?:facebook|thông báo|notifications|trang chủ|home|bài viết|post|đoạn chat|chats?|tin nhắn|messages?|messenger|nhóm|groups?|video|watch|reels?|marketplace|menu|tất cả bình luận|all comments|phù hợp nhất|most relevant|mới nhất|newest|bình luận|comments?|xem thêm|see more|tham gia|join)$/i;
+    const POST_TITLE_PREFIX_RE = /^(?:bài viết của|post by|video của|ảnh của|photo by)\b/i;
+    const cleanGroupLabel = (txt) => {
+      const clean = String(txt || '').replace(/\s+/g, ' ').trim();
+      if (!clean || clean.length < 3 || clean.length > 120) return '';
+      if (BAD_GROUP_NAME_RE.test(clean) || POST_TITLE_PREFIX_RE.test(clean)) return '';
+      return clean;
+    };
 
     let groupName = '';
-    const groupHeaderEl = main.querySelector('h1 a[href*="/groups/"], h1 span, h1') || document.querySelector('h1');
-    if (groupHeaderEl) {
-      const gh = (groupHeaderEl.innerText || '').replace(/\s+/g, ' ').trim();
-      if (gh && !/^(facebook|thông báo|notifications|trang chủ|home|bài viết|post)$/i.test(gh) && gh.length <= 120) {
-        groupName = gh;
+    const gidMatch = (location.pathname || '').match(/\/groups\/([^/?#]+)/i);
+    const currentGroupId = gidMatch ? gidMatch[1] : '';
+    if (currentGroupId) {
+      const specificLinks = [...(mainFeed || document).querySelectorAll(`a[href*="/groups/${currentGroupId}"]`)].filter(visible);
+      for (const ln of specificLinks) {
+        if (ln.closest('[role="dialog"]') === activeDialog && ln.closest('[role="article"]')) continue;
+        const g = cleanGroupLabel(ln.innerText || ln.textContent || '');
+        if (g) {
+          groupName = g;
+          break;
+        }
+      }
+    }
+    if (!groupName && mainFeed) {
+      const headerCandidates = [...mainFeed.querySelectorAll('h1 a[href*="/groups/"], h1 span, h1')].filter(visible);
+      for (const h of headerCandidates) {
+        const g = cleanGroupLabel(h.innerText || h.textContent || '');
+        if (g) {
+          groupName = g;
+          break;
+        }
       }
     }
     if (!groupName && document.title) {
       const titleClean = document.title.replace(/^\(\d+\)\s*/, '').replace(/\s*[-|]\s*Facebook\s*$/i, '').trim();
-      if (titleClean && !/^(facebook|thông báo|notifications)$/i.test(titleClean)) {
-        groupName = titleClean.slice(0, 110);
-      }
+      groupName = cleanGroupLabel(titleClean);
     }
 
-    // Tìm bài viết gốc (Post Snippet)
+    const isCommentBlock = (el) => {
+      if (!el) return false;
+      const aria = (el.getAttribute?.('aria-label') || '').trim();
+      if (/^(?:bình luận của|phản hồi của|comment by|reply by|trả lời)\b/i.test(aria) &&
+          !/viết bình luận|bình luận dưới tên|write a comment|comment as/i.test(aria)) {
+        return true;
+      }
+      if (el.parentElement?.closest?.('[role="article"]')) return true;
+      const hasCmtLink = Boolean(el.querySelector?.('a[href*="comment_id="], a[href*="reply_comment_id="]'));
+      const hasPostMsg = Boolean(el.querySelector?.('[data-ad-preview="message"], [data-ad-comet-preview="message"]'));
+      const hasShareBtn = [...(el.querySelectorAll?.('[role="button"], button') || [])].some(b =>
+        /^(?:chia sẻ|share)$/i.test((b.innerText || b.getAttribute?.('aria-label') || '').trim())
+      );
+      return Boolean(hasCmtLink && !hasPostMsg && !hasShareBtn);
+    };
+
+    const isInsideComment = (node) => {
+      const cmtAria = node.closest?.('[aria-label*="Bình luận của" i], [aria-label*="Comment by" i], [aria-label*="Phản hồi của" i], [aria-label*="Reply by" i]');
+      if (cmtAria) return true;
+      const art = node.closest?.('[role="article"]');
+      return Boolean(art && isCommentBlock(art));
+    };
+
+    const firstArticle = scopeRoot.querySelector('[role="article"]');
+    const topArticle = (firstArticle && !isCommentBlock(firstArticle)) ? firstArticle : null;
+
+    // Tìm nội dung bài viết gốc CHỈ trong scopeRoot đang mở (tuyệt đối không đọc bài nền phía sau modal)
     let postSnippet = '';
-    const postMsgNodes = [...main.querySelectorAll('[data-ad-preview="message"], [data-ad-comet-preview="message"]')];
+    const postMsgNodes = [...scopeRoot.querySelectorAll('[data-ad-preview="message"], [data-ad-comet-preview="message"]')];
     for (const pm of postMsgNodes) {
+      if (pm.closest('[role="textbox"], [contenteditable="true"]')) continue;
+      if (isInsideComment(pm)) continue;
       const t = (pm.innerText || '').replace(/\s+/g, ' ').trim();
-      if (t.length >= 6) {
+      if (t.length >= 4) {
         postSnippet = t.slice(0, 220);
         break;
       }
     }
-    const topArticle = main.querySelector('[role="article"]');
     if (!postSnippet && topArticle) {
       const postBlocks = [...topArticle.querySelectorAll('div[dir="auto"], span[dir="auto"]')].filter(el => {
-        // Không lấy chữ nằm trong các bình luận con hoặc thanh nút bấm
         if (el.closest('[role="article"]') !== topArticle) return false;
-        if (el.closest('[role="button"], button, form')) return false;
+        if (el.closest('[role="button"], button, form, [role="textbox"], [contenteditable="true"]')) return false;
         const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
-        return t.length >= 15 && !/^(thích|bình luận|chia sẻ|like|comment|share|phù hợp nhất|tất cả bình luận)/i.test(t);
+        return t.length >= 12 && !/^(thích|bình luận|chia sẻ|like|comment|share|phù hợp nhất|tất cả bình luận|đã bày tỏ cảm xúc)/i.test(t);
       });
       if (postBlocks.length) {
         postSnippet = postBlocks.slice(0, 2).map(x => (x.innerText || '').replace(/\s+/g, ' ').trim()).join(' ').slice(0, 220);
       }
     }
 
-    const COMMENT_BTN_RE = /^(?:thích|bình luận|trả lời|phản hồi|chia sẻ|xem thêm|xem bản dịch|ẩn|báo cáo|đã chỉnh sửa|tác giả|fan cứng|người đóng góp nổi bật|like|comment|reply|share|see more|see translation|author|top fan|edited)$/i;
+    const COMMENT_BTN_RE = /^(?:thích|bình luận|trả lời|phản hồi|chia sẻ|xem thêm|xem bản dịch|ẩn|báo cáo|đã chỉnh sửa|tác giả|fan cứng|người đóng góp nổi bật|người kiểm duyệt|quản trị viên|bình luận hàng đầu|tất cả bình luận|phù hợp nhất|mới nhất|like|comment|reply|share|see more|see translation|author|top fan|top contributor|moderator|admin|edited|all comments|most relevant|newest)$/i;
     const TIME_ONLY_RE = /^(?:\d+\s*(?:phút|giờ|ngày|tuần|tháng|năm|giây|min|mins|hr|hrs|h|m|d|w)(?:\s*trước)?|vừa xong|just now|hôm nay|today|hôm qua|yesterday)$/i;
 
+    const getBlockAuthorFold = (block) => {
+      if (!block) return '';
+      const aria = (block.getAttribute?.('aria-label') || '').trim();
+      const mAria = aria.match(/^(?:bình luận của|phản hồi của|comment by|reply by)\s+(.+?)(?:\s+(?:vào|khoảng|từ|lúc|\d+|vừa xong|just now|hôm nay|today|about|on)\b|,|$)/i);
+      if (mAria && mAria[1]) return fold(mAria[1]);
+      const authorLink = [...block.querySelectorAll('strong, a[role="link"] span, h4, h3')].find(el => {
+        if (block.getAttribute?.('role') === 'article' && el.closest('[role="article"]') !== block) return false;
+        const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+        return t.length >= 2 && t.length <= 60 && !TIME_ONLY_RE.test(t) && !COMMENT_BTN_RE.test(t);
+      });
+      return fold(authorLink?.innerText || '');
+    };
+
     const extractCommentBlockData = (block) => {
-      if (!block) return { commentText: '', canonicalUrl: '' };
+      if (!block) return { commentText: '', canonicalUrl: '', authorFold: '' };
       let canonicalUrl = '';
-      const cLink = [...block.querySelectorAll('a[href]')].find(a => /comment_id=|reply_comment_id=/i.test(a.getAttribute('href') || ''));
+      const cLink = [...block.querySelectorAll('a[href]')].find(a => {
+        if (block.getAttribute?.('role') === 'article' && a.closest('[role="article"]') !== block) return false;
+        return /comment_id=|reply_comment_id=/i.test(a.getAttribute('href') || '');
+      });
       if (cLink) canonicalUrl = cLink.href || cLink.getAttribute('href') || '';
 
+      const authorFold = getBlockAuthorFold(block);
       const lines = [];
       const dirNodes = [...block.querySelectorAll('div[dir="auto"], span[dir="auto"]')];
       for (const el of dirNodes) {
+        if (block.getAttribute?.('role') === 'article' && el.closest('[role="article"]') !== block) continue;
         if (el.querySelector('div[dir="auto"], span[dir="auto"]')) continue;
-        if (el.closest('form, [role="textbox"], [contenteditable="true"]')) continue;
+        if (el.closest('[role="button"], button, form, [role="textbox"], [contenteditable="true"]')) continue;
         const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
         if (!t || t.length < 2) continue;
         if (COMMENT_BTN_RE.test(t) || TIME_ONLY_RE.test(t)) continue;
-        if (senderFold && fold(t) === senderFold) continue;
-        if (/^(?:đã trả lời|replied to|viết bình luận|write a comment)/i.test(t)) continue;
+        if (/^\d{1,3}$/.test(t)) continue;
+        const tf = fold(t);
+        if ((senderFold && tf === senderFold) || (authorFold && tf === authorFold)) continue;
+        if (/^(?:đã trả lời|replied to|viết bình luận|write a comment|xem thêm câu trả lời|view more replies|ẩn câu trả lời)/i.test(t)) continue;
         if (!lines.includes(t)) lines.push(t);
       }
-      return { commentText: lines.join(' ').trim().slice(0, 340), canonicalUrl };
+      return { commentText: lines.join(' ').trim().slice(0, 340), canonicalUrl, authorFold };
     };
 
     let commentText = '';
     let canonicalUrl = '';
 
-    // Cách 1: Tìm chính xác comment_id trên DOM (Facebook thường auto-scroll và highlight comment đó)
+    // Cách 1: Tìm chính xác comment_id / reply_comment_id trên DOM (ưu tiên khớp đúng cả tác giả nếu có)
     if (commentId) {
-      const idLinks = [...main.querySelectorAll(`a[href*="${CSS.escape ? CSS.escape(commentId) : commentId}"]`)];
+      const idLinks = [...scopeRoot.querySelectorAll('a[href*="comment_id="], a[href*="reply_comment_id="]')].filter(a => {
+        try {
+          const u = new URL(a.href || a.getAttribute('href') || '', location.origin);
+          const cid = u.searchParams.get('reply_comment_id') || u.searchParams.get('comment_id') || '';
+          return cid === commentId || a.href.includes(commentId);
+        } catch (_) {
+          return (a.getAttribute('href') || '').includes(commentId);
+        }
+      });
+      let fallbackData = null;
       for (const ln of idLinks) {
-        const blk = ln.closest('[role="article"], [aria-label*="Bình luận" i], [aria-label*="Comment" i]');
+        const blk = ln.closest('[role="article"], [aria-label*="Bình luận của" i], [aria-label*="Comment by" i], [aria-label*="Phản hồi của" i], [aria-label*="Reply by" i]');
         if (blk && blk !== topArticle) {
           const data = extractCommentBlockData(blk);
           if (data.commentText) {
+            if (!senderFold || (data.authorFold && (data.authorFold === senderFold || data.authorFold.includes(senderFold) || senderFold.includes(data.authorFold)))) {
+              commentText = data.commentText;
+              canonicalUrl = data.canonicalUrl || ln.href || '';
+              break;
+            }
+            if (!fallbackData) fallbackData = { ...data, url: ln.href || '' };
+          }
+        }
+      }
+      if (!commentText && fallbackData) {
+        commentText = fallbackData.commentText;
+        canonicalUrl = fallbackData.canonicalUrl || fallbackData.url;
+      }
+    }
+
+    // Cách 2: Quét tất cả comment block, ưu tiên khớp TÁC GIẢ trước (tránh nhầm reply nhắc tên @Thanh Luu)
+    if (!commentText) {
+      const commentBlocks = [...scopeRoot.querySelectorAll('[role="article"], [aria-label*="Bình luận của" i], [aria-label*="Comment by" i], [aria-label*="Phản hồi của" i], [aria-label*="Reply by" i]')].filter(el => {
+        if (el === topArticle) return false;
+        const aria = (el.getAttribute?.('aria-label') || '').trim();
+        if (/viết bình luận|bình luận dưới tên|write a comment|comment as/i.test(aria)) return false;
+        return isCommentBlock(el) || Boolean(topArticle);
+      });
+
+      if (senderFold) {
+        for (const blk of commentBlocks) {
+          const data = extractCommentBlockData(blk);
+          if (!data.commentText || !data.authorFold) continue;
+          if (data.authorFold === senderFold || data.authorFold.includes(senderFold) || senderFold.includes(data.authorFold)) {
             commentText = data.commentText;
-            canonicalUrl = data.canonicalUrl || ln.href || '';
+            canonicalUrl = canonicalUrl || data.canonicalUrl;
+            break;
+          }
+        }
+      }
+
+      if (!commentText) {
+        for (const blk of commentBlocks) {
+          const blkFold = fold(blk.innerText || '');
+          const ariaFold = fold(blk.getAttribute('aria-label') || '');
+          const matchesSender = !senderFold || blkFold.includes(senderFold) || ariaFold.includes(senderFold);
+          if (!matchesSender) continue;
+          const data = extractCommentBlockData(blk);
+          if (data.commentText) {
+            commentText = data.commentText;
+            canonicalUrl = canonicalUrl || data.canonicalUrl;
             break;
           }
         }
       }
     }
 
-    // Cách 2: Quét tất cả comment block theo tên người bình luận (tránh nhầm sang bài viết chính topArticle)
-    if (!commentText) {
-      const commentBlocks = [...main.querySelectorAll('[role="article"], [aria-label*="Bình luận" i], [aria-label*="Comment" i]')].filter(el => el !== topArticle);
-      for (const blk of commentBlocks) {
-        const blkFold = fold(blk.innerText || '');
-        const ariaFold = fold(blk.getAttribute('aria-label') || '');
-        const matchesSender = !senderFold || blkFold.includes(senderFold) || ariaFold.includes(senderFold);
-        if (!matchesSender) continue;
-        const data = extractCommentBlockData(blk);
-        if (data.commentText) {
-          commentText = data.commentText;
-          canonicalUrl = canonicalUrl || data.canonicalUrl;
-          break;
-        }
-      }
-    }
-
     // Canonical post URL (không chứa comment_id) nếu tìm được trong bài viết
     let postUrl = '';
-    const postLinkEl = [...main.querySelectorAll('a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="]')].find(a => !/comment_id=/i.test(a.getAttribute('href') || ''));
+    const postLinkEl = [...scopeRoot.querySelectorAll('a[href*="/posts/"], a[href*="/permalink/"], a[href*="story_fbid="], a[href*="/videos/"]')].find(a => !/comment_id=/i.test(a.getAttribute('href') || ''));
     if (postLinkEl) postUrl = postLinkEl.href || '';
 
     return {
@@ -3988,7 +4139,9 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
     const probe = { ...baseAccountMeta, ...cand, createdAt: Date.now(), updatedAt: Date.now() };
     return existingTodayItems.some(prev => {
       if (!isSameDayNotificationDuplicate(prev, probe)) return false;
-      return Boolean(prev.deleted || !hasGenericNotificationPreviewOnly(prev));
+      if (prev.deleted) return true;
+      if (isInvalidNotificationGroupName(prev.groupName)) return false;
+      return !hasGenericNotificationPreviewOnly(prev);
     });
   };
 
@@ -4017,11 +4170,17 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
     let detailFetchedComments = 0;
     for (const rawIt of items) {
       const it = { ...rawIt };
+      if (!it.groupName && it.type === 'comment') {
+        it.groupName = extractGroupNameFromNotifText(it.snippet || '');
+      }
+      it.groupName = sanitizeNotificationGroupName(it.groupName);
+
       const pid = String(it.postId || extractPostIdentityFromUrl(it.targetUrl || it.postUrl || '') || '').toLowerCase();
       if (pid && trackedMetaByPostId.has(pid)) {
         const meta = trackedMetaByPostId.get(pid);
         if (meta.postSnippet) it.postSnippet = meta.postSnippet;
-        if (meta.groupName) it.groupName = meta.groupName;
+        const safeMetaGroup = sanitizeNotificationGroupName(meta.groupName);
+        if (safeMetaGroup) it.groupName = safeMetaGroup;
         if (meta.postUrl && !it.postUrl) it.postUrl = meta.postUrl;
       }
 
@@ -4029,7 +4188,7 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
         it.type === 'comment' &&
         (it.needsDetailFetch || hasGenericNotificationPreviewOnly(it) || !it.postSnippet) &&
         !isAlreadyCapturedTodayWithPreview(it) &&
-        detailFetchedComments < 5 &&
+        detailFetchedComments < 10 &&
         it.targetUrl &&
         !fbNotifyScanStop &&
         (await doesActiveFbCookieMatch(expectedCUser))
@@ -4045,9 +4204,16 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
           }).catch(() => []);
           const detail = detailRes?.[0]?.result;
           if (detail) {
-            if (detail.commentText) it.snippet = detail.commentText;
+            it.detailFetched = true;
+            if (detail.commentText) {
+              it.snippet = detail.commentText;
+              const mergedPhones = extractPhonesFromText(`${it.senderName || ''} ${it.snippet}`);
+              it.phones = mergedPhones;
+              it.hasPhone = mergedPhones.length > 0;
+            }
             if (detail.postSnippet && !it.postSnippet) it.postSnippet = detail.postSnippet;
-            if (detail.groupName && !it.groupName) it.groupName = detail.groupName;
+            const safeDetailGroup = sanitizeNotificationGroupName(detail.groupName);
+            if (safeDetailGroup && !it.groupName) it.groupName = safeDetailGroup;
             if (detail.canonicalUrl) {
               it.targetUrl = normalizeFacebookTargetUrl(detail.canonicalUrl) || it.targetUrl;
             }

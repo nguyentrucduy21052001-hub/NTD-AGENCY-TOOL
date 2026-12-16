@@ -19,11 +19,13 @@ import {
   isAdminNotificationActor,
   normalizeNotificationOwner,
   extractPostIdentityFromUrl,
+  sanitizeNotificationGroupName,
+  extractGroupNameFromNotifText,
   isNotificationRelevantToOwnPosts,
   isNotificationWithinLast24Hours,
   dedupeDailyNotifications,
   pruneExpiredNotifications
-} from './fb_notifications_helper.js?v=20261216_1200';
+} from './fb_notifications_helper.js?v=20261216_1555';
 
 const $ = id => document.getElementById(id);
 
@@ -425,8 +427,11 @@ function renderList() {
           ? '🔐 Tin nhắn mã hóa đầu cuối (E2EE) — bấm "Quét tin nhắn & bình luận" để tự mở đọc nội dung hoặc bấm "Mở nick trả lời".'
           : '(Chưa lấy được nội dung xem trước — bấm "Mở nick trả lời" để xem trực tiếp)')
       : '(Chưa lấy được nội dung bình luận — bấm "Mở nick trả lời" để xem trực tiếp)');
-    const postContextHtml = (item.groupName || item.postSnippet)
-      ? `<div class="nf-post-context">${item.groupName ? `<span class="nf-post-group">📌 ${escapeHtml(item.groupName)}</span>` : ''}${item.postSnippet ? `<span class="nf-post-excerpt" title="${escapeHtml(item.postSnippet)}">📝 Bài viết: "${escapeHtml(item.postSnippet.slice(0, 120))}${item.postSnippet.length > 120 ? '...' : ''}"</span>` : ''}</div>`
+    const safeGroupName = sanitizeNotificationGroupName(item.groupName) || (item.type === 'comment' ? extractGroupNameFromNotifText(rawSnippet) : '');
+    const hadPoisonedGroup = Boolean(String(item.groupName || '').trim()) && !sanitizeNotificationGroupName(item.groupName);
+    const safePostSnippet = hadPoisonedGroup ? '' : String(item.postSnippet || '').trim();
+    const postContextHtml = (safeGroupName || safePostSnippet)
+      ? `<div class="nf-post-context">${safeGroupName ? `<span class="nf-post-group">📌 ${escapeHtml(safeGroupName)}</span>` : ''}${safePostSnippet ? `<span class="nf-post-excerpt" title="${escapeHtml(safePostSnippet)}">📝 Bài viết: "${escapeHtml(safePostSnippet.slice(0, 120))}${safePostSnippet.length > 120 ? '...' : ''}"</span>` : ''}</div>`
       : '';
 
     return `
