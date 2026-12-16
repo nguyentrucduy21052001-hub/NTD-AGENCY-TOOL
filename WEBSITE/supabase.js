@@ -5,7 +5,7 @@
 
 import { sanitizeScheduledJobsForCloud } from './post_schedule_helper.js';
 import { isValidMapsJob, pickBestMapsJob, extractMapsJobSnapshot } from './maps_job_state.js';
-import { mergeFacebookNotifications, filterNotificationsByViewerAccess, normalizeNotificationOwner } from './fb_notifications_helper.js?v=20261215_1655';
+import { mergeFacebookNotifications, filterNotificationsByViewerAccess, normalizeNotificationOwner, pruneExpiredNotifications } from './fb_notifications_helper.js?v=20261216_1015';
 
 // Key lưu trữ cấu hình trong chrome.storage.local
 export const STORAGE_SUPABASE_URL = 'ntd_supabase_url';
@@ -2540,14 +2540,14 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
     }
   }
 
-  // Bảo vệ cách ly dữ liệu thông báo theo chủ sở hữu: chỉ đẩy các mục thuộc user hiện tại (hoặc mục cũ chưa gắn chủ)
+  // Bảo vệ cách ly dữ liệu thông báo theo chủ sở hữu & tự động xóa thông báo quá 7 ngày
   if (Array.isArray(wsMap.fbNotifications)) {
     const scopedNotifs = filterNotificationsByViewerAccess(
       wsMap.fbNotifications,
       { username: u, role: 'member' },
       { allowUnownedLegacy: true }
     ).map(it => ({ ...it, ownerUsername: normalizeNotificationOwner(it.ownerUsername) || u }));
-    wsMap.fbNotifications = scopedNotifs;
+    wsMap.fbNotifications = pruneExpiredNotifications(scopedNotifs, Date.now()).list;
   }
 
   // BẢO VỆ ĐỒNG BỘ NICK & CHỐNG HỒI SINH NICK ĐÃ XÓA:
@@ -3009,7 +3009,7 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
     }
   }
 
-  // 3.5. Thông báo tin nhắn & bình luận Facebook đa nick (fbNotifications) - cách ly theo owner_username
+  // 3.5. Thông báo tin nhắn & bình luận Facebook đa nick (fbNotifications) - cách ly & tự động xóa quá 7 ngày
   const localFbNotifsRaw = Array.isArray(local.fbNotifications) ? local.fbNotifications : [];
   const storedNotifOwner = normalizeNotificationOwner(local.fbNotificationsOwner);
   const canAdoptLegacyUnowned = !storedNotifOwner || storedNotifOwner === u;
@@ -3026,13 +3026,23 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
         .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || u }))
     : [];
 
-  if (taggedRemoteFbNotifs.length > 0 || scopedLocalFbNotifs.length !== localFbNotifsRaw.length || storedNotifOwner !== u) {
-    const { merged: mergedNotifs } = mergeFacebookNotifications(scopedLocalFbNotifs, taggedRemoteFbNotifs);
-    if (JSON.stringify(mergedNotifs) !== JSON.stringify(localFbNotifsRaw)) {
-      toSet.fbNotifications = mergedNotifs;
+  const { merged: mergedNotifsRaw } = mergeFacebookNotifications(scopedLocalFbNotifs, taggedRemoteFbNotifs);
+  const { list: cleanedNotifs, prunedCount: expiredNotifCount, expiredTombstonesRemoved } = pruneExpiredNotifications(mergedNotifsRaw, Date.now());
+  if (
+    taggedRemoteFbNotifs.length > 0 ||
+    scopedLocalFbNotifs.length !== localFbNotifsRaw.length ||
+    storedNotifOwner !== u ||
+    expiredNotifCount > 0 ||
+    expiredTombstonesRemoved > 0
+  ) {
+    if (JSON.stringify(cleanedNotifs) !== JSON.stringify(localFbNotifsRaw)) {
+      toSet.fbNotifications = cleanedNotifs;
     }
     if (storedNotifOwner !== u) {
       toSet.fbNotificationsOwner = u;
+    }
+    if (expiredNotifCount > 0) {
+      supabaseUpsertWorkspaceKeys(u, { fbNotifications: cleanedNotifs }).catch(() => {});
     }
   }
 

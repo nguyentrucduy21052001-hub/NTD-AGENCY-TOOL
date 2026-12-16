@@ -22,6 +22,8 @@ import {
   isNotificationRelevantToOwnPosts,
   parseNotificationTimeLabelAgeMs,
   isNotificationWithinLast24Hours,
+  isNotificationOlderThanRetention,
+  pruneExpiredNotifications,
   formatInteractionZaloMessage
 } from '../fb_notifications_helper.js';
 
@@ -474,4 +476,37 @@ test('24-hour notification age filter excludes older items based on timeLabel an
     { within24h: true, now }
   );
   assert.deepEqual(only24h.map(x => x.id), ['f1', 'f2', 'f3', 'f4']);
+});
+
+test('7-day retention auto-deletes expired notifications and cleans stale tombstones', () => {
+  const now = Date.UTC(2026, 11, 16, 3, 0, 0); // 16/12/2026 10:00 VN
+  const keepToday = normalizeNotificationItem({ id: 'k1', ownerUsername: 'dng_linhpna', timeLabel: '2 giờ', updatedAt: now - 2 * 3600_000 }, now);
+  const keep5d = normalizeNotificationItem({ id: 'k2', ownerUsername: 'dng_linhpna', timeLabel: '5d', updatedAt: now - 5 * 86400_000 }, now);
+  const keepCal4d = normalizeNotificationItem({ id: 'k3', ownerUsername: 'dng_linhpna', timeLabel: '12 tháng 12', updatedAt: now - 4 * 86400_000 }, now);
+
+  const expire8dLabel = normalizeNotificationItem({ id: 'e1', ownerUsername: 'dng_linhpna', timeLabel: '8 ngày', updatedAt: now }, now);
+  const expire5wLabel = normalizeNotificationItem({ id: 'e2', ownerUsername: 'dng_linhpna', timeLabel: '5 tuần', updatedAt: now }, now);
+  const expireCal15d = normalizeNotificationItem({ id: 'e3', ownerUsername: 'dng_linhpna', timeLabel: '01 tháng 12', updatedAt: now }, now);
+  const expireOldTs = normalizeNotificationItem({ id: 'e4', ownerUsername: 'dng_linhpna', timeLabel: '', updatedAt: now - 8 * 86400_000 }, now);
+  const staleTombstone = { id: 't_old', ownerUsername: 'dng_linhpna', deleted: true, deletedAt: now - 15 * 86400_000, updatedAt: now - 15 * 86400_000 };
+
+  assert.equal(isNotificationOlderThanRetention(keepToday, now), false);
+  assert.equal(isNotificationOlderThanRetention(keep5d, now), false);
+  assert.equal(isNotificationOlderThanRetention(keepCal4d, now), false);
+  assert.equal(isNotificationOlderThanRetention(expire8dLabel, now), true);
+  assert.equal(isNotificationOlderThanRetention(expire5wLabel, now), true);
+  assert.equal(isNotificationOlderThanRetention(expireCal15d, now), true);
+  assert.equal(isNotificationOlderThanRetention(expireOldTs, now), true);
+
+  const res = pruneExpiredNotifications(
+    [keepToday, keep5d, keepCal4d, expire8dLabel, expire5wLabel, expireCal15d, expireOldTs, staleTombstone],
+    now
+  );
+  assert.equal(res.prunedCount, 4);
+  assert.equal(res.expiredTombstonesRemoved, 1);
+
+  const activeAfter = res.list.filter(x => !x.deleted);
+  assert.deepEqual(activeAfter.map(x => x.id), ['k1', 'k2', 'k3']);
+  assert.equal(res.list.some(x => x.id === 'e1' && x.deleted === true), true);
+  assert.equal(res.list.some(x => x.id === 't_old'), false);
 });

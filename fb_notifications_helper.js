@@ -6,6 +6,7 @@
 
 export const MAX_FB_NOTIFICATIONS = 300;
 export const NOTIFICATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+export const NOTIFICATION_AUTO_DELETE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function extractPhonesFromText(text) {
   const raw = String(text || '');
@@ -139,7 +140,7 @@ export function isNotificationRelevantToOwnPosts(item = {}, options = {}) {
   return false;
 }
 
-export function parseNotificationTimeLabelAgeMs(timeLabel = '') {
+export function parseNotificationTimeLabelAgeMs(timeLabel = '', now = Date.now()) {
   const s = String(timeLabel || '').replace(/\s+/g, ' ').trim().toLowerCase();
   if (!s) return null;
 
@@ -149,6 +150,27 @@ export function parseNotificationTimeLabelAgeMs(timeLabel = '') {
 
   // Bare clock HH:MM (today on Facebook Messenger)
   if (/^\d{1,2}:\d{2}$/.test(s)) return 60 * 1000;
+
+  // Weekdays or explicit calendar dates (DD tháng MM, DD/MM) must run BEFORE "N tháng" duration matching!
+  if (/^(?:t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|tu|năm|nam|sáu|sau|bảy|bay|[2-7])|chủ nhật|chu nhat|mon|tue|wed|thu|fri|sat|sun)$/i.test(s)) {
+    return 48 * 60 * 60 * 1000;
+  }
+  const calM = s.match(/(\d{1,2})\s*(?:tháng|thang|thg|\/|-)\s*(\d{1,2})(?:\s*(?:năm|nam|\/|-|,)\s*(\d{2,4}))?/i);
+  if (calM) {
+    const day = Number(calM[1]);
+    const month = Number(calM[2]);
+    if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+      const ref = new Date(now + 7 * 3600 * 1000);
+      let year = calM[3] ? Number(calM[3].length === 2 ? `20${calM[3]}` : calM[3]) : ref.getUTCFullYear();
+      let candidateMs = Date.UTC(year, month - 1, day) - 7 * 3600 * 1000;
+      if (!calM[3] && candidateMs > now + 2 * 86400_000) {
+        year -= 1;
+        candidateMs = Date.UTC(year, month - 1, day) - 7 * 3600 * 1000;
+      }
+      return Math.max(48 * 60 * 60 * 1000, now - candidateMs);
+    }
+    return 48 * 60 * 60 * 1000;
+  }
 
   const secM = s.match(/(\d+)\s*(?:giây|giay|secs?|seconds?|s)\b/i);
   if (secM) return Number(secM[1]) * 1000;
@@ -171,20 +193,13 @@ export function parseNotificationTimeLabelAgeMs(timeLabel = '') {
   const yearM = s.match(/(\d+)\s*(?:năm|nam|years?|yrs?|y)\b/i);
   if (yearM) return Number(yearM[1]) * 365 * 24 * 60 * 60 * 1000;
 
-  // Weekdays or explicit past calendar dates (older than 24h)
-  if (/^(?:t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|tu|năm|nam|sáu|sau|bảy|bay|[2-7])|chủ nhật|chu nhat|mon|tue|wed|thu|fri|sat|sun)$/i.test(s)) {
-    return 48 * 60 * 60 * 1000;
-  }
-  if (/\d{1,2}\s*(?:tháng|thang|thg|\/|-)\s*\d{1,2}/.test(s)) {
-    return 48 * 60 * 60 * 1000;
-  }
   return null;
 }
 
 export function isNotificationWithinLast24Hours(item = {}, now = Date.now(), maxAgeMs = NOTIFICATION_MAX_AGE_MS) {
   if (!item || typeof item !== 'object') return false;
   const rawLabel = String(item.timeLabel || '').trim();
-  const labelAgeMs = parseNotificationTimeLabelAgeMs(rawLabel);
+  const labelAgeMs = parseNotificationTimeLabelAgeMs(rawLabel, now);
   if (labelAgeMs !== null) {
     if (labelAgeMs >= maxAgeMs && /^(?:\d+\s*(?:ngày|ngay|d|tuần|tuan|w|tháng|thang|mo|năm|nam|y)|hôm qua|hom qua|yesterday)/i.test(rawLabel)) {
       return false;
@@ -196,6 +211,56 @@ export function isNotificationWithinLast24Hours(item = {}, now = Date.now(), max
     return Math.max(0, now - ts) <= maxAgeMs;
   }
   return false;
+}
+
+export function isNotificationOlderThanRetention(item = {}, now = Date.now(), retentionMs = NOTIFICATION_AUTO_DELETE_AGE_MS) {
+  if (!item || typeof item !== 'object' || item.deleted) return false;
+  const rawLabel = String(item.timeLabel || '').trim();
+  const labelAgeMs = parseNotificationTimeLabelAgeMs(rawLabel, now);
+  if (labelAgeMs !== null && labelAgeMs > retentionMs) {
+    return true;
+  }
+  const ts = Number(item.updatedAt || item.createdAt || 0);
+  if (ts > 0 && (now - ts) > retentionMs) {
+    return true;
+  }
+  return false;
+}
+
+export function pruneExpiredNotifications(list = [], now = Date.now(), retentionMs = NOTIFICATION_AUTO_DELETE_AGE_MS) {
+  const arr = Array.isArray(list) ? list : [];
+  let prunedCount = 0;
+  let expiredTombstonesRemoved = 0;
+  const nextList = [];
+
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.deleted) {
+      const delTs = Number(item.deletedAt || item.updatedAt || item.createdAt || now);
+      if ((now - delTs) > DELETED_NOTIFICATION_TTL_MS) {
+        expiredTombstonesRemoved++;
+        continue;
+      }
+      nextList.push(item);
+      continue;
+    }
+    if (isNotificationOlderThanRetention(item, now, retentionMs)) {
+      prunedCount++;
+      nextList.push({
+        id: item.id,
+        ownerUsername: normalizeNotificationOwner(item.ownerUsername),
+        type: item.type || 'comment',
+        accountId: item.accountId || '',
+        deleted: true,
+        deletedAt: now,
+        updatedAt: now
+      });
+      continue;
+    }
+    nextList.push(item);
+  }
+
+  return { list: nextList, prunedCount, expiredTombstonesRemoved };
 }
 
 export function buildNotificationKey(item = {}) {

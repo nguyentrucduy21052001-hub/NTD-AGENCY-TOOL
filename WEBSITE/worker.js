@@ -36,11 +36,12 @@ import {
   extractPostIdentityFromUrl,
   isNotificationRelevantToOwnPosts,
   isNotificationWithinLast24Hours,
+  pruneExpiredNotifications,
   formatInteractionZaloMessage
 } from './fb_notifications_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261216_1000';
+const WORKER_VERSION = '20261216_1015';
 
 export function executeExtensionCommand(m) {
   return new Promise((resolve) => {
@@ -3247,6 +3248,10 @@ async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true
     }
   }
 
+  // Tự động xóa các thông báo đã quá 7 ngày
+  const { list: retainedMerged, prunedCount: expiredPrunedCount } = pruneExpiredNotifications(finalMerged, now);
+  finalMerged = retainedMerged;
+
   const storageUpdate = { fbNotifications: finalMerged };
   if (username) storageUpdate.fbNotificationsOwner = username;
   await chrome.storage.local.set(storageUpdate);
@@ -3256,9 +3261,9 @@ async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true
     newlyAddedCount: newlyAdded.length
   });
 
-  if (!globalThis.__NTD_TEST_ENV__ && username && (newlyAdded.length > 0 || finalMerged.length > 0)) {
+  if (!globalThis.__NTD_TEST_ENV__ && username && (newlyAdded.length > 0 || finalMerged.length > 0 || expiredPrunedCount > 0)) {
     try {
-      await pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: false, fbNotifications: finalMerged });
+      await pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: expiredPrunedCount > 0, fbNotifications: finalMerged });
     } catch (_) {}
   }
 

@@ -20,8 +20,9 @@ import {
   normalizeNotificationOwner,
   extractPostIdentityFromUrl,
   isNotificationRelevantToOwnPosts,
-  isNotificationWithinLast24Hours
-} from './fb_notifications_helper.js?v=20261216_1000';
+  isNotificationWithinLast24Hours,
+  pruneExpiredNotifications
+} from './fb_notifications_helper.js?v=20261216_1015';
 
 const $ = id => document.getElementById(id);
 
@@ -151,7 +152,7 @@ async function persistOwnNotifications(nextOwnList) {
     }).catch(() => {});
   }
   try {
-    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261215_1700');
+    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261216_1015');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       await pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: true, fbNotifications: cleanOwn }).catch(() => {});
@@ -160,7 +161,7 @@ async function persistOwnNotifications(nextOwnList) {
 }
 
 async function applyOwnerUpdatesMap(ownerUpdates) {
-  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261215_1700');
+  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261216_1015');
   const tasks = [];
   for (const [owner, nextList] of ownerUpdates.entries()) {
     const normOwner = normalizeNotificationOwner(owner);
@@ -618,7 +619,7 @@ async function loadStateAndRender() {
           }
         }
         if (Array.isArray(extState.accounts) && extState.accounts.length > 0) {
-          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261215_1700');
+          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261216_1015');
           const { deletedAccounts = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
           const mergedAccs = applyAccountDeletionTombstones(
             mergeAccountLists(accounts, extState.accounts, false),
@@ -641,7 +642,7 @@ async function loadStateAndRender() {
       getActiveSyncUsername,
       hydrateLocalFromSupabase,
       supabaseFetchAllUserNotifications
-    } = await import('./supabase.js?v=20261215_1700');
+    } = await import('./supabase.js?v=20261216_1015');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       const hRes = await hydrateLocalFromSupabase(username, { force: false });
@@ -662,8 +663,42 @@ async function loadStateAndRender() {
     }
   } catch (_) {}
 
+  await autoPruneExpiredNotificationsOver7Days();
   recomputeVisibleNotifications();
   renderAll();
+}
+
+async function autoPruneExpiredNotificationsOver7Days() {
+  try {
+    const now = Date.now();
+    const updates = new Map();
+    let totalPruned = 0;
+
+    const scopedOwn = getScopedOwnNotifications();
+    const ownRes = pruneExpiredNotifications(scopedOwn, now);
+    if (ownRes.prunedCount > 0 || ownRes.expiredTombstonesRemoved > 0) {
+      totalPruned += ownRes.prunedCount;
+      updates.set(viewerActor.username || '', ownRes.list);
+    }
+
+    if (viewerActor.isAdmin) {
+      for (const [owner, list] of cloudRowsByOwner.entries()) {
+        if (owner === viewerActor.username && updates.has(owner)) continue;
+        const res = pruneExpiredNotifications(list, now);
+        if (res.prunedCount > 0 || res.expiredTombstonesRemoved > 0) {
+          totalPruned += res.prunedCount;
+          updates.set(owner, res.list);
+        }
+      }
+    }
+
+    if (updates.size > 0) {
+      await applyOwnerUpdatesMap(updates);
+      if (totalPruned > 0) {
+        showToast(`🧹 Đã tự động xóa ${totalPruned} thông báo cũ quá 7 ngày.`);
+      }
+    }
+  } catch (_) {}
 }
 
 function renderAll() {
