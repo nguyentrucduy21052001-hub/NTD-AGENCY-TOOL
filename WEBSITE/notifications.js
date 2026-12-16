@@ -21,8 +21,9 @@ import {
   extractPostIdentityFromUrl,
   isNotificationRelevantToOwnPosts,
   isNotificationWithinLast24Hours,
+  dedupeDailyNotifications,
   pruneExpiredNotifications
-} from './fb_notifications_helper.js?v=20261216_1035';
+} from './fb_notifications_helper.js?v=20261216_1050';
 
 const $ = id => document.getElementById(id);
 
@@ -152,7 +153,7 @@ async function persistOwnNotifications(nextOwnList) {
     }).catch(() => {});
   }
   try {
-    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261216_1035');
+    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261216_1050');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       await pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: true, fbNotifications: cleanOwn }).catch(() => {});
@@ -161,7 +162,7 @@ async function persistOwnNotifications(nextOwnList) {
 }
 
 async function applyOwnerUpdatesMap(ownerUpdates) {
-  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261216_1035');
+  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261216_1050');
   const tasks = [];
   for (const [owner, nextList] of ownerUpdates.entries()) {
     const normOwner = normalizeNotificationOwner(owner);
@@ -240,6 +241,11 @@ function isLast24hFilterEnabled() {
   return el ? Boolean(el.checked) : true;
 }
 
+function isDedupeDailyEnabled() {
+  const el = $('nfDedupeDailyCheck');
+  return el ? Boolean(el.checked) : true;
+}
+
 function getRelevantBaseNotifications() {
   let active = notifications.filter(x => x && !x.deleted);
   if (isLast24hFilterEnabled()) {
@@ -248,6 +254,9 @@ function getRelevantBaseNotifications() {
   }
   if (isOwnPostsFilterEnabled()) {
     active = active.filter(x => isNotificationRelevantToOwnPosts(x, { trackedPostIdsByAccount }));
+  }
+  if (isDedupeDailyEnabled()) {
+    active = dedupeDailyNotifications(active).list;
   }
   return active;
 }
@@ -367,6 +376,7 @@ function getCurrentFilters() {
     allowUnownedLegacy: canAdoptLegacyUnowned(),
     ownPostsOnly: isOwnPostsFilterEnabled(),
     within24h: isLast24hFilterEnabled(),
+    dedupeDaily: isDedupeDailyEnabled(),
     trackedPostIdsByAccount,
     ownerUsername: viewerActor.isAdmin ? selectedOwner : 'all',
     accountId: selectedAccountId,
@@ -484,7 +494,8 @@ function updateScanUI(status) {
     const total = Math.max(1, Number(status.totalAccounts) || 1);
     const cur = Math.min(total, Number(status.currentIndex) || 0);
     const pct = Math.round((cur / total) * 100);
-    if ($('nfProgressLabel')) $('nfProgressLabel').textContent = `⏳ Đang quét nick: ${status.currentAccountName || '...'} (Tìm thấy ${status.foundCount || 0} mục mới)`;
+    const skipPart = (status.skippedCount || 0) > 0 ? ` · Bỏ qua ${status.skippedCount} trùng` : '';
+    if ($('nfProgressLabel')) $('nfProgressLabel').textContent = `⏳ Đang quét nick: ${status.currentAccountName || '...'} (Thêm ${status.foundCount || 0} mới${skipPart})`;
     if ($('nfProgressCount')) $('nfProgressCount').textContent = `${cur}/${total} nick`;
     if ($('nfProgressFill')) $('nfProgressFill').style.width = `${pct}%`;
   }
@@ -593,9 +604,13 @@ async function loadStateAndRender() {
     'fbNotificationsOwner',
     'accounts',
     'fbNotifyScanStatus',
+    'fbNotifyDedupeDaily',
     'postedPostRecords',
     'campaigns'
   ]);
+  if ($('nfDedupeDailyCheck') && typeof st.fbNotifyDedupeDaily === 'boolean') {
+    $('nfDedupeDailyCheck').checked = st.fbNotifyDedupeDaily;
+  }
   ownNotifications = Array.isArray(st.fbNotifications) ? st.fbNotifications : [];
   storedNotificationsOwner = normalizeNotificationOwner(st.fbNotificationsOwner);
   accounts = Array.isArray(st.accounts) ? st.accounts : [];
@@ -631,7 +646,7 @@ async function loadStateAndRender() {
           }
         }
         if (Array.isArray(extState.accounts) && extState.accounts.length > 0) {
-          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261216_1035');
+          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261216_1050');
           const { deletedAccounts = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
           const mergedAccs = applyAccountDeletionTombstones(
             mergeAccountLists(accounts, extState.accounts, false),
@@ -654,7 +669,7 @@ async function loadStateAndRender() {
       getActiveSyncUsername,
       hydrateLocalFromSupabase,
       supabaseFetchAllUserNotifications
-    } = await import('./supabase.js?v=20261216_1035');
+    } = await import('./supabase.js?v=20261216_1050');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       const hRes = await hydrateLocalFromSupabase(username, { force: false });
@@ -725,10 +740,15 @@ $('nfScanBtn')?.addEventListener('click', async () => {
   const targetVal = $('nfScanTargetSelect')?.value || 'all';
   const accountIds = targetVal === 'all' ? [] : [targetVal];
   try {
-    const res = await sendExtCommand({ type: 'FB_NOTIFY_SCAN_START', accountIds, accounts });
+    const res = await sendExtCommand({
+      type: 'FB_NOTIFY_SCAN_START',
+      accountIds,
+      accounts,
+      dedupeDaily: isDedupeDailyEnabled()
+    });
     if (res?.ok) {
       showToast(`🚀 Đã bắt đầu quét tin nhắn & bình luận (${res.totalAccounts || 0} nick)...`);
-      updateScanUI({ running: true, currentIndex: 0, totalAccounts: res.totalAccounts || 1, foundCount: 0 });
+      updateScanUI({ running: true, currentIndex: 0, totalAccounts: res.totalAccounts || 1, foundCount: 0, skippedCount: 0 });
     } else {
       alert(res?.error || 'Không thể khởi động quét. Hãy chắc chắn đã nạp Extension NTD Agency bản mới nhất.');
     }
@@ -819,6 +839,10 @@ $('nfPruneNoiseBtn')?.addEventListener('click', async () => {
 });
 $('nfOwnPostsOnlyCheck')?.addEventListener('change', renderAll);
 $('nfLast24hCheck')?.addEventListener('change', renderAll);
+$('nfDedupeDailyCheck')?.addEventListener('change', () => {
+  chrome.storage.local.set({ fbNotifyDedupeDaily: isDedupeDailyEnabled() }).catch(() => {});
+  renderAll();
+});
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
@@ -862,7 +886,11 @@ chrome.runtime?.onMessage?.addListener((msg) => {
   }
   if (msg.type === 'FB_NOTIFY_SCAN_DONE' && msg.status) {
     updateScanUI(msg.status);
-    showToast(`🎉 Đã quét xong! Phát hiện ${msg.status.foundCount || 0} tin nhắn/bình luận mới.`);
+    const found = msg.status.foundCount || 0;
+    const skipped = msg.status.skippedCount || 0;
+    showToast(skipped > 0
+      ? `🎉 Đã quét xong! Thêm ${found} mục mới (tự động bỏ qua ${skipped} mục trùng).`
+      : `🎉 Đã quét xong! Phát hiện ${found} tin nhắn/bình luận mới.`);
   }
 });
 

@@ -372,6 +372,191 @@ export function normalizeNotificationItem(raw = {}, now = Date.now()) {
   return item;
 }
 
+export function formatNotificationLocalDateKey(ts = Date.now(), tzOffsetMinutes = 420) {
+  const n = Number(ts);
+  const safeTs = Number.isFinite(n) && n > 0 ? n : Date.now();
+  const d = new Date(safeTs + tzOffsetMinutes * 60_000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function extractMessengerThreadIdFromUrl(url = '') {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  const m = s.match(/\/messages\/(?:e2ee\/|requests\/)?t\/([^/?#]+)/i) || s.match(/\/e2ee\/t\/([^/?#]+)/i);
+  return m && m[1] ? m[1].toLowerCase() : '';
+}
+
+export function extractCommentIdFromUrl(url = '') {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s.startsWith('http') ? s : 'https://www.facebook.com' + (s.startsWith('/') ? s : '/' + s));
+    return String(u.searchParams.get('reply_comment_id') || u.searchParams.get('comment_id') || '').trim().toLowerCase();
+  } catch (_) {
+    const m = s.match(/[?&](?:reply_comment_id|comment_id)=([^&#]+)/i);
+    return m && m[1] ? m[1].trim().toLowerCase() : '';
+  }
+}
+
+export function stripVolatileNotifParams(url = '') {
+  const clean = normalizeFacebookTargetUrl(url);
+  if (!clean) return '';
+  try {
+    const u = new URL(clean);
+    u.searchParams.delete('notif_id');
+    const qs = u.searchParams.toString();
+    return `${u.origin}${u.pathname}${qs ? '?' + qs : ''}`;
+  } catch (_) {
+    return clean;
+  }
+}
+
+export function normalizeSnippetForDedupe(snippet = '') {
+  return String(snippet || '')
+    .replace(/^\[tin nhắn đang chờ\]\s*/i, '')
+    .replace(/\s*(?:·\s*)?(?:\d+\s*(?:phút|giờ|ngày|tuần|tháng|năm|giây|min|mins|hr|hrs|h|m|d|w)\s*(?:trước)?|vừa xong|just now|hôm nay|today)\s*$/i, '')
+    .replace(/[“”"'.,!?;:()\[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .slice(0, 120);
+}
+
+export function extractNotificationCanonicalMeta(item = {}, tzOffsetMinutes = 420) {
+  const type = item.type === 'message' ? 'message' : (item.type === 'pin' ? 'pin' : 'comment');
+  const url = item.targetUrl || item.postUrl || '';
+  const ts = item.deleted ? (item.deletedAt || item.updatedAt || item.createdAt) : (item.createdAt || item.updatedAt);
+  const phones = Array.isArray(item.phones) && item.phones.length
+    ? item.phones
+    : (type === 'pin' ? [] : extractPhonesFromText(`${item.senderName || ''} ${item.snippet || ''}`));
+  return {
+    owner: normalizeNotificationOwner(item.ownerUsername),
+    accountId: String(item.accountId || '').trim().toLowerCase(),
+    accountFbId: String(item.accountFbId || '').trim().toLowerCase(),
+    accountName: String(item.accountName || '').trim().toLowerCase(),
+    type,
+    senderKey: String(item.senderName || '').trim().toLowerCase().replace(/\s+/g, ' '),
+    commentId: extractCommentIdFromUrl(url),
+    threadId: extractMessengerThreadIdFromUrl(url),
+    postId: extractPostIdentityFromUrl(item.postUrl || url),
+    urlCore: stripVolatileNotifParams(url),
+    snippetCore: normalizeSnippetForDedupe(item.snippet || ''),
+    dayKey: formatNotificationLocalDateKey(ts, tzOffsetMinutes),
+    phones
+  };
+}
+
+function hasBrandNewPhone(basePhones = [], incomingPhones = []) {
+  if (!incomingPhones.length) return false;
+  const baseSet = new Set(basePhones);
+  return incomingPhones.some(p => !baseSet.has(p));
+}
+
+export function isSameDayNotificationDuplicate(a, b, options = {}) {
+  if (!a || !b) return false;
+  if (a.id && b.id && a.id === b.id) return true;
+  const tzOffset = Number.isFinite(Number(options.tzOffsetMinutes)) ? Number(options.tzOffsetMinutes) : 420;
+  const ma = extractNotificationCanonicalMeta(a, tzOffset);
+  const mb = extractNotificationCanonicalMeta(b, tzOffset);
+  if (ma.type !== mb.type || ma.type === 'pin') return false;
+  if (ma.owner !== mb.owner) return false;
+
+  const sameAccount =
+    (ma.accountId && mb.accountId && ma.accountId === mb.accountId) ||
+    (ma.accountFbId && mb.accountFbId && ma.accountFbId === mb.accountFbId) ||
+    (!ma.accountId && !mb.accountId && ma.accountName && ma.accountName === mb.accountName);
+  if (!sameAccount) return false;
+
+  // Luôn coi là trùng nếu trùng chính xác comment_id trên bài viết của nick
+  if (ma.commentId && mb.commentId && ma.commentId === mb.commentId) return true;
+
+  // Ngoài trường hợp trùng comment_id tuyệt đối, bộ lọc trùng trong ngày chỉ gộp cùng ngày quét
+  if (ma.dayKey !== mb.dayKey) return false;
+
+  const aGeneric = hasGenericNotificationPreviewOnly(a);
+  const bGeneric = hasGenericNotificationPreviewOnly(b);
+  const newPhoneAdded = hasBrandNewPhone(ma.phones, mb.phones);
+
+  if (ma.type === 'comment') {
+    if (ma.urlCore && mb.urlCore && ma.urlCore === mb.urlCore && ma.senderKey === mb.senderKey && !newPhoneAdded) {
+      return true;
+    }
+    if (ma.postId && mb.postId && ma.postId === mb.postId && ma.senderKey === mb.senderKey) {
+      if (ma.commentId && mb.commentId && ma.commentId !== mb.commentId) return false;
+      if (!newPhoneAdded && (aGeneric || bGeneric || ma.snippetCore === mb.snippetCore || !ma.snippetCore || !mb.snippetCore)) {
+        return true;
+      }
+      if (!newPhoneAdded && ma.snippetCore.length >= 8 && mb.snippetCore.length >= 8 &&
+          (ma.snippetCore.includes(mb.snippetCore) || mb.snippetCore.includes(ma.snippetCore))) {
+        return true;
+      }
+      // Cùng 1 khách bình luận nhiều lần/quét lại cùng bài trong ngày (không phát sinh SĐT mới) -> gộp 1 lần
+      if (!newPhoneAdded) return true;
+    }
+    if (ma.senderKey && ma.senderKey === mb.senderKey && ma.snippetCore && ma.snippetCore === mb.snippetCore) {
+      return true;
+    }
+    return false;
+  }
+
+  // Messenger / tin nhắn
+  if (ma.threadId && mb.threadId && ma.threadId === mb.threadId) {
+    if (!newPhoneAdded) return true;
+  }
+  if (ma.urlCore && mb.urlCore && ma.urlCore === mb.urlCore && ma.senderKey === mb.senderKey && !newPhoneAdded) {
+    return true;
+  }
+  if (ma.senderKey && ma.senderKey === mb.senderKey && !newPhoneAdded) {
+    if (aGeneric || bGeneric || (ma.snippetCore && ma.snippetCore === mb.snippetCore)) return true;
+    if (ma.snippetCore.length >= 6 && mb.snippetCore.length >= 6 &&
+        (ma.snippetCore.includes(mb.snippetCore) || mb.snippetCore.includes(ma.snippetCore))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function dedupeDailyNotifications(list = [], options = {}) {
+  const arr = Array.isArray(list) ? list.filter(Boolean) : [];
+  if (arr.length <= 1) return { list: arr, removedCount: 0 };
+
+  // Ưu tiên giữ mục có SĐT, có nội dung thật (không rỗng/generic), đã xử lý, hoặc mới nhất
+  const score = (x) => {
+    let s = 0;
+    if (x.deleted) s -= 10000;
+    if (!hasGenericNotificationPreviewOnly(x)) s += 100;
+    if (x.hasPhone || (Array.isArray(x.phones) && x.phones.length > 0)) s += 50;
+    if (x.postSnippet || x.groupName) s += 20;
+    if (x.status === 'handled') s += 10;
+    return s;
+  };
+  const sorted = [...arr].sort((a, b) => {
+    const diff = score(b) - score(a);
+    if (diff !== 0) return diff;
+    return (Number(b.updatedAt || b.createdAt) || 0) - (Number(a.updatedAt || a.createdAt) || 0);
+  });
+
+  const kept = [];
+  let removedCount = 0;
+  for (const item of sorted) {
+    if (item.deleted) {
+      kept.push(item);
+      continue;
+    }
+    const dup = kept.find(k => !k.deleted && isSameDayNotificationDuplicate(k, item, options));
+    if (dup) {
+      removedCount++;
+      continue;
+    }
+    kept.push(item);
+  }
+  kept.sort((a, b) => (Number(b.updatedAt || b.createdAt) || 0) - (Number(a.updatedAt || a.createdAt) || 0));
+  return { list: kept, removedCount };
+}
+
 export function markNotificationsDeleted(list = [], predicateOrIds) {
   const arr = Array.isArray(list) ? list : [];
   const now = Date.now();
@@ -386,7 +571,12 @@ export function markNotificationsDeleted(list = [], predicateOrIds) {
       ownerUsername: normalizeNotificationOwner(item.ownerUsername),
       type: item.type || 'comment',
       accountId: item.accountId || '',
+      accountFbId: item.accountFbId || '',
+      accountName: item.accountName || '',
       senderName: item.senderName || '',
+      snippet: String(item.snippet || '').slice(0, 140),
+      targetUrl: item.targetUrl || '',
+      postUrl: item.postUrl || '',
       deleted: true,
       deletedAt: item.deletedAt || now,
       updatedAt: now
@@ -398,15 +588,21 @@ const DELETED_NOTIFICATION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 /**
  * Gộp danh sách thông báo mới thu thập với danh sách đã lưu:
- * - Chống trùng theo `id`
+ * - Chống trùng theo `id` và bộ lọc trùng trong ngày (`dedupeDaily = true`)
  * - Nếu bản cũ đã `handled` hoặc `deleted`, giữ nguyên trạng thái để không tự mở lại hoặc báo trùng Zalo
  * - Giữ tombstone `deleted: true` (tối đa 14 ngày) để các lần quét/đồng bộ sau không hồi sinh mục đã xóa
  */
-export function mergeFacebookNotifications(existingList = [], incomingList = [], maxItems = MAX_FB_NOTIFICATIONS) {
+export function mergeFacebookNotifications(existingList = [], incomingList = [], optionsOrMax = MAX_FB_NOTIFICATIONS) {
+  const isOptsObj = optionsOrMax && typeof optionsOrMax === 'object';
+  const maxItems = isOptsObj ? (Number(optionsOrMax.maxItems) || MAX_FB_NOTIFICATIONS) : (Number(optionsOrMax) || MAX_FB_NOTIFICATIONS);
+  const dedupeDaily = isOptsObj ? (optionsOrMax.dedupeDaily !== false) : true;
+  const tzOffsetMinutes = isOptsObj && Number.isFinite(Number(optionsOrMax.tzOffsetMinutes)) ? Number(optionsOrMax.tzOffsetMinutes) : 420;
+
   const existingArr = Array.isArray(existingList) ? existingList : [];
   const incomingArr = Array.isArray(incomingList) ? incomingList : [];
   const map = new Map();
   const newlyAdded = [];
+  let skippedDuplicates = 0;
   const now = Date.now();
 
   for (const raw of existingArr) {
@@ -419,20 +615,29 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
     if (!raw || typeof raw !== 'object') continue;
     const item = normalizeNotificationItem(raw, now);
     let prev = map.get(item.id);
-    // Nếu trước đó lưu một mục rỗng "(Không có nội dung xem trước)" / header chung cho cùng thread/post+sender, nâng cấp tại chỗ thay vì đẻ bản sao
+    // Nếu chưa khớp exact id: kiểm tra trùng trong ngày (với cả mục đang hoạt động lẫn mục đã xóa trong ngày)
+    if (!prev && !item.deleted && dedupeDaily) {
+      for (const cand of map.values()) {
+        if (!cand) continue;
+        if (isSameDayNotificationDuplicate(cand, item, { tzOffsetMinutes })) {
+          prev = cand;
+          break;
+        }
+      }
+    }
+    // Luôn nâng cấp tại chỗ nếu trước đó có một thẻ trống/chung "(Không có nội dung xem trước)" cho cùng targetUrl + sender
     if (!prev && !item.deleted && !hasGenericNotificationPreviewOnly(item)) {
-      const targetNorm = normalizeFacebookTargetUrl(item.targetUrl || item.postUrl || '');
+      const targetNorm = stripVolatileNotifParams(item.targetUrl || item.postUrl || '');
       const senderNorm = String(item.senderName || '').trim().toLowerCase();
-      for (const [candId, cand] of map.entries()) {
+      for (const cand of map.values()) {
         if (!cand || cand.deleted) continue;
         if (cand.type !== item.type || cand.accountId !== item.accountId) continue;
         if (normalizeNotificationOwner(cand.ownerUsername) !== normalizeNotificationOwner(item.ownerUsername)) continue;
         if (String(cand.senderName || '').trim().toLowerCase() !== senderNorm) continue;
-        const candTarget = normalizeFacebookTargetUrl(cand.targetUrl || cand.postUrl || '');
+        const candTarget = stripVolatileNotifParams(cand.targetUrl || cand.postUrl || '');
         if (!targetNorm || !candTarget || candTarget !== targetNorm) continue;
         if (hasGenericNotificationPreviewOnly(cand)) {
           prev = cand;
-          map.delete(candId);
           break;
         }
       }
@@ -442,11 +647,15 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
       if (!item.deleted) newlyAdded.push(item);
     } else {
       const nextDeleted = (prev.deleted && !raw.forceRestore) ? true : Boolean(item.deleted);
+      const isPlaceholderUpgrade = !prev.deleted && hasGenericNotificationPreviewOnly(prev) && !hasGenericNotificationPreviewOnly(item);
+      if (dedupeDaily && !item.deleted && (prev.deleted || !isPlaceholderUpgrade)) {
+        skippedDuplicates++;
+      }
       const nextSnippet = (!hasGenericNotificationPreviewOnly(item) && item.snippet)
         ? item.snippet
         : (prev.snippet || item.snippet);
       const nextPhones = item.phones.length
-        ? item.phones
+        ? (prev.phones.length ? [...new Set([...prev.phones, ...item.phones])] : item.phones)
         : (prev.phones.length ? prev.phones : (item.type === 'pin' ? [] : extractPhonesFromText(`${item.senderName || prev.senderName || ''} ${nextSnippet}`)));
       const merged = {
         ...prev,
@@ -491,12 +700,18 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
       ownerUsername: normalizeNotificationOwner(x.ownerUsername),
       type: x.type,
       accountId: x.accountId,
+      accountFbId: x.accountFbId || '',
+      accountName: x.accountName || '',
+      senderName: x.senderName || '',
+      snippet: String(x.snippet || '').slice(0, 140),
+      targetUrl: x.targetUrl || '',
+      postUrl: x.postUrl || '',
       deleted: true,
       deletedAt: x.deletedAt || x.updatedAt || now,
       updatedAt: x.updatedAt || now
     }));
 
-  return { merged: [...activeItems, ...tombstones], newlyAdded };
+  return { merged: [...activeItems, ...tombstones], newlyAdded, skippedDuplicates };
 }
 
 export function filterNotificationsByViewerAccess(list = [], actor = {}, options = {}) {
@@ -573,9 +788,10 @@ export function filterFacebookNotifications(list = [], filters = {}) {
   const within24h = Boolean(filters.within24h);
   const nowTs = Number(filters.now) || Date.now();
   const trackedPostIdsByAccount = filters.trackedPostIdsByAccount || null;
+  const dedupeDaily = Boolean(filters.dedupeDaily);
   const query = String(filters.query || '').trim().toLowerCase();
 
-  return base.filter(item => {
+  const filtered = base.filter(item => {
     if (!item || item.deleted) return false;
     if (ownPostsOnly && !isNotificationRelevantToOwnPosts(item, { trackedPostIdsByAccount })) return false;
     if (within24h && !isNotificationWithinLast24Hours(item, nowTs)) return false;
@@ -594,6 +810,8 @@ export function filterFacebookNotifications(list = [], filters = {}) {
     }
     return true;
   });
+
+  return dedupeDaily ? dedupeDailyNotifications(filtered).list : filtered;
 }
 
 export function buildNotificationOwnerSummaries(list = []) {

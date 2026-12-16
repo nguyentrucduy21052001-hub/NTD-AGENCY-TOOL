@@ -36,6 +36,7 @@ import {
   extractPostIdentityFromUrl,
   extractCommentBodyFromNotifText,
   hasGenericNotificationPreviewOnly,
+  isSameDayNotificationDuplicate,
   normalizeFacebookTargetUrl,
   isNotificationRelevantToOwnPosts,
   isNotificationWithinLast24Hours,
@@ -44,7 +45,7 @@ import {
 } from './fb_notifications_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261216_1035';
+const WORKER_VERSION = '20261216_1050';
 
 export function executeExtensionCommand(m) {
   return new Promise((resolve) => {
@@ -3104,7 +3105,7 @@ async function sendFacebookInteractionsZaloNotify(items = []) {
 let fbNotifyScanRunning = false;
 let fbNotifyScanStop = false;
 let fbNotifyScanTabId = null;
-let fbNotifyScanStatus = { running: false, currentIndex: 0, totalAccounts: 0, currentAccountName: '', foundCount: 0, lastScanAt: 0, error: null };
+let fbNotifyScanStatus = { running: false, currentIndex: 0, totalAccounts: 0, currentAccountName: '', foundCount: 0, skippedCount: 0, lastScanAt: 0, error: null };
 
 // Reset trạng thái quét kẹt nếu Service Worker từng bị reload/tắt ngang giữa phiên
 if (typeof chrome !== 'undefined' && chrome.storage?.local?.get && !globalThis.__NTD_TEST_ENV__) {
@@ -3272,14 +3273,15 @@ async function getTrackedPostIdsByAccount() {
   return map;
 }
 
-async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true } = {}) {
+async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true, dedupeDaily = undefined } = {}) {
   const username = await resolveWorkerNotificationOwner();
-  const [{ fbNotifications: existingRaw = [], fbNotificationsOwner = '' }, trackedPostIdsByAccount] = await Promise.all([
-    chrome.storage.local.get(['fbNotifications', 'fbNotificationsOwner']),
+  const [{ fbNotifications: existingRaw = [], fbNotificationsOwner = '', fbNotifyDedupeDaily = true }, trackedPostIdsByAccount] = await Promise.all([
+    chrome.storage.local.get(['fbNotifications', 'fbNotificationsOwner', 'fbNotifyDedupeDaily']),
     getTrackedPostIdsByAccount()
   ]);
   const storedOwner = normalizeNotificationOwner(fbNotificationsOwner);
   const canAdoptLegacy = !username || !storedOwner || storedOwner === username;
+  const effectiveDedupeDaily = typeof dedupeDaily === 'boolean' ? dedupeDaily : (fbNotifyDedupeDaily !== false);
 
   const existing = username
     ? filterNotificationsByViewerAccess(
@@ -3295,7 +3297,9 @@ async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true
     .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || username }))
     .filter(x => isNotificationRelevantToOwnPosts(x, { trackedPostIdsByAccount }) && isNotificationWithinLast24Hours(x, now));
 
-  const { merged, newlyAdded } = mergeFacebookNotifications(existing, taggedIncoming);
+  const { merged, newlyAdded, skippedDuplicates = 0 } = mergeFacebookNotifications(existing, taggedIncoming, {
+    dedupeDaily: effectiveDedupeDaily
+  });
 
   const pendingZalo = newlyAdded.filter(x => x && x.status !== 'handled' && !x.zaloNotifiedAt);
   let finalMerged = merged;
@@ -3327,7 +3331,7 @@ async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true
     } catch (_) {}
   }
 
-  return { merged: finalMerged, newlyAdded };
+  return { merged: finalMerged, newlyAdded, skippedDuplicates };
 }
 
 function extractFbNotificationsDomScript(accountName = '', accountType = 'personal', trackedPostIdsList = []) {
@@ -3928,7 +3932,7 @@ async function doesActiveFbCookieMatch(expectedCUser = '') {
   }
 }
 
-async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '') {
+async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scanOpts = {}) {
   const collected = [];
   const baseAccountMeta = {
     accountId: acc.id,
@@ -3938,6 +3942,40 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '') {
   };
 
   if (!(await doesActiveFbCookieMatch(expectedCUser))) return collected;
+
+  // Tải trước các thông báo đã có hôm nay của nick này để tránh mở lại tab chi tiết cho mục trùng
+  let existingTodayItems = [];
+  let effectiveDedupeDaily = typeof scanOpts?.dedupeDaily === 'boolean' ? scanOpts.dedupeDaily : true;
+  try {
+    const username = await resolveWorkerNotificationOwner();
+    const { fbNotifications = [], fbNotificationsOwner = '', fbNotifyDedupeDaily = true } = await chrome.storage.local.get([
+      'fbNotifications',
+      'fbNotificationsOwner',
+      'fbNotifyDedupeDaily'
+    ]);
+    if (typeof scanOpts?.dedupeDaily !== 'boolean') {
+      effectiveDedupeDaily = fbNotifyDedupeDaily !== false;
+    }
+    if (effectiveDedupeDaily && Array.isArray(fbNotifications)) {
+      const canAdopt = !username || !fbNotificationsOwner || normalizeNotificationOwner(fbNotificationsOwner) === username;
+      const scoped = username
+        ? filterNotificationsByViewerAccess(fbNotifications, { username, role: 'member' }, { allowUnownedLegacy: canAdopt })
+        : fbNotifications;
+      existingTodayItems = scoped
+        .filter(x => x && (x.accountId === acc.id || (baseAccountMeta.accountFbId && x.accountFbId === baseAccountMeta.accountFbId)))
+        .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || username }));
+      baseAccountMeta.ownerUsername = username;
+    }
+  } catch (_) {}
+
+  const isAlreadyCapturedTodayWithPreview = (cand) => {
+    if (!effectiveDedupeDaily || !existingTodayItems.length) return false;
+    const probe = { ...baseAccountMeta, ...cand, createdAt: Date.now(), updatedAt: Date.now() };
+    return existingTodayItems.some(prev => {
+      if (!isSameDayNotificationDuplicate(prev, probe)) return false;
+      return Boolean(prev.deleted || !hasGenericNotificationPreviewOnly(prev));
+    });
+  };
 
   await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/notifications/', active: false }).catch(() => {});
   const readyNotif = await waitForTabCompleteAndSettle(tabId, 16000, 2200);
@@ -3975,6 +4013,7 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '') {
       if (
         it.type === 'comment' &&
         (it.needsDetailFetch || hasGenericNotificationPreviewOnly(it) || !it.postSnippet) &&
+        !isAlreadyCapturedTodayWithPreview(it) &&
         detailFetchedComments < 5 &&
         it.targetUrl &&
         !fbNotifyScanStop &&
@@ -4030,6 +4069,7 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '') {
         const it = { ...rawIt };
         if (
           it.needsDetailFetch &&
+          !isAlreadyCapturedTodayWithPreview(it) &&
           detailFetchedMsgs < 5 &&
           it.targetUrl &&
           !fbNotifyScanStop &&
@@ -4072,6 +4112,7 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '') {
             const it = { ...rawReq };
             if (
               it.needsDetailFetch &&
+              !isAlreadyCapturedTodayWithPreview(it) &&
               detailFetchedReq < 3 &&
               it.targetUrl &&
               !fbNotifyScanStop &&
@@ -4155,9 +4196,12 @@ async function runPassiveInteractionCheckForAccount(accountId) {
   }
 }
 
-async function startFbNotificationScan(targetAccountIds = [], directAccounts = []) {
+async function startFbNotificationScan(targetAccountIds = [], directAccounts = [], scanOptions = {}) {
   if (fbNotifyScanRunning) {
     return { ok: false, error: 'Tiến trình quét thông báo & tin nhắn đang chạy.' };
+  }
+  if (typeof scanOptions?.dedupeDaily === 'boolean') {
+    await chrome.storage.local.set({ fbNotifyDedupeDaily: scanOptions.dedupeDaily }).catch(() => {});
   }
   const campaigns = await readCampaigns();
   const hasActiveCampaign = Object.values(campaigns || {}).some(c => c?.state === 'running');
@@ -4211,6 +4255,7 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
     totalAccounts: targets.length,
     currentAccountName: '',
     foundCount: 0,
+    skippedCount: 0,
     lastScanAt: Date.now(),
     error: null
   };
@@ -4219,6 +4264,7 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
 
   (async () => {
     let totalFound = 0;
+    let totalSkipped = 0;
     try {
       const firstTab = await chrome.tabs.create({ url: 'about:blank', active: false });
       fbNotifyScanTabId = firstTab?.id || null;
@@ -4270,11 +4316,18 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
           }
 
           if (!fbNotifyScanTabId) break;
-          const items = await scanAccountInteractionsInTab(acc, fbNotifyScanTabId, cookieObj.c_user);
+          const items = await scanAccountInteractionsInTab(acc, fbNotifyScanTabId, cookieObj.c_user, scanOptions);
           if (items.length > 0) {
-            const { newlyAdded } = await persistFbNotifications(items, { notifyZalo: true });
+            const { newlyAdded, skippedDuplicates = 0 } = await persistFbNotifications(items, {
+              notifyZalo: true,
+              dedupeDaily: typeof scanOptions?.dedupeDaily === 'boolean' ? scanOptions.dedupeDaily : undefined
+            });
             totalFound += newlyAdded.length;
+            totalSkipped += skippedDuplicates;
             fbNotifyScanStatus.foundCount = totalFound;
+            fbNotifyScanStatus.skippedCount = totalSkipped;
+            await chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});
+            broadcastFbNotifyEvent({ type: 'FB_NOTIFY_SCAN_PROGRESS', status: fbNotifyScanStatus });
           }
         } catch (accErr) {
           console.warn('[FbNotifyScan] Lỗi quét nick:', acc.name, accErr?.message || accErr);
@@ -8445,7 +8498,9 @@ function handleRuntimeMessage(m, sender, reply) {
   }
 
   if (m.type === 'FB_NOTIFY_SCAN_START') {
-    startFbNotificationScan(m.accountIds || [], m.accounts || []).then(reply).catch(e => reply({ ok: false, error: e.message }));
+    startFbNotificationScan(m.accountIds || [], m.accounts || [], {
+      dedupeDaily: typeof m.dedupeDaily === 'boolean' ? m.dedupeDaily : undefined
+    }).then(reply).catch(e => reply({ ok: false, error: e.message }));
     return true;
   }
   if (m.type === 'FB_NOTIFY_SCAN_STOP') {

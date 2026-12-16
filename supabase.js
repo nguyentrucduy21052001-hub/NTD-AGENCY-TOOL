@@ -5,7 +5,7 @@
 
 import { sanitizeScheduledJobsForCloud } from './post_schedule_helper.js';
 import { isValidMapsJob, pickBestMapsJob, extractMapsJobSnapshot } from './maps_job_state.js';
-import { mergeFacebookNotifications, filterNotificationsByViewerAccess, normalizeNotificationOwner, pruneExpiredNotifications } from './fb_notifications_helper.js?v=20261216_1035';
+import { mergeFacebookNotifications, filterNotificationsByViewerAccess, normalizeNotificationOwner, pruneExpiredNotifications } from './fb_notifications_helper.js?v=20261216_1050';
 
 // Key lưu trữ cấu hình trong chrome.storage.local
 export const STORAGE_SUPABASE_URL = 'ntd_supabase_url';

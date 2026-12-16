@@ -26,6 +26,8 @@ import {
   pruneExpiredNotifications,
   extractCommentBodyFromNotifText,
   hasGenericNotificationPreviewOnly,
+  isSameDayNotificationDuplicate,
+  dedupeDailyNotifications,
   formatInteractionZaloMessage
 } from '../fb_notifications_helper.js';
 
@@ -577,4 +579,102 @@ test('mergeFacebookNotifications upgrades blank E2EE/comment placeholder with fe
   assert.match(zaloTxt, /Hội Cư Dân Đà Nẵng/);
   assert.match(zaloTxt, /Lắp đặt WiFi FPT/);
   assert.match(zaloTxt, /0905111222/);
+});
+
+test('daily duplicate filter skips repeated same-day scans across volatile notif_ids, snippets, and deleted tombstones', () => {
+  const day1Morning = Date.UTC(2026, 11, 16, 2, 0, 0); // 09:00 VN
+  const day1Afternoon = Date.UTC(2026, 11, 16, 8, 0, 0); // 15:00 VN
+
+  const existingCmt = normalizeNotificationItem({
+    ownerUsername: 'dng_linhpna',
+    type: 'comment',
+    accountId: 'acc1',
+    accountName: 'Linh Page',
+    senderName: 'Khách An',
+    snippet: 'Ib gói wifi gia đình ạ',
+    targetUrl: 'https://www.facebook.com/groups/111/posts/222/?comment_id=333&notif_id=999111',
+    ownPostVerified: true,
+    createdAt: day1Morning,
+    updatedAt: day1Morning
+  }, day1Morning);
+
+  const existingMsg = normalizeNotificationItem({
+    ownerUsername: 'dng_linhpna',
+    type: 'message',
+    accountId: 'acc1',
+    accountName: 'Linh Page',
+    senderName: 'Khách Bình',
+    snippet: 'Bên mình có lắp ở Hải Châu không ạ',
+    targetUrl: 'https://www.facebook.com/messages/e2ee/t/444555666/',
+    createdAt: day1Morning,
+    updatedAt: day1Morning
+  }, day1Morning);
+
+  // Lượt quét buổi chiều cùng ngày: notif_id thay đổi + snippet hơi khác / rỗng hơn -> phải bị lọc trùng tự động bỏ qua
+  const afternoonRescanCmt = {
+    ownerUsername: 'dng_linhpna',
+    type: 'comment',
+    accountId: 'acc1',
+    accountName: 'Linh Page',
+    senderName: 'Khách An',
+    snippet: 'Ib gói wifi gia đình ạ 6 giờ',
+    targetUrl: 'https://www.facebook.com/groups/111/posts/222/?comment_id=333',
+    ownPostVerified: true,
+    createdAt: day1Afternoon,
+    updatedAt: day1Afternoon
+  };
+  const afternoonRescanMsg = {
+    ownerUsername: 'dng_linhpna',
+    type: 'message',
+    accountId: 'acc1',
+    accountName: 'Linh Page',
+    senderName: 'Khách Bình',
+    snippet: 'Bên mình có lắp ở Hải Châu không ạ · 6 giờ trước',
+    targetUrl: 'https://www.facebook.com/messages/e2ee/t/444555666/',
+    createdAt: day1Afternoon,
+    updatedAt: day1Afternoon
+  };
+  const genuineNewCustomer = {
+    ownerUsername: 'dng_linhpna',
+    type: 'message',
+    accountId: 'acc1',
+    accountName: 'Linh Page',
+    senderName: 'Khách Mới',
+    snippet: 'Gọi cho mình 0912000111',
+    targetUrl: 'https://www.facebook.com/messages/e2ee/t/777888999/',
+    createdAt: day1Afternoon,
+    updatedAt: day1Afternoon
+  };
+
+  assert.equal(isSameDayNotificationDuplicate(existingCmt, afternoonRescanCmt), true);
+  assert.equal(isSameDayNotificationDuplicate(existingMsg, afternoonRescanMsg), true);
+  assert.equal(isSameDayNotificationDuplicate(existingMsg, genuineNewCustomer), false);
+
+  const mergeRes = mergeFacebookNotifications(
+    [existingCmt, existingMsg],
+    [afternoonRescanCmt, afternoonRescanMsg, genuineNewCustomer],
+    { dedupeDaily: true }
+  );
+  assert.equal(mergeRes.newlyAdded.length, 1);
+  assert.equal(mergeRes.newlyAdded[0].senderName, 'Khách Mới');
+  assert.equal(mergeRes.skippedDuplicates, 2);
+
+  // Nếu người dùng đã xóa thông báo buổi sáng, quét lại buổi chiều cùng ngày (dù đổi notif_id) vẫn bị bỏ qua
+  const deletedList = markNotificationsDeleted([existingCmt], [existingCmt.id]);
+  const rescanAfterDelete = mergeFacebookNotifications(deletedList, [afternoonRescanCmt], { dedupeDaily: true });
+  assert.equal(rescanAfterDelete.newlyAdded.length, 0);
+  assert.equal(rescanAfterDelete.skippedDuplicates, 1);
+  assert.equal(rescanAfterDelete.merged.filter(x => !x.deleted).length, 0);
+
+  // filterFacebookNotifications với dedupeDaily gộp các bản trùng cũ trong cùng 1 ngày
+  const dupList = [
+    existingMsg,
+    normalizeNotificationItem({ ...afternoonRescanMsg, id: 'old_dup_1' }, day1Afternoon),
+    normalizeNotificationItem({ ...existingMsg, id: 'old_dup_with_phone', snippet: 'SĐT em 0933444555', updatedAt: day1Afternoon }, day1Afternoon)
+  ];
+  const filtered = filterFacebookNotifications(dupList, { dedupeDaily: true });
+  assert.equal(filtered.length, 1);
+  assert.deepEqual(filtered[0].phones, ['0933444555']);
+  const dedupeStats = dedupeDailyNotifications(dupList);
+  assert.equal(dedupeStats.removedCount, 2);
 });
