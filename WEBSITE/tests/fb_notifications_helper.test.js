@@ -20,6 +20,8 @@ import {
   isOwnPostCommentText,
   isNoisySystemMessage,
   isNotificationRelevantToOwnPosts,
+  parseNotificationTimeLabelAgeMs,
+  isNotificationWithinLast24Hours,
   formatInteractionZaloMessage
 } from '../fb_notifications_helper.js';
 
@@ -435,4 +437,41 @@ test('own-post comment filter and system Messenger noise filter strip irrelevant
     { ownPostsOnly: true, trackedPostIdsByAccount }
   );
   assert.deepEqual(filtered.map(x => x.id), ['cmt_own', 'cmt_tracked', 'msg_real']);
+});
+
+test('24-hour notification age filter excludes older items based on timeLabel and timestamp', () => {
+  const now = 1_800_000_000_000;
+  const freshMin = normalizeNotificationItem({ id: 'f1', timeLabel: '11 phút trước', updatedAt: now - 600_000 }, now);
+  const freshHr = normalizeNotificationItem({ id: 'f2', timeLabel: '23 giờ', updatedAt: now - 23 * 3600_000 }, now);
+  const freshClock = normalizeNotificationItem({ id: 'f3', timeLabel: '17:05', updatedAt: now - 3600_000 }, now);
+  const freshTs = normalizeNotificationItem({ id: 'f4', timeLabel: '', updatedAt: now - 2 * 3600_000 }, now);
+
+  const oldDay = normalizeNotificationItem({ id: 'o1', timeLabel: '1 ngày', updatedAt: now }, now);
+  const old5d = normalizeNotificationItem({ id: 'o2', timeLabel: '5d', updatedAt: now }, now);
+  const old5w = normalizeNotificationItem({ id: 'o3', timeLabel: '5 tuần', updatedAt: now }, now);
+  const oldYesterday = normalizeNotificationItem({ id: 'o4', timeLabel: 'Hôm qua', updatedAt: now }, now);
+  const oldWeekday = normalizeNotificationItem({ id: 'o5', timeLabel: 'Thứ Ba', updatedAt: now }, now);
+  const oldDate = normalizeNotificationItem({ id: 'o6', timeLabel: '12 tháng 12', updatedAt: now }, now);
+  const oldTs = normalizeNotificationItem({ id: 'o7', timeLabel: '', updatedAt: now - 25 * 3600_000 }, now);
+
+  assert.equal(parseNotificationTimeLabelAgeMs('Vừa xong'), 0);
+  assert.equal(parseNotificationTimeLabelAgeMs('40m'), 40 * 60_000);
+  assert.equal(isNotificationWithinLast24Hours(freshMin, now), true);
+  assert.equal(isNotificationWithinLast24Hours(freshHr, now), true);
+  assert.equal(isNotificationWithinLast24Hours(freshClock, now), true);
+  assert.equal(isNotificationWithinLast24Hours(freshTs, now), true);
+
+  assert.equal(isNotificationWithinLast24Hours(oldDay, now), false);
+  assert.equal(isNotificationWithinLast24Hours(old5d, now), false);
+  assert.equal(isNotificationWithinLast24Hours(old5w, now), false);
+  assert.equal(isNotificationWithinLast24Hours(oldYesterday, now), false);
+  assert.equal(isNotificationWithinLast24Hours(oldWeekday, now), false);
+  assert.equal(isNotificationWithinLast24Hours(oldDate, now), false);
+  assert.equal(isNotificationWithinLast24Hours(oldTs, now), false);
+
+  const only24h = filterFacebookNotifications(
+    [freshMin, freshHr, freshClock, freshTs, oldDay, old5d, old5w, oldYesterday, oldWeekday, oldDate, oldTs],
+    { within24h: true, now }
+  );
+  assert.deepEqual(only24h.map(x => x.id), ['f1', 'f2', 'f3', 'f4']);
 });

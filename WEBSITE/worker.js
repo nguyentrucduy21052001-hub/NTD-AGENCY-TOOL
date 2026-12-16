@@ -35,11 +35,12 @@ import {
   normalizeNotificationOwner,
   extractPostIdentityFromUrl,
   isNotificationRelevantToOwnPosts,
+  isNotificationWithinLast24Hours,
   formatInteractionZaloMessage
 } from './fb_notifications_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261216_0950';
+const WORKER_VERSION = '20261216_1000';
 
 export function executeExtensionCommand(m) {
   return new Promise((resolve) => {
@@ -3227,14 +3228,14 @@ async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true
       ).map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || username }))
     : (Array.isArray(existingRaw) ? existingRaw : []);
 
+  const now = Date.now();
   const taggedIncoming = (Array.isArray(rawIncomingItems) ? rawIncomingItems : [])
     .filter(x => x && typeof x === 'object')
     .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || username }))
-    .filter(x => isNotificationRelevantToOwnPosts(x, { trackedPostIdsByAccount }));
+    .filter(x => isNotificationRelevantToOwnPosts(x, { trackedPostIdsByAccount }) && isNotificationWithinLast24Hours(x, now));
 
   const { merged, newlyAdded } = mergeFacebookNotifications(existing, taggedIncoming);
 
-  const now = Date.now();
   const pendingZalo = newlyAdded.filter(x => x && x.status !== 'handled' && !x.zaloNotifiedAt);
   let finalMerged = merged;
 
@@ -3277,7 +3278,19 @@ function extractFbNotificationsDomScript(accountName = '', accountType = 'person
     const HARD_REJECT_RE = /(@mọi người|@everyone|nhắc đến mọi người|mentioned everyone|mentioned @everyone|cùng bình luận|cũng đã bình luận|also commented|bài viết bạn theo dõi|bài viết mà bạn theo dõi|post you follow|đã duyệt bài viết|approved your post|đã bày tỏ cảm xúc|reacted to|đã thích bài|liked your|đã chia sẻ bài|shared your|lời mời kết bạn|sinh nhật|kỷ niệm|gợi ý kết bạn)/i;
     const OWN_POST_COMMENT_RE = /(?:(?:bình luận về (?:bài viết|ảnh|hình ảnh|video|thước phim|reels?|livestream|trạng thái|liên kết|bài đăng)|trả lời (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|nhắc đến bạn trong (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|viết lên dòng thời gian|đăng trên dòng thời gian)\s+của bạn|(?:commented on your (?:post|photo|picture|video|reel|live video|status|link)|replied to a comment on your (?:post|photo|video)|mentioned you in a comment on your (?:post|photo|video)|posted on your timeline))/i;
     const DIRECT_MSG_RE = /(đã nhắn tin cho bạn|đã gửi tin nhắn cho bạn|tin nhắn mới|sent you a message|messaged you)/i;
-    const TIME_RE = /(\d+\s*(?:phút|giờ|ngày|tuần|giây|min|mins|hr|hrs|h|m|d|w)(?:\s*trước)?|vừa xong|just now|hôm qua|yesterday)/i;
+    const TIME_RE = /(\d+\s*(?:phút|giờ|ngày|tuần|tháng|năm|giây|min|mins|hr|hrs|h|m|d|w|mo|y)(?:\s*trước)?|vừa xong|just now|hôm nay|hôm qua|yesterday|\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2})/i;
+    const isWithin24hDom = (label) => {
+      const s = String(label || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (!s) return true;
+      if (/^(?:vừa xong|just now|hôm nay|today|\d{1,2}:\d{2})$/i.test(s)) return true;
+      if (/(\d+)\s*(?:giây|secs?|seconds?|s|phút|mins?|minutes?|m)\b/i.test(s)) return true;
+      const hm = s.match(/(\d+)\s*(?:giờ|tiếng|hrs?|hours?|h)\b/i);
+      if (hm) return Number(hm[1]) <= 24;
+      if (/(\d+)\s*(?:ngày|days?|d|tuần|weeks?|wks?|w|tháng|months?|mos?|mo|năm|years?|yrs?|y)\b/i.test(s)) return false;
+      if (/^(?:hôm qua|yesterday|t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|mon|tue|wed|thu|fri|sat|sun)$/i.test(s)) return false;
+      if (/\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2}/.test(s)) return false;
+      return true;
+    };
     const foldTxt = s => String(s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').replace(/\s+/g, ' ').trim();
     const pageFold = accountType === 'fanpage' ? foldTxt(accountName) : '';
     const trackedSet = new Set(Array.isArray(trackedPostIdsList) ? trackedPostIdsList.map(x => String(x).toLowerCase()) : []);
@@ -3332,6 +3345,8 @@ function extractFbNotificationsDomScript(accountName = '', accountType = 'person
         senderName = mSender ? mSender[1].trim() : 'Khách hàng Facebook';
       }
       const timeMatch = fullText.match(TIME_RE);
+      const timeLabel = timeMatch ? timeMatch[0] : '';
+      if (timeLabel && !isWithin24hDom(timeLabel)) continue;
 
       results.push({
         type: isMessageNotif ? 'message' : 'comment',
@@ -3339,7 +3354,7 @@ function extractFbNotificationsDomScript(accountName = '', accountType = 'person
         snippet: fullText.slice(0, 260),
         targetUrl: href,
         postUrl: !isMessageNotif ? href : '',
-        timeLabel: timeMatch ? timeMatch[0] : ''
+        timeLabel
       });
     }
     return results;
@@ -3491,8 +3506,20 @@ function extractFbMessagesDomScript(isRequestsPage = false) {
   try {
     const results = [];
     const seen = new Set();
-    const TIME_RE = /(\d+\s*(?:phút|giờ|ngày|tuần|tháng|năm|giây|min|mins|hr|hrs|h|m|d|w|mo|y)|vừa xong|just now|hôm qua|yesterday|\d{1,2}:\d{2})/i;
-    const STALE_REQUEST_TIME_RE = /\b(\d+\s*(?:tuần|tháng|năm|w|mo|y))\b/i;
+    const TIME_RE = /(\d+\s*(?:phút|giờ|ngày|tuần|tháng|năm|giây|min|mins|hr|hrs|h|m|d|w|mo|y)|vừa xong|just now|hôm nay|today|hôm qua|yesterday|\d{1,2}:\d{2}|\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2}|^(?:t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|mon|tue|wed|thu|fri|sat|sun)$)/i;
+    const STANDALONE_TIME_RE = /^(?:·\s*)?(?:\d+\s*(?:phút|giờ|ngày|tuần|tháng|năm|giây|min|mins|hr|hrs|h|m|d|w|mo|y)(?:\s*trước)?|vừa xong|just now|hôm nay|today|hôm qua|yesterday|\d{1,2}:\d{2}|\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2}(?:\/\d{2,4})?|t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|mon|tue|wed|thu|fri|sat|sun)$/i;
+    const isWithin24hDom = (label) => {
+      const s = String(label || '').replace(/^·\s*/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (!s) return true;
+      if (/^(?:vừa xong|just now|hôm nay|today|\d{1,2}:\d{2})$/i.test(s)) return true;
+      if (/(\d+)\s*(?:giây|secs?|seconds?|s|phút|mins?|minutes?|m)\b/i.test(s)) return true;
+      const hm = s.match(/(\d+)\s*(?:giờ|tiếng|hrs?|hours?|h)\b/i);
+      if (hm) return Number(hm[1]) <= 24;
+      if (/(\d+)\s*(?:ngày|days?|d|tuần|weeks?|wks?|w|tháng|months?|mos?|mo|năm|years?|yrs?|y)\b/i.test(s)) return false;
+      if (/^(?:hôm qua|yesterday|t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|mon|tue|wed|thu|fri|sat|sun)$/i.test(s)) return false;
+      if (/\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2}/.test(s)) return false;
+      return true;
+    };
     const SELF_MSG_RE = /^(?:Bạn:|You:|Bạn đã gửi|You sent|Bạn đã gọi|You called|Bạn đã trả lời|You replied|Bạn đã bày tỏ cảm xúc|You reacted)/i;
     const STATUS_BADGE_RE = /^(?:active now|đang hoạt động|active\s+\d+\s*[mhdw]\s+ago|hoạt động\s+\d+\s*(?:phút|giờ|ngày)\s+trước|chưa đọc|unread)$/i;
     const SYSTEM_E2EE_RE = /(?:bảo mật bằng tính năng mã hóa đầu cuối|mã hóa đầu cuối|end-to-end encrypt|cuộc gọi nhỡ|missed a call|missed your call|đã bật tin nhắn tự hủy|turned on disappearing messages|đã đặt biệt danh|changed the nickname|đã đổi chủ đề|changed the theme|bắt đầu cuộc trò chuyện|created this group|đã thêm bạn vào nhóm|added you to the group|đã rời khỏi nhóm|left the group|sent an attachment\.)/i;
@@ -3535,8 +3562,12 @@ function extractFbMessagesDomScript(isRequestsPage = false) {
         });
       } catch (_) {}
 
-      const timeMatch = rawText.match(TIME_RE);
-      if (isRequestsPage && !isExplicitUnread && !hasBoldText && timeMatch && STALE_REQUEST_TIME_RE.test(timeMatch[0])) continue;
+      const standaloneTimeLine = rawLines.slice(1).reverse().find(l => STANDALONE_TIME_RE.test(l));
+      const trailingDotTime = rawText.match(/[·•]\s*(\d+\s*(?:phút|giờ|ngày|tuần|tháng|năm|giây|h|m|d|w|mo|y)|vừa xong|hôm qua|yesterday|\d{1,2}:\d{2}|\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2})\s*$/i);
+      const timeLabel = standaloneTimeLine
+        ? standaloneTimeLine.replace(/^·\s*/, '').trim()
+        : (trailingDotTime ? trailingDotTime[1].trim() : '');
+      if (timeLabel && !isWithin24hDom(timeLabel)) continue;
       if (!isRequestsPage && !isExplicitUnread && !hasBoldText) continue;
 
       seen.add(href);
@@ -3549,7 +3580,7 @@ function extractFbMessagesDomScript(isRequestsPage = false) {
         snippet: snippet.slice(0, 260),
         targetUrl: href,
         postUrl: '',
-        timeLabel: timeMatch ? timeMatch[0] : ''
+        timeLabel
       });
     }
     return results;

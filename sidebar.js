@@ -9,7 +9,7 @@
 import { logoutAccount, checkCurrentLicense } from './license.js';
 import { applyTheme, mountThemeToggle, getCurrentTheme } from './theme_toggle.js';
 import { initSyncModal } from './sync_helper.js';
-import { filterNotificationsByViewerAccess, normalizeNotificationOwner, isNotificationRelevantToOwnPosts } from './fb_notifications_helper.js?v=20261216_0950';
+import { filterNotificationsByViewerAccess, normalizeNotificationOwner, isNotificationRelevantToOwnPosts, isNotificationWithinLast24Hours } from './fb_notifications_helper.js?v=20261216_1000';
 import {
   WORKSPACES,
   getWorkspaceConfig,
@@ -897,7 +897,8 @@ if (!activeLicense) {
           { username: actorUser, role: actorIsAdmin ? 'admin' : 'member', isAdmin: actorIsAdmin },
           { allowUnownedLegacy: canAdoptUnowned }
         );
-        const unreadNotifs = visibleNotifs.filter(n => n && !n.deleted && n.status !== 'handled' && isNotificationRelevantToOwnPosts(n)).length;
+        const nowBadgeTs = Date.now();
+        const unreadNotifs = visibleNotifs.filter(n => n && !n.deleted && n.status !== 'handled' && isNotificationRelevantToOwnPosts(n) && isNotificationWithinLast24Hours(n, nowBadgeTs)).length;
         if (unreadNotifs > 0) {
           badgeNotifs.textContent = unreadNotifs > 99 ? '99+' : String(unreadNotifs);
           badgeNotifs.title = `${unreadNotifs} tin nhắn / bình luận chưa xử lý`;

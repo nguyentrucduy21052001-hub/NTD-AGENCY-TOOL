@@ -19,8 +19,9 @@ import {
   isAdminNotificationActor,
   normalizeNotificationOwner,
   extractPostIdentityFromUrl,
-  isNotificationRelevantToOwnPosts
-} from './fb_notifications_helper.js?v=20261216_0950';
+  isNotificationRelevantToOwnPosts,
+  isNotificationWithinLast24Hours
+} from './fb_notifications_helper.js?v=20261216_1000';
 
 const $ = id => document.getElementById(id);
 
@@ -233,10 +234,21 @@ function isOwnPostsFilterEnabled() {
   return el ? Boolean(el.checked) : true;
 }
 
+function isLast24hFilterEnabled() {
+  const el = $('nfLast24hCheck');
+  return el ? Boolean(el.checked) : true;
+}
+
 function getRelevantBaseNotifications() {
-  const active = notifications.filter(x => x && !x.deleted);
-  if (!isOwnPostsFilterEnabled()) return active;
-  return active.filter(x => isNotificationRelevantToOwnPosts(x, { trackedPostIdsByAccount }));
+  let active = notifications.filter(x => x && !x.deleted);
+  if (isLast24hFilterEnabled()) {
+    const now = Date.now();
+    active = active.filter(x => isNotificationWithinLast24Hours(x, now));
+  }
+  if (isOwnPostsFilterEnabled()) {
+    active = active.filter(x => isNotificationRelevantToOwnPosts(x, { trackedPostIdsByAccount }));
+  }
+  return active;
 }
 
 function getOwnerScopedNotifications() {
@@ -353,6 +365,7 @@ function getCurrentFilters() {
     viewerActor,
     allowUnownedLegacy: canAdoptLegacyUnowned(),
     ownPostsOnly: isOwnPostsFilterEnabled(),
+    within24h: isLast24hFilterEnabled(),
     trackedPostIdsByAccount,
     ownerUsername: viewerActor.isAdmin ? selectedOwner : 'all',
     accountId: selectedAccountId,
@@ -729,12 +742,16 @@ $('nfPruneNoiseBtn')?.addEventListener('click', async () => {
     }
     return true;
   });
-  const noisyItems = allActive.filter(x => !isNotificationRelevantToOwnPosts(x, { trackedPostIdsByAccount }));
+  const now = Date.now();
+  const noisyItems = allActive.filter(x =>
+    !isNotificationRelevantToOwnPosts(x, { trackedPostIdsByAccount }) ||
+    !isNotificationWithinLast24Hours(x, now)
+  );
   if (!noisyItems.length) {
-    showToast('✨ Không có thông báo rác / CMT ngoài bài nào cần xóa.');
+    showToast('✨ Không có thông báo quá 24h hoặc tin rác nào cần xóa.');
     return;
   }
-  if (!confirm(`Xóa vĩnh viễn ${noisyItems.length} thông báo không phải CMT vào bài nick đăng (hoặc tin hệ thống E2EE/nhóm chat)?\n\nHành động này sẽ đồng bộ lên Cloud và giữ lại toàn bộ CMT bài nick đăng + tin nhắn khách thật.`)) {
+  if (!confirm(`Xóa vĩnh viễn ${noisyItems.length} thông báo quá 24h / CMT không thuộc bài nick đăng / tin hệ thống cũ?\n\nHành động này sẽ đồng bộ lên Cloud và chỉ giữ lại tin nhắn & CMT đúng bài trong vòng 24h.`)) {
     return;
   }
   const targetKeys = new Set(noisyItems.map(buildNotificationCompositeKey));
@@ -747,13 +764,14 @@ $('nfPruneNoiseBtn')?.addEventListener('click', async () => {
   }
   await applyOwnerUpdatesMap(updates);
   renderAll();
-  showToast(`🗑️ Đã lọc xóa ${noisyItems.length} thông báo rác / CMT ngoài bài.`);
+  showToast(`🗑️ Đã dọn xóa ${noisyItems.length} thông báo quá 24h / tin rác.`);
 });
 
 ['nfSearchInput', 'nfTypeFilter', 'nfStatusFilter', 'nfPhoneOnlyCheck'].forEach(id => {
   $(id)?.addEventListener(id === 'nfSearchInput' ? 'input' : 'change', renderList);
 });
 $('nfOwnPostsOnlyCheck')?.addEventListener('change', renderAll);
+$('nfLast24hCheck')?.addEventListener('change', renderAll);
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;

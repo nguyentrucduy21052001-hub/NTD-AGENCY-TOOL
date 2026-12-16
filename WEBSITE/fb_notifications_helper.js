@@ -5,6 +5,7 @@
  */
 
 export const MAX_FB_NOTIFICATIONS = 300;
+export const NOTIFICATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export function extractPhonesFromText(text) {
   const raw = String(text || '');
@@ -134,6 +135,65 @@ export function isNotificationRelevantToOwnPosts(item = {}, options = {}) {
         return true;
       }
     }
+  }
+  return false;
+}
+
+export function parseNotificationTimeLabelAgeMs(timeLabel = '') {
+  const s = String(timeLabel || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!s) return null;
+
+  if (/^(?:vừa xong|vua xong|just now|now|vừa kiểm tra|vua kiem tra)$/i.test(s)) return 0;
+  if (/^(?:hôm nay|hom nay|today)$/i.test(s)) return 60 * 1000;
+  if (/^(?:hôm qua|hom qua|yesterday)$/i.test(s)) return 25 * 60 * 60 * 1000;
+
+  // Bare clock HH:MM (today on Facebook Messenger)
+  if (/^\d{1,2}:\d{2}$/.test(s)) return 60 * 1000;
+
+  const secM = s.match(/(\d+)\s*(?:giây|giay|secs?|seconds?|s)\b/i);
+  if (secM) return Number(secM[1]) * 1000;
+
+  const minM = s.match(/(\d+)\s*(?:phút|phut|mins?|minutes?|m)\b/i);
+  if (minM) return Number(minM[1]) * 60 * 1000;
+
+  const hrM = s.match(/(\d+)\s*(?:giờ|gio|tiếng|tieng|hrs?|hours?|h)\b/i);
+  if (hrM) return Number(hrM[1]) * 60 * 60 * 1000;
+
+  const dayM = s.match(/(\d+)\s*(?:ngày|ngay|days?|d)\b/i);
+  if (dayM) return Number(dayM[1]) * 24 * 60 * 60 * 1000;
+
+  const weekM = s.match(/(\d+)\s*(?:tuần|tuan|weeks?|wks?|w)\b/i);
+  if (weekM) return Number(weekM[1]) * 7 * 24 * 60 * 60 * 1000;
+
+  const monthM = s.match(/(\d+)\s*(?:tháng|thang|months?|mos?|mo)\b/i);
+  if (monthM) return Number(monthM[1]) * 30 * 24 * 60 * 60 * 1000;
+
+  const yearM = s.match(/(\d+)\s*(?:năm|nam|years?|yrs?|y)\b/i);
+  if (yearM) return Number(yearM[1]) * 365 * 24 * 60 * 60 * 1000;
+
+  // Weekdays or explicit past calendar dates (older than 24h)
+  if (/^(?:t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|tu|năm|nam|sáu|sau|bảy|bay|[2-7])|chủ nhật|chu nhat|mon|tue|wed|thu|fri|sat|sun)$/i.test(s)) {
+    return 48 * 60 * 60 * 1000;
+  }
+  if (/\d{1,2}\s*(?:tháng|thang|thg|\/|-)\s*\d{1,2}/.test(s)) {
+    return 48 * 60 * 60 * 1000;
+  }
+  return null;
+}
+
+export function isNotificationWithinLast24Hours(item = {}, now = Date.now(), maxAgeMs = NOTIFICATION_MAX_AGE_MS) {
+  if (!item || typeof item !== 'object') return false;
+  const rawLabel = String(item.timeLabel || '').trim();
+  const labelAgeMs = parseNotificationTimeLabelAgeMs(rawLabel);
+  if (labelAgeMs !== null) {
+    if (labelAgeMs >= maxAgeMs && /^(?:\d+\s*(?:ngày|ngay|d|tuần|tuan|w|tháng|thang|mo|năm|nam|y)|hôm qua|hom qua|yesterday)/i.test(rawLabel)) {
+      return false;
+    }
+    return labelAgeMs <= maxAgeMs;
+  }
+  const ts = Number(item.updatedAt || item.createdAt || 0);
+  if (ts > 0) {
+    return Math.max(0, now - ts) <= maxAgeMs;
   }
   return false;
 }
@@ -373,12 +433,15 @@ export function filterFacebookNotifications(list = [], filters = {}) {
   const status = String(filters.status || 'all');
   const phoneOnly = Boolean(filters.phoneOnly);
   const ownPostsOnly = Boolean(filters.ownPostsOnly);
+  const within24h = Boolean(filters.within24h);
+  const nowTs = Number(filters.now) || Date.now();
   const trackedPostIdsByAccount = filters.trackedPostIdsByAccount || null;
   const query = String(filters.query || '').trim().toLowerCase();
 
   return base.filter(item => {
     if (!item || item.deleted) return false;
     if (ownPostsOnly && !isNotificationRelevantToOwnPosts(item, { trackedPostIdsByAccount })) return false;
+    if (within24h && !isNotificationWithinLast24Hours(item, nowTs)) return false;
     if (ownerFilter && ownerFilter !== 'all' && normalizeNotificationOwner(item.ownerUsername) !== ownerFilter) return false;
     if (accountId !== 'all') {
       const accComposite = `${normalizeNotificationOwner(item.ownerUsername)}|${item.accountId}`;
