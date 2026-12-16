@@ -31,7 +31,7 @@
   </script>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="sidebar.css?v=20261214_1130">
-  <link rel="stylesheet" href="contacts.css?v=20261215_1720">
+  <link rel="stylesheet" href="contacts.css?v=20261216_0930">
 </head>
 <body class="contacts-page ntd-dark-theme">
   <main class="ct-main">
@@ -113,6 +113,9 @@
           <option value="mine">🙋 Tôi đã nhận</option>
           <option value="overdue">🔴 Quá 3 ngày</option>
         </select>
+        <select class="ct-select ct-filter-select" id="ctStatusFilter">
+          <option value="all">🔖 Tất cả tình trạng</option>
+        </select>
         <select class="ct-select ct-filter-select" id="ctFanpageFilter">
           <option value="all">📢 Tất cả Fanpage</option>
         </select>
@@ -158,9 +161,56 @@
     </div>
   </div>
 
+  <!-- Contact Edit & Status Modal -->
+  <div class="ct-modal-backdrop" id="ctEditModal" role="dialog" aria-modal="true">
+    <div class="ct-modal ct-edit-modal">
+      <div class="ct-modal-head">
+        <div>
+          <h2 style="margin:0;font-size:18px;font-weight:900">✏️ Chỉnh sửa data &amp; Cập nhật tình trạng</h2>
+          <div id="ctEditModalSub" style="font-size:12px;color:var(--ct-muted);margin-top:2px"></div>
+        </div>
+        <button type="button" class="ct-modal-close" id="ctEditCloseBtn">✕</button>
+      </div>
+      <form id="ctEditForm" class="ct-edit-form">
+        <input type="hidden" id="ctEditKeyInput">
+        <div class="ct-edit-field">
+          <label for="ctEditStatusInput">Tình trạng chăm sóc</label>
+          <div class="ct-edit-pills" id="ctEditStatusPills"></div>
+          <input type="text" class="ct-input" id="ctEditStatusInput" maxlength="100" placeholder="Chọn nhanh bên trên hoặc tự nhập tình trạng...">
+        </div>
+        <div class="ct-edit-row-2">
+          <div class="ct-edit-field">
+            <label for="ctEditNameInput">Họ và tên <span style="color:#ef4444">*</span></label>
+            <input type="text" class="ct-input" id="ctEditNameInput" required maxlength="100" placeholder="Tên khách hàng">
+          </div>
+          <div class="ct-edit-field">
+            <label for="ctEditPhoneInput">Số điện thoại <span style="color:#ef4444">*</span></label>
+            <input type="tel" class="ct-input" id="ctEditPhoneInput" required maxlength="30" placeholder="09xxxxxxxx">
+          </div>
+        </div>
+        <div class="ct-edit-field">
+          <label for="ctEditFanpageInput">Fanpage / Trang</label>
+          <input type="text" class="ct-input" id="ctEditFanpageInput" maxlength="120" placeholder="Ví dụ: FPT Telecom - CN Đồng Tháp">
+        </div>
+        <div class="ct-edit-field">
+          <label for="ctEditAddressInput">Địa chỉ</label>
+          <textarea class="ct-input ct-edit-textarea" id="ctEditAddressInput" rows="2" maxlength="400" placeholder="Số nhà, đường, phường/xã, tỉnh/thành"></textarea>
+        </div>
+        <div class="ct-edit-field">
+          <label for="ctEditNoteInput">Ghi chú chăm sóc</label>
+          <textarea class="ct-input ct-edit-textarea" id="ctEditNoteInput" rows="3" maxlength="800" placeholder="Cập nhật phản hồi khách hàng, lịch hẹn lắp đặt, lý do..."></textarea>
+        </div>
+        <div class="ct-card-actions" style="margin-top:4px">
+          <button type="button" class="ct-act-link" id="ctEditCancelBtn" style="flex:0 0 110px">Hủy</button>
+          <button type="submit" class="ct-btn primary" id="ctEditSaveBtn" style="flex:1;justify-content:center">💾 Lưu chỉnh sửa &amp; Tình trạng</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div class="ct-toast" id="ctToast"></div>
 
-  <script type="module" src="contacts.js?v=20261215_1720"></script>
+  <script type="module" src="contacts.js?v=20261216_0930"></script>
   <script type="module" src="sidebar.js?v=20261215_1700"></script>
 </body>
 </html>

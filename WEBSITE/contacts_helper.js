@@ -8,6 +8,32 @@ export const CONTACTS_SHEET_GID = '370486413';
 export const CONTACTS_SHEET_EDIT_URL = `https://docs.google.com/spreadsheets/d/${CONTACTS_SHEET_ID}/edit?gid=${CONTACTS_SHEET_GID}#gid=${CONTACTS_SHEET_GID}`;
 export const CONTACT_OVERDUE_DAYS = 3;
 
+export const CONTACT_LEAD_STATUSES = [
+  { value: 'Mới / Chưa xử lý', label: '🆕 Mới / Chưa xử lý', tone: 'new' },
+  { value: 'Đang tư vấn / Theo sát', label: '💬 Đang tư vấn / Theo sát', tone: 'consulting' },
+  { value: 'Đã kết bạn Zalo', label: '📲 Đã kết bạn Zalo', tone: 'zalo' },
+  { value: 'Hẹn lịch lắp đặt', label: '📅 Hẹn lịch lắp đặt', tone: 'scheduled' },
+  { value: 'Đã chốt đơn', label: '✅ Đã chốt đơn', tone: 'won' },
+  { value: 'Khách chưa có nhu cầu', label: '⏸️ Chưa có nhu cầu', tone: 'later' },
+  { value: 'Không nghe máy / Sai số', label: '📵 Không nghe máy / Sai số', tone: 'unreachable' },
+  { value: 'Hủy / Ngưng', label: '❌ Hủy / Ngưng', tone: 'lost' }
+];
+
+export function getContactStatusMeta(status) {
+  const clean = String(status || '').trim();
+  if (!clean) return { value: '', label: 'Chưa cập nhật tình trạng', tone: 'unset' };
+  const lower = clean.toLowerCase();
+  const preset = CONTACT_LEAD_STATUSES.find(s => s.value.toLowerCase() === lower);
+  if (preset) return preset;
+  if (/chốt|thành công|đã lắp|hoàn tất/.test(lower)) return { value: clean, label: `✅ ${clean}`, tone: 'won' };
+  if (/hủy|ngưng|rớt|từ chối/.test(lower)) return { value: clean, label: `❌ ${clean}`, tone: 'lost' };
+  if (/hẹn|lắp đặt/.test(lower)) return { value: clean, label: `📅 ${clean}`, tone: 'scheduled' };
+  if (/zalo/.test(lower)) return { value: clean, label: `📲 ${clean}`, tone: 'zalo' };
+  if (/tư vấn|theo sát|tham khảo/.test(lower)) return { value: clean, label: `💬 ${clean}`, tone: 'consulting' };
+  if (/không nghe|sai số|thuê bao/.test(lower)) return { value: clean, label: `📵 ${clean}`, tone: 'unreachable' };
+  return { value: clean, label: `🏷️ ${clean}`, tone: 'custom' };
+}
+
 function parseContactDateToUtcMs(input) {
   const raw = (input && typeof input === 'object')
     ? (input.dateIso || input.dateDisplay || input.rawDateNote || '')
@@ -190,6 +216,51 @@ export function canDeleteContact(contact, actor = {}) {
   return isSameOwnerAccount(contact.enteredBy, actorUser);
 }
 
+export function canEditContact(contact, actor = {}, claim = null) {
+  if (!contact) return false;
+  if (actor && actor.isAdmin) return true;
+  const actorUser = String(actor?.username || '').trim();
+  if (!actorUser) return false;
+  if (isSameOwnerAccount(contact.enteredBy, actorUser)) return true;
+  if (claim?.claimedBy && isSameOwnerAccount(claim.claimedBy, actorUser)) return true;
+  return false;
+}
+
+export function applyContactEdits(contacts = [], editsMap = {}) {
+  const list = Array.isArray(contacts) ? contacts : [];
+  const edits = editsMap && typeof editsMap === 'object' ? editsMap : {};
+  return list.map(c => {
+    if (!c || typeof c !== 'object') return c;
+    const patch = edits[c.key];
+    if (!patch || typeof patch !== 'object') return c;
+
+    const nextName = patch.name !== undefined ? String(patch.name).trim() : c.name;
+    const rawNextPhone = patch.phone !== undefined ? String(patch.phone).trim() : (c.phone || c.rawPhone);
+    const normPhone = normalizeContactPhone(rawNextPhone);
+    const nextAddress = patch.address !== undefined ? String(patch.address).trim() : c.address;
+    const nextFanpage = patch.fanpage !== undefined ? String(patch.fanpage).trim() : (c.fanpage || '');
+    const nextNote = patch.note !== undefined ? String(patch.note).trim() : (c.note || '');
+    const nextLeadStatus = patch.leadStatus !== undefined ? String(patch.leadStatus).trim() : (c.leadStatus || '');
+
+    return {
+      ...c,
+      name: nextName || c.name,
+      initials: getNameInitials(nextName || c.name || 'LH'),
+      phone: normPhone || (patch.phone !== undefined ? '' : c.phone),
+      phoneFormatted: formatPhoneDisplay(normPhone) || rawNextPhone,
+      rawPhone: rawNextPhone || c.rawPhone,
+      carrier: detectPhoneCarrier(normPhone),
+      address: nextAddress,
+      province: extractProvinceFromAddress(nextAddress),
+      fanpage: nextFanpage,
+      note: nextNote,
+      leadStatus: nextLeadStatus,
+      editedBy: patch.editedBy || c.editedBy || '',
+      editedAt: patch.editedAt || c.editedAt || ''
+    };
+  });
+}
+
 export function filterDeletedContacts(contacts = [], deletedMap = {}) {
   const list = Array.isArray(contacts) ? contacts : [];
   const del = deletedMap && typeof deletedMap === 'object' ? deletedMap : {};
@@ -221,6 +292,7 @@ export function normalizeGvizPayload(payload) {
   const idxEnteredBy = colIndexByName(['người nhập'], 7);
   const idxFanpage = colIndexByName(['fanpage', 'page', 'trang'], 8);
   const idxNote = colIndexByName(['ghi chú', 'ghi chu', 'note'], -1);
+  const idxLeadStatus = colIndexByName(['tình trạng', 'tinh trang', 'trạng thái', 'trang thai', 'lead status'], -1);
 
   const contacts = [];
   for (let i = 0; i < rows.length; i++) {
@@ -232,13 +304,14 @@ export function normalizeGvizPayload(payload) {
     const enteredBy = cellText(cells[idxEnteredBy]) || 'Chưa rõ';
     const fanpage = cellText(cells[idxFanpage]);
     const note = idxNote >= 0 ? cellText(cells[idxNote]) : '';
+    const leadStatus = idxLeadStatus >= 0 ? cellText(cells[idxLeadStatus]) : '';
     const batchId = cellText(cells[idxBatch]);
     const rawDateStr = cellText(cells[idxDateRaw]);
     const dateInfo = parseGvizDateCell(cells[idxDateDisplay], rawDateStr);
     const rawStt = cells[idxStt]?.v ?? cells[idxStt]?.f ?? (i + 1);
     const stt = Number(rawStt) || (i + 1);
 
-    if (!name && !phone && !address && !fanpage && !note) continue;
+    if (!name && !phone && !address && !fanpage && !note && !leadStatus) continue;
     if (isHeaderPlaceholderRow({ name, rawPhone, address, batchId, enteredBy, fanpage, note })) continue;
 
     const province = extractProvinceFromAddress(address);
@@ -259,6 +332,7 @@ export function normalizeGvizPayload(payload) {
       province,
       fanpage,
       note,
+      leadStatus,
       dateIso: dateInfo.iso,
       dateDisplay: dateInfo.display || cellText(cells[idxDateDisplay]),
       rawDateNote: cellText(cells[idxDateDisplay]),
@@ -288,6 +362,7 @@ export function buildContactsSummary(contacts = [], todayIso = '', claimsMap = {
   const contributorCounts = {};
   const provinceCounts = {};
   const fanpageCounts = {};
+  const statusCounts = {};
   let todayCount = 0;
   let claimedCount = 0;
   let overdueCount = 0;
@@ -305,6 +380,9 @@ export function buildContactsSummary(contacts = [], todayIso = '', claimsMap = {
     if (c.fanpage) {
       fanpageCounts[c.fanpage] = (fanpageCounts[c.fanpage] || 0) + 1;
     }
+    if (c.leadStatus) {
+      statusCounts[c.leadStatus] = (statusCounts[c.leadStatus] || 0) + 1;
+    }
   }
 
   return {
@@ -319,7 +397,8 @@ export function buildContactsSummary(contacts = [], todayIso = '', claimsMap = {
     fanpageCount: Object.keys(fanpageCounts).length,
     contributorCounts,
     provinceCounts,
-    fanpageCounts
+    fanpageCounts,
+    statusCounts
   };
 }
 
@@ -330,6 +409,7 @@ export function filterContacts(contacts = [], filters = {}, claimsMap = {}) {
   const contributor = String(filters.contributor || 'all');
   const province = String(filters.province || 'all');
   const fanpage = String(filters.fanpage || 'all');
+  const leadStatus = String(filters.leadStatus || 'all');
   const carrier = String(filters.carrier || 'all');
   const claimStatus = String(filters.claimStatus || 'all');
   const currentUser = String(filters.currentUser || '').trim().toLowerCase();
@@ -348,6 +428,8 @@ export function filterContacts(contacts = [], filters = {}, claimsMap = {}) {
     if (contributor !== 'all' && c.enteredBy !== contributor) return false;
     if (province !== 'all' && c.province !== province) return false;
     if (fanpage !== 'all' && c.fanpage !== fanpage) return false;
+    if (leadStatus === '__unset__' && c.leadStatus) return false;
+    if (leadStatus !== 'all' && leadStatus !== '__unset__' && c.leadStatus !== leadStatus) return false;
     if (carrier !== 'all' && c.carrier !== carrier) return false;
     if (dateFrom && c.dateIso && c.dateIso < dateFrom) return false;
     if (dateTo && c.dateIso && c.dateIso > dateTo) return false;
@@ -355,7 +437,7 @@ export function filterContacts(contacts = [], filters = {}, claimsMap = {}) {
     if (dateTo && !c.dateIso) return false;
 
     if (q) {
-      const hay = `${c.name} ${c.phone} ${c.rawPhone} ${c.address} ${c.province} ${c.fanpage || ''} ${c.note || ''} ${c.enteredBy} ${c.batchId} ${claim?.claimedBy || ''}`.toLowerCase();
+      const hay = `${c.name} ${c.phone} ${c.rawPhone} ${c.address} ${c.province} ${c.fanpage || ''} ${c.note || ''} ${c.leadStatus || ''} ${c.enteredBy} ${c.batchId} ${claim?.claimedBy || ''}`.toLowerCase();
       const hitText = hay.includes(q);
       const hitPhoneDigits = qDigits.length >= 3 && c.phone.includes(qDigits);
       if (!hitText && !hitPhoneDigits) return false;

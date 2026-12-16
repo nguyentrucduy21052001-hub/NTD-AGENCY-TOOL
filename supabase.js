@@ -3553,7 +3553,105 @@ export async function supabaseDeleteContactRecord({ contactKey, deletedBy, phone
 
   // Dọn khóa nhận data cũ nếu có
   await supabaseReleaseContactClaim(contactKey).catch(() => {});
+  const editKey = buildContactEditDataKey(contactKey);
+  if (editKey) {
+    await supabaseRequest(
+      `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_EDIT_OWNER)}&data_key=eq.${encodeURIComponent(editKey)}`,
+      { method: 'DELETE' }
+    ).catch(() => {});
+  }
   return { ok: true, deleted: payload };
+}
+
+// ─── MODULE DANH BẠ: ĐỒNG BỘ CHỈNH SỬA DATA & CẬP NHẬT TÌNH TRẠNG ────────────
+
+export const CONTACT_EDIT_OWNER = '__global_contact_edit__';
+
+export function buildContactEditDataKey(contactKey) {
+  const clean = String(contactKey || '').trim().replace(/\s+/g, '_').slice(0, 140);
+  return clean ? `edit_${clean}` : '';
+}
+
+export async function supabaseListContactEdits() {
+  if (!(await isSupabaseConfigured())) return {};
+  try {
+    const rows = await supabaseFetchAllPaged(
+      `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_EDIT_OWNER)}&select=data_key,payload,updated_at&order=updated_at.desc`,
+      { pageSize: 1000, maxPages: 15, timeout: 10000 }
+    );
+    const map = {};
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        const p = row?.payload;
+        if (!p || typeof p !== 'object') continue;
+        const cKey = String(p.contactKey || String(row?.data_key || '').replace(/^edit_/, '')).trim();
+        if (cKey) {
+          map[cKey] = {
+            contactKey: cKey,
+            name: String(p.name || ''),
+            phone: String(p.phone || ''),
+            address: String(p.address || ''),
+            fanpage: String(p.fanpage || ''),
+            note: String(p.note || ''),
+            leadStatus: String(p.leadStatus || ''),
+            editedBy: String(p.editedBy || ''),
+            editedAt: p.editedAt || row?.updated_at || new Date().toISOString()
+          };
+        }
+      }
+    }
+    return map;
+  } catch (err) {
+    console.warn('[Supabase] Lỗi tải danh sách chỉnh sửa data:', err?.message || err);
+    return {};
+  }
+}
+
+export async function supabaseSaveContactEdit({
+  contactKey,
+  editedBy,
+  name = '',
+  phone = '',
+  address = '',
+  fanpage = '',
+  note = '',
+  leadStatus = ''
+}) {
+  const dataKey = buildContactEditDataKey(contactKey);
+  const actor = String(editedBy || '').trim();
+  if (!dataKey || !actor) {
+    throw new Error('Thiếu mã liên hệ hoặc tên tài khoản chỉnh sửa.');
+  }
+  if (!(await isSupabaseConfigured())) {
+    throw new Error('Chưa kết nối cơ sở dữ liệu Supabase để lưu chỉnh sửa.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const payload = {
+    contactKey: String(contactKey),
+    name: String(name || '').trim(),
+    phone: String(phone || '').trim(),
+    address: String(address || '').trim(),
+    fanpage: String(fanpage || '').trim(),
+    note: String(note || '').trim(),
+    leadStatus: String(leadStatus || '').trim(),
+    editedBy: actor,
+    editedAt: nowIso
+  };
+
+  await supabaseRequest(`ntd_workspaces?on_conflict=${encodeURIComponent('owner_username,data_key')}`, {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+    body: JSON.stringify({
+      owner_username: CONTACT_EDIT_OWNER,
+      data_key: dataKey,
+      payload,
+      item_count: 1,
+      updated_at: nowIso
+    })
+  });
+
+  return { ok: true, edit: payload };
 }
 
 // ─── MODULE REMOTE CONTROL: DEVICES, REMOTE TASKS & TASK LOGS ─────────────────

@@ -11,7 +11,10 @@ import {
   filterContacts,
   isSameOwnerAccount,
   filterContactsByPermission,
+  canEditContact,
   canDeleteContact,
+  applyContactEdits,
+  getContactStatusMeta,
   filterDeletedContacts,
   buildContactsGvizUrl,
   getContactAgeDays,
@@ -171,4 +174,52 @@ __cb({"version":"0.6","status":"ok","sig":"3","table":{"cols":[{"id":"A","label"
 
   assert.equal(filterContacts(parsed.contacts, { query: 'xây nhà xong' }).length, 1);
   assert.equal(filterContacts(parsed.contacts, { query: 'không khớp' }).length, 0);
+});
+
+test('canEditContact, applyContactEdits, status metadata, and status filtering work accurately', () => {
+  const { contacts } = parseGvizResponseText(SAMPLE_GVIZ);
+  const claimsMap = {
+    [contacts[0].key]: {
+      contactKey: contacts[0].key,
+      claimedBy: 'dng_rinnd2',
+      claimedAt: '2026-12-16T01:00:00Z'
+    }
+  };
+
+  // Admin can edit all; Member can edit own-entered or claimed data, not unrelated data
+  assert.equal(canEditContact(contacts[0], { username: 'dng_duynt121', isAdmin: true }, claimsMap[contacts[0].key]), true);
+  assert.equal(canEditContact(contacts[0], { username: 'rinnd2', isAdmin: false }, claimsMap[contacts[0].key]), true);
+  assert.equal(canEditContact(contacts[0], { username: 'dng_other', isAdmin: false }, claimsMap[contacts[0].key]), false);
+  assert.equal(canEditContact(contacts[1], { username: 'rinnd2', isAdmin: false }, null), true);
+
+  const edited = applyContactEdits(contacts, {
+    [contacts[0].key]: {
+      name: 'Nguyễn Trúc Duy',
+      phone: '+84 988 111 222',
+      address: '100 Lê Lợi, TP. Đà Nẵng',
+      fanpage: 'FPT Telecom - CN Đà Nẵng',
+      note: 'Đã gọi tư vấn gói Sky',
+      leadStatus: 'Hẹn lịch lắp đặt',
+      editedBy: 'dng_rinnd2',
+      editedAt: '2026-12-16T02:00:00Z'
+    }
+  });
+
+  assert.equal(edited[0].name, 'Nguyễn Trúc Duy');
+  assert.equal(edited[0].phone, '0988111222');
+  assert.equal(edited[0].carrier, 'Viettel');
+  assert.equal(edited[0].province, 'Đà Nẵng');
+  assert.equal(edited[0].fanpage, 'FPT Telecom - CN Đà Nẵng');
+  assert.equal(edited[0].note, 'Đã gọi tư vấn gói Sky');
+  assert.equal(edited[0].leadStatus, 'Hẹn lịch lắp đặt');
+  assert.equal(edited[1].leadStatus, '');
+
+  const sum = buildContactsSummary(edited, '2026-12-16', claimsMap);
+  assert.equal(sum.statusCounts['Hẹn lịch lắp đặt'], 1);
+
+  assert.equal(filterContacts(edited, { leadStatus: 'Hẹn lịch lắp đặt' }, claimsMap).length, 1);
+  assert.equal(filterContacts(edited, { leadStatus: '__unset__' }, claimsMap).length, 1);
+  assert.equal(filterContacts(edited, { query: 'hẹn lịch' }, claimsMap).length, 1);
+  assert.equal(getContactStatusMeta('Đã chốt đơn').tone, 'won');
+  assert.equal(getContactStatusMeta('').tone, 'unset');
 });

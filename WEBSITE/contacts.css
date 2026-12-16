@@ -769,6 +769,43 @@ html.ntd-dark-theme .ct-note-row { color: #6ee7b7; }
   word-break: break-word;
 }
 
+.ct-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 7px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  font-weight: 800;
+  border: 1px solid var(--ct-border);
+  background: var(--ct-surface-2);
+  color: var(--ct-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ct-status-pill.clickable { cursor: pointer; }
+.ct-status-pill.clickable:hover { filter: brightness(1.08); }
+.ct-status-pill.tone-new { background: rgba(59, 130, 246, 0.14); border-color: rgba(59, 130, 246, 0.35); color: #2563eb; }
+.ct-status-pill.tone-consulting { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.38); color: #d97706; }
+.ct-status-pill.tone-zalo { background: rgba(6, 182, 212, 0.14); border-color: rgba(6, 182, 212, 0.38); color: #0891b2; }
+.ct-status-pill.tone-scheduled { background: rgba(139, 92, 246, 0.15); border-color: rgba(139, 92, 246, 0.4); color: #7c3aed; }
+.ct-status-pill.tone-won { background: rgba(16, 185, 129, 0.16); border-color: rgba(16, 185, 129, 0.45); color: #059669; }
+.ct-status-pill.tone-later { background: rgba(100, 116, 139, 0.14); border-color: rgba(100, 116, 139, 0.36); color: #475569; }
+.ct-status-pill.tone-unreachable { background: rgba(249, 115, 22, 0.14); border-color: rgba(249, 115, 22, 0.38); color: #ea580c; }
+.ct-status-pill.tone-lost { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.38); color: #dc2626; }
+.ct-status-pill.tone-custom { background: rgba(14, 165, 233, 0.14); border-color: rgba(14, 165, 233, 0.38); color: #0284c7; }
+html.ntd-dark-theme .ct-status-pill.tone-new { color: #93c5fd; }
+html.ntd-dark-theme .ct-status-pill.tone-consulting { color: #fbbf24; }
+html.ntd-dark-theme .ct-status-pill.tone-zalo { color: #22d3ee; }
+html.ntd-dark-theme .ct-status-pill.tone-scheduled { color: #c4b5fd; }
+html.ntd-dark-theme .ct-status-pill.tone-won { color: #34d399; }
+html.ntd-dark-theme .ct-status-pill.tone-later { color: #cbd5e1; }
+html.ntd-dark-theme .ct-status-pill.tone-unreachable { color: #fdba74; }
+html.ntd-dark-theme .ct-status-pill.tone-lost { color: #fca5a5; }
+html.ntd-dark-theme .ct-status-pill.tone-custom { color: #7dd3fc; }
+
 .ct-card-meta {
   display: flex;
   align-items: center;
@@ -841,6 +878,16 @@ html.ntd-dark-theme .ct-act-link.call { color: #34d399; }
   cursor: wait;
 }
 html.ntd-dark-theme .ct-act-link.danger { color: #f87171; }
+.ct-act-link.edit {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.38);
+  color: #d97706;
+}
+.ct-act-link.edit:hover {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(245, 158, 11, 0.65);
+}
+html.ntd-dark-theme .ct-act-link.edit { color: #fbbf24; }
 
 /* ── CRM Table View ── */
 .ct-table-wrap {
@@ -951,6 +998,53 @@ html.ntd-dark-theme .ct-act-link.danger { color: #f87171; }
   font-weight: 700;
   margin-top: 2px;
   word-break: break-word;
+}
+
+/* ── Edit Contact Modal ── */
+.ct-edit-modal { max-width: 580px; max-height: 92vh; overflow-y: auto; }
+.ct-edit-form { display: grid; gap: 12px; }
+.ct-edit-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 560px) { .ct-edit-row-2 { grid-template-columns: 1fr; } }
+.ct-edit-field { display: grid; gap: 5px; }
+.ct-edit-field label {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ct-muted);
+}
+.ct-edit-field .ct-input {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--ct-border);
+  background: var(--ct-surface-2);
+  color: var(--ct-text);
+  font-size: 13px;
+  font-family: inherit;
+}
+.ct-edit-textarea { resize: vertical; line-height: 1.4; }
+.ct-edit-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ct-edit-pill {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ct-border);
+  background: var(--ct-surface-2);
+  color: var(--ct-text);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all .14s ease;
+}
+.ct-edit-pill:hover { border-color: rgba(59, 130, 246, 0.5); }
+.ct-edit-pill.active {
+  background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
+  border-color: transparent;
+  color: #ffffff;
 }
 
 /* ── Toast ── */

@@ -12,29 +12,37 @@ import {
   supabaseClaimContact,
   supabaseReleaseContactClaim,
   supabaseListDeletedContacts,
-  supabaseDeleteContactRecord
-} from './supabase.js?v=20261214_2130';
+  supabaseDeleteContactRecord,
+  supabaseListContactEdits,
+  supabaseSaveContactEdit
+} from './supabase.js?v=20261216_0930';
 import {
   CONTACTS_SHEET_ID,
   CONTACTS_SHEET_GID,
   CONTACT_OVERDUE_DAYS,
+  CONTACT_LEAD_STATUSES,
   buildContactsGvizUrl,
+  normalizeContactPhone,
   normalizeGvizPayload,
   parseGvizResponseText,
   getContactAgeDays,
   isContactOverdue,
+  getContactStatusMeta,
   buildContactsSummary,
   filterContacts,
   filterContactsByPermission,
   filterDeletedContacts,
+  applyContactEdits,
+  canEditContact,
   canDeleteContact
-} from './contacts_helper.js?v=20261215_1720';
+} from './contacts_helper.js?v=20261216_0930';
 
 const $ = id => document.getElementById(id);
 
 const CACHE_STORAGE_KEY = 'ntd_contacts_sheet_cache_v1';
 const CLAIMS_CACHE_KEY = 'ntd_contacts_claims_cache_v1';
 const DELETED_CACHE_KEY = 'ntd_contacts_deleted_cache_v1';
+const EDITS_CACHE_KEY = 'ntd_contacts_edits_cache_v1';
 const POLL_INTERVAL_MS = 8000;
 
 let runtimeLicense = null;
@@ -66,8 +74,10 @@ const AVATAR_PALETTES = [
 let allContacts = [];
 let claimsMap = {};
 let deletedMap = {};
+let editsMap = {};
 let claimingKeys = new Set();
 let deletingKeys = new Set();
+let isSavingEdit = false;
 let lastSig = '';
 let lastSyncAt = 0;
 let selectedContributor = 'all';
@@ -78,7 +88,8 @@ let toastTimer = null;
 
 function getVisibleContacts() {
   const activeOnly = filterDeletedContacts(allContacts, deletedMap);
-  return filterContactsByPermission(activeOnly, resolveActiveActor());
+  const edited = applyContactEdits(activeOnly, editsMap);
+  return filterContactsByPermission(edited, resolveActiveActor());
 }
 
 function hashColor(str) {
@@ -250,6 +261,22 @@ function loadClaimsCache() {
   }
 }
 
+function saveEditsCache(map) {
+  try {
+    localStorage.setItem(EDITS_CACHE_KEY, JSON.stringify(map || {}));
+  } catch (_) {}
+}
+
+function loadEditsCache() {
+  try {
+    const raw = localStorage.getItem(EDITS_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
 function formatClaimTime(isoStr) {
   if (!isoStr) return '';
   try {
@@ -378,12 +405,162 @@ async function handleDeleteContact(contactKey) {
   }
 }
 
+function openEditModal(contact) {
+  if (!contact) return;
+  const actor = resolveActiveActor();
+  const claim = claimsMap[contact.key];
+  if (!canEditContact(contact, actor, claim)) {
+    showToast('⛔ Bạn chỉ có quyền chỉnh sửa data do mình nhập hoặc đã nhận!');
+    return;
+  }
+
+  const modal = $('ctEditModal');
+  if (!modal) return;
+
+  if ($('ctEditModalSub')) {
+    $('ctEditModalSub').textContent = `STT #${contact.stt} • Nhập bởi ${contact.enteredBy}${claim?.claimedBy ? ` • Đã nhận: ${claim.claimedBy}` : ''}`;
+  }
+  if ($('ctEditKeyInput')) $('ctEditKeyInput').value = contact.key;
+  if ($('ctEditStatusInput')) $('ctEditStatusInput').value = contact.leadStatus || '';
+  if ($('ctEditNameInput')) $('ctEditNameInput').value = contact.name || '';
+  if ($('ctEditPhoneInput')) $('ctEditPhoneInput').value = contact.phone || contact.rawPhone || '';
+  if ($('ctEditFanpageInput')) $('ctEditFanpageInput').value = contact.fanpage || '';
+  if ($('ctEditAddressInput')) $('ctEditAddressInput').value = contact.address || '';
+  if ($('ctEditNoteInput')) $('ctEditNoteInput').value = contact.note || '';
+
+  const pillsWrap = $('ctEditStatusPills');
+  if (pillsWrap) {
+    const syncPillsActive = (val) => {
+      const clean = String(val || '').trim().toLowerCase();
+      pillsWrap.querySelectorAll('.ct-edit-pill').forEach(btn => {
+        const pv = String(btn.getAttribute('data-status-val') || '').trim().toLowerCase();
+        btn.classList.toggle('active', Boolean(clean && pv === clean));
+      });
+    };
+    pillsWrap.innerHTML = CONTACT_LEAD_STATUSES.map(s => `
+      <button type="button" class="ct-edit-pill" data-status-val="${escapeHtml(s.value)}">${escapeHtml(s.label)}</button>
+    `).join('');
+    syncPillsActive(contact.leadStatus || '');
+    pillsWrap.querySelectorAll('.ct-edit-pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const v = btn.getAttribute('data-status-val') || '';
+        if ($('ctEditStatusInput')) $('ctEditStatusInput').value = v;
+        syncPillsActive(v);
+      });
+    });
+    const statusInputEl = $('ctEditStatusInput');
+    if (statusInputEl) {
+      statusInputEl.oninput = (e) => syncPillsActive(e.target.value);
+    }
+  }
+
+  modal.classList.add('open');
+}
+
+async function handleSaveContactEdit(event) {
+  event.preventDefault();
+  if (isSavingEdit) return;
+  const contactKey = $('ctEditKeyInput')?.value || '';
+  const contact = getVisibleContacts().find(c => c.key === contactKey);
+  if (!contact) return;
+
+  const actor = resolveActiveActor();
+  const claim = claimsMap[contactKey];
+  if (!canEditContact(contact, actor, claim)) {
+    showToast('⛔ Bạn không có quyền chỉnh sửa data này.');
+    return;
+  }
+
+  const name = ($('ctEditNameInput')?.value || '').trim();
+  const rawPhone = ($('ctEditPhoneInput')?.value || '').trim();
+  const phone = normalizeContactPhone(rawPhone);
+  const fanpage = ($('ctEditFanpageInput')?.value || '').trim();
+  const address = ($('ctEditAddressInput')?.value || '').trim();
+  const note = ($('ctEditNoteInput')?.value || '').trim();
+  const leadStatus = ($('ctEditStatusInput')?.value || '').trim();
+
+  if (!name) {
+    showToast('⚠️ Họ và tên không được để trống.');
+    return;
+  }
+  if (!phone) {
+    showToast('⚠️ Số điện thoại không hợp lệ.');
+    return;
+  }
+
+  const saveBtn = $('ctEditSaveBtn');
+  const origLabel = saveBtn ? saveBtn.textContent : '';
+  isSavingEdit = true;
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = '⏳ Đang lưu...';
+  }
+
+  try {
+    const res = await supabaseSaveContactEdit({
+      contactKey,
+      editedBy: actor.username || 'admin',
+      name,
+      phone,
+      address,
+      fanpage,
+      note,
+      leadStatus
+    });
+
+    if (res?.edit) {
+      editsMap[contactKey] = res.edit;
+      saveEditsCache(editsMap);
+    }
+
+    $('ctEditModal')?.classList.remove('open');
+    renderAll();
+
+    if ($('ctDetailModal')?.classList.contains('open')) {
+      const updated = getVisibleContacts().find(c => c.key === contactKey);
+      if (updated) openDetailModal(updated);
+    }
+
+    showToast(`✅ Đã cập nhật data${leadStatus ? ` · "${leadStatus}"` : ''} cho "${name}".`);
+
+    // Best-effort đồng bộ cập nhật về Google Sheet (khi Apps Script đã triển khai action update)
+    fetch(CONTACTS_SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      credentials: 'omit',
+      body: JSON.stringify({
+        action: 'update',
+        actorUsername: actor.username || '',
+        contactKey,
+        batchId: contact.batchId || '',
+        oldPhone: contact.phone || contact.rawPhone || '',
+        oldName: contact.name || '',
+        name,
+        phone,
+        address,
+        fanpage,
+        note,
+        leadStatus
+      })
+    }).catch(() => {});
+  } catch (err) {
+    showToast(`⚠️ Lỗi lưu chỉnh sửa: ${err?.message || err}`);
+  } finally {
+    isSavingEdit = false;
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = origLabel;
+    }
+  }
+}
+
 function getCurrentFilters() {
   const { username, isAdmin } = resolveActiveActor();
   return {
     query: $('ctSearchInput')?.value || '',
     contributor: isAdmin ? selectedContributor : 'all',
     claimStatus: $('ctClaimFilter')?.value || 'all',
+    leadStatus: $('ctStatusFilter')?.value || 'all',
     currentUser: username,
     fanpage: $('ctFanpageFilter')?.value || 'all',
     province: $('ctProvinceFilter')?.value || 'all',
@@ -456,6 +633,23 @@ function renderFilterOptions(summary, visibleContacts) {
     carrierSel.innerHTML = `<option value="all">📶 Tất cả nhà mạng</option>` +
       carriers.map(cr => `<option value="${escapeHtml(cr)}">${escapeHtml(cr)}</option>`).join('');
     carrierSel.value = carriers.includes(prev) ? prev : 'all';
+  }
+
+  const statusSel = $('ctStatusFilter');
+  if (statusSel) {
+    const prev = statusSel.value || 'all';
+    const statusMap = summary.statusCounts || {};
+    const allKnown = Array.from(new Set([
+      ...CONTACT_LEAD_STATUSES.map(s => s.value),
+      ...Object.keys(statusMap)
+    ])).filter(s => statusMap[s] > 0);
+    const unsetCount = visibleContacts.filter(c => !c.leadStatus).length;
+    statusSel.innerHTML =
+      `<option value="all">🔖 Tất cả tình trạng</option>` +
+      `<option value="__unset__">⬜ Chưa cập nhật (${unsetCount})</option>` +
+      allKnown.map(st => `<option value="${escapeHtml(st)}">${escapeHtml(getContactStatusMeta(st).label)} (${statusMap[st]})</option>`).join('');
+    const valid = prev === 'all' || prev === '__unset__' || allKnown.includes(prev);
+    statusSel.value = valid ? prev : 'all';
   }
 }
 
@@ -541,12 +735,16 @@ function openDetailModal(contact) {
         </div>
       </div>
       <div class="ct-detail-item">
+        <div class="ct-detail-lbl">Tình trạng chăm sóc</div>
+        <div class="ct-detail-val"><span class="ct-status-pill tone-${escapeHtml(getContactStatusMeta(contact.leadStatus).tone)}" style="width:auto;display:inline-flex">${escapeHtml(getContactStatusMeta(contact.leadStatus).label)}</span></div>
+      </div>
+      <div class="ct-detail-item">
         <div class="ct-detail-lbl">Ghi chú</div>
         <div class="ct-detail-val" style="color:#34d399;font-weight:600">${escapeHtml(contact.note || 'Chưa có ghi chú')}</div>
       </div>
       <div class="ct-detail-item">
         <div class="ct-detail-lbl">Ngày nhập</div>
-        <div class="ct-detail-val">${escapeHtml(contact.dateDisplay || contact.rawDateNote || '--')}</div>
+        <div class="ct-detail-val">${escapeHtml(contact.dateDisplay || contact.rawDateNote || '--')}${contact.editedBy ? ` · <span style="color:#fbbf24;font-size:12px">Đã sửa bởi ${escapeHtml(contact.editedBy)}</span>` : ''}</div>
         ${overdue ? `<div class="ct-overdue-modal-alert">🔴 Đã cập nhật ${ageDays} ngày trước (quá ${CONTACT_OVERDUE_DAYS} ngày) — Cần kiểm tra và đưa ra phương án giải quyết.</div>` : ''}
       </div>
       <div class="ct-detail-item">
@@ -564,9 +762,11 @@ function openDetailModal(contact) {
   if ($('ctModalActions')) {
     const cleanPhone = contact.phone || '';
     const actor = resolveActiveActor();
+    const allowEdit = canEditContact(contact, actor, claim);
     const allowDelete = canDeleteContact(contact, actor);
     const isDeleting = deletingKeys.has(contact.key);
     $('ctModalActions').innerHTML = `
+      ${allowEdit ? `<button type="button" class="ct-act-link edit" id="ctModalEditBtn">✏️ Sửa / Tình trạng</button>` : ''}
       ${cleanPhone ? `<a class="ct-act-link zalo" href="https://zalo.me/${encodeURIComponent(cleanPhone)}" target="_blank" rel="noopener">💬 Nhắn Zalo</a>` : ''}
       ${cleanPhone ? `<a class="ct-act-link call" href="tel:${encodeURIComponent(cleanPhone)}">📞 Gọi ngay</a>` : ''}
       <button type="button" class="ct-act-link" id="ctModalCopyPhoneBtn">📋 Copy SĐT</button>
@@ -574,6 +774,7 @@ function openDetailModal(contact) {
       ${(isAdmin && claim?.claimedBy) ? `<button type="button" class="ct-act-link" id="ctModalUnlockClaimBtn" style="color:#f59e0b;border-color:rgba(245,158,11,0.4)">🔓 Mở khóa (Admin)</button>` : ''}
       ${allowDelete ? `<button type="button" class="ct-act-link danger" id="ctModalDeleteBtn" ${isDeleting ? 'disabled' : ''}>${isDeleting ? '⏳ Đang xóa...' : '🗑️ Xóa data'}</button>` : ''}
     `;
+    $('ctModalEditBtn')?.addEventListener('click', () => openEditModal(contact));
     $('ctModalCopyPhoneBtn')?.addEventListener('click', async () => {
       if (await copyText(contact.phone || contact.rawPhone)) {
         showToast(`✅ Đã copy SĐT: ${contact.phone || contact.rawPhone}`);
@@ -640,8 +841,10 @@ function renderContactsList(list, todayIso) {
     const overdueClass = isOverdue ? 'ct-overdue' : '';
     const cleanPhone = c.phone || '';
     const shortDate = c.dateDisplay ? c.dateDisplay.slice(0, 5) : '--';
+    const allowEdit = canEditContact(c, actor, claim);
     const allowDelete = canDeleteContact(c, actor);
     const isDeleting = deletingKeys.has(c.key);
+    const statusMeta = getContactStatusMeta(c.leadStatus);
     return `
       <article class="ct-card ${flashClass} ${claimedClass} ${overdueClass}" data-key="${escapeHtml(c.key)}">
         <div class="ct-card-top">
@@ -676,6 +879,10 @@ function renderContactsList(list, todayIso) {
           </div>
         ` : ''}
 
+        ${c.leadStatus ? `
+          <div class="ct-status-pill tone-${escapeHtml(statusMeta.tone)} ${allowEdit ? 'clickable' : ''}" ${allowEdit ? `data-edit-key="${escapeHtml(c.key)}" title="Bấm để chỉnh sửa / cập nhật tình trạng"` : `title="${escapeHtml(c.leadStatus)}"`}>${escapeHtml(statusMeta.label)}</div>
+        ` : ''}
+
         ${c.note ? `
           <div class="ct-note-row" title="Ghi chú: ${escapeHtml(c.note)}">
             <span>📝</span>
@@ -693,6 +900,7 @@ function renderContactsList(list, todayIso) {
         <div class="ct-card-actions">
           ${cleanPhone ? `<a class="ct-act-link zalo" href="https://zalo.me/${encodeURIComponent(cleanPhone)}" target="_blank" rel="noopener" title="Nhắn Zalo">💬 Zalo</a>` : ''}
           ${cleanPhone ? `<a class="ct-act-link call" href="tel:${encodeURIComponent(cleanPhone)}" title="Gọi ngay" style="flex:0 0 auto">📞</a>` : ''}
+          ${allowEdit ? `<button type="button" class="ct-act-link edit" data-edit-key="${escapeHtml(c.key)}" title="Chỉnh sửa data / Cập nhật tình trạng" style="flex:0 0 auto">✏️</button>` : ''}
           <button type="button" class="ct-act-link" data-detail-key="${escapeHtml(c.key)}" title="Xem chi tiết" style="flex:0 0 auto">👁️</button>
           ${allowDelete ? `<button type="button" class="ct-act-link danger" data-delete-key="${escapeHtml(c.key)}" title="Xóa data này" ${isDeleting ? 'disabled' : ''} style="flex:0 0 auto">${isDeleting ? '⏳' : '🗑️'}</button>` : ''}
         </div>
@@ -720,6 +928,14 @@ function renderContactsList(list, todayIso) {
           btn.textContent = old;
         }, 1500);
       }
+    });
+  });
+
+  cardsEl.querySelectorAll('[data-edit-key]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-edit-key');
+      const contact = getVisibleContacts().find(x => x.key === key);
+      if (contact) openEditModal(contact);
     });
   });
 
@@ -785,16 +1001,19 @@ async function syncContactsFromSheet({ manual = false } = {}) {
     const prevVisibleKeys = new Set(getVisibleContacts().map(c => c.key));
     const prevClaimsSig = JSON.stringify(claimsMap);
     const prevDeletedSig = JSON.stringify(deletedMap);
-    const [sheetResult, remoteClaims, remoteDeleted] = await Promise.all([
+    const prevEditsSig = JSON.stringify(editsMap);
+    const [sheetResult, remoteClaims, remoteDeleted, remoteEdits] = await Promise.all([
       fetchGoogleSheetContacts(),
       supabaseListContactClaims().catch(() => null),
-      supabaseListDeletedContacts().catch(() => null)
+      supabaseListDeletedContacts().catch(() => null),
+      supabaseListContactEdits().catch(() => null)
     ]);
     const { sig, contacts } = sheetResult;
     const isInitialLoad = allContacts.length === 0 && prevVisibleKeys.size === 0;
     const sheetChanged = sig !== lastSig || contacts.length !== allContacts.length;
     const claimsChanged = remoteClaims !== null && JSON.stringify(remoteClaims) !== prevClaimsSig;
     const deletedChanged = remoteDeleted !== null && JSON.stringify(remoteDeleted) !== prevDeletedSig;
+    const editsChanged = remoteEdits !== null && JSON.stringify(remoteEdits) !== prevEditsSig;
 
     if (remoteClaims !== null) {
       claimsMap = remoteClaims;
@@ -804,10 +1023,17 @@ async function syncContactsFromSheet({ manual = false } = {}) {
       deletedMap = remoteDeleted;
       saveDeletedCache(deletedMap);
     }
+    if (remoteEdits !== null) {
+      editsMap = remoteEdits;
+      saveEditsCache(editsMap);
+    }
 
-    if (sheetChanged || claimsChanged || deletedChanged) {
+    if (sheetChanged || claimsChanged || deletedChanged || editsChanged) {
       const actor = resolveActiveActor();
-      const nextVisible = filterContactsByPermission(filterDeletedContacts(contacts, deletedMap), actor);
+      const nextVisible = filterContactsByPermission(
+        applyContactEdits(filterDeletedContacts(contacts, deletedMap), editsMap),
+        actor
+      );
       if (!isInitialLoad && (sheetChanged || deletedChanged)) {
         const added = nextVisible.filter(c => !prevVisibleKeys.has(c.key));
         if (added.length > 0) {
@@ -849,7 +1075,7 @@ function startAutoPolling() {
 function bindEvents() {
   $('ctRefreshNowBtn')?.addEventListener('click', () => syncContactsFromSheet({ manual: true }));
 
-  ['ctSearchInput', 'ctClaimFilter', 'ctFanpageFilter', 'ctProvinceFilter', 'ctCarrierFilter', 'ctSortSelect', 'ctDateFrom', 'ctDateTo'].forEach(id => {
+  ['ctSearchInput', 'ctClaimFilter', 'ctStatusFilter', 'ctFanpageFilter', 'ctProvinceFilter', 'ctCarrierFilter', 'ctSortSelect', 'ctDateFrom', 'ctDateTo'].forEach(id => {
     const el = $(id);
     if (!el) return;
     el.addEventListener(id === 'ctSearchInput' ? 'input' : 'change', renderAll);
@@ -859,6 +1085,7 @@ function bindEvents() {
     selectedContributor = 'all';
     if ($('ctSearchInput')) $('ctSearchInput').value = '';
     if ($('ctClaimFilter')) $('ctClaimFilter').value = 'all';
+    if ($('ctStatusFilter')) $('ctStatusFilter').value = 'all';
     if ($('ctFanpageFilter')) $('ctFanpageFilter').value = 'all';
     if ($('ctProvinceFilter')) $('ctProvinceFilter').value = 'all';
     if ($('ctCarrierFilter')) $('ctCarrierFilter').value = 'all';
@@ -886,7 +1113,7 @@ function bindEvents() {
       showToast('⚠️ Không có dữ liệu để xuất Excel.');
       return;
     }
-    const headers = ['STT', 'Họ và tên', 'Số điện thoại', 'Nhà mạng', 'Địa chỉ', 'Khu vực', 'Fanpage', 'Ghi chú', 'Người nhận data', 'Thời gian nhận', 'Người nhập', 'Ngày nhập', 'Mã lần lưu'];
+    const headers = ['STT', 'Họ và tên', 'Số điện thoại', 'Nhà mạng', 'Địa chỉ', 'Khu vực', 'Fanpage', 'Tình trạng', 'Ghi chú', 'Người nhận data', 'Thời gian nhận', 'Người nhập', 'Ngày nhập', 'Mã lần lưu'];
     const rows = list.map(c => {
       const cl = claimsMap[c.key];
       return [
@@ -897,6 +1124,7 @@ function bindEvents() {
         c.address,
         c.province,
         c.fanpage || '',
+        c.leadStatus || '',
         c.note || '',
         cl?.claimedBy || 'Chưa nhận',
         cl?.claimedAt ? formatClaimTime(cl.claimedAt) : '',
@@ -915,6 +1143,13 @@ function bindEvents() {
     if (e.target === $('ctDetailModal')) $('ctDetailModal').classList.remove('open');
   });
 
+  $('ctEditCloseBtn')?.addEventListener('click', () => $('ctEditModal')?.classList.remove('open'));
+  $('ctEditCancelBtn')?.addEventListener('click', () => $('ctEditModal')?.classList.remove('open'));
+  $('ctEditModal')?.addEventListener('click', (e) => {
+    if (e.target === $('ctEditModal')) $('ctEditModal').classList.remove('open');
+  });
+  $('ctEditForm')?.addEventListener('submit', handleSaveContactEdit);
+
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       syncContactsFromSheet({ manual: false });
@@ -930,6 +1165,7 @@ function bindEvents() {
 (() => {
   claimsMap = loadClaimsCache();
   deletedMap = loadDeletedCache();
+  editsMap = loadEditsCache();
   const cached = loadContactsCache();
   if (cached) {
     allContacts = filterDeletedContacts(cached.contacts, deletedMap);
