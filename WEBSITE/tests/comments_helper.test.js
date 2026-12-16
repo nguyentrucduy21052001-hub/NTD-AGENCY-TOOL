@@ -14,11 +14,11 @@ import {
 test('buildFacebookActivityGroupPostsUrl builds GROUPPOSTS activity log URL matching workflow', () => {
   assert.equal(
     buildFacebookActivityGroupPostsUrl('100015892123822'),
-    'https://www.facebook.com/100015892123822/allactivity/?activity_history=false&category_key=GROUPPOSTS&manage_mode=false&should_load_landing_page=true'
+    'https://www.facebook.com/100015892123822/allactivity/?activity_history=false&category_key=GROUPPOSTS&manage_mode=false'
   );
   assert.equal(
     buildFacebookActivityGroupPostsUrl(''),
-    'https://www.facebook.com/me/allactivity/?activity_history=false&category_key=GROUPPOSTS&manage_mode=false&should_load_landing_page=true'
+    'https://www.facebook.com/me/allactivity/?activity_history=false&category_key=GROUPPOSTS&manage_mode=false'
   );
 });
 

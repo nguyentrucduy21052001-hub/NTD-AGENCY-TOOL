@@ -52,7 +52,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261216_1200';
+const WORKER_VERSION = '20261216_1510';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -4560,6 +4560,68 @@ function broadcastPostCommentEvent(payload) {
   } catch (_) {}
 }
 
+function openActivityGroupPostsSectionDomScript() {
+  try {
+    const visible = el => {
+      if (!el || !el.isConnected) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 12 && r.height > 12;
+    };
+    const main = document.querySelector('[role="main"]') || document.body;
+    const mainText = (main?.innerText || '').replace(/\s+/g, ' ');
+
+    // Kiểm tra đã ở trong danh sách "Bài viết và bình luận trong nhóm" hay chưa (có link permalink nhóm hoặc dòng "đã đăng trong")
+    const hasPostLinks = Boolean(main.querySelector('a[href*="/groups/"][href*="/permalink/"], a[href*="/groups/"][href*="/posts/"], a[href*="story_fbid="]'));
+    const hasPostVerb = /(?:đã đăng(?:\s+(?:một\s+)?(?:bài viết|ảnh|video|liên kết))?\s+trong|posted in|không có hoạt động nào|no activity to show)/i.test(mainText);
+    const hasMenuLandingCards = /video trực tiếp của bạn|video bạn đã tìm kiếm|your live videos|videos you've watched/i.test(mainText);
+
+    if ((hasPostLinks || hasPostVerb) && !hasMenuLandingCards) {
+      return { ready: true, clicked: false };
+    }
+
+    const GROUP_POSTS_ITEM_RE = /^(?:bài viết và bình luận trong nhóm|posts and comments in groups|group posts and comments|your posts in groups)$/i;
+    const isMatchLabel = (el) => {
+      const t = (el.innerText || el.textContent || el.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim();
+      return Boolean(t && t.length <= 75 && GROUP_POSTS_ITEM_RE.test(t));
+    };
+
+    // Ưu tiên tìm và bấm thẳng mục "Bài viết và bình luận trong nhóm" ở khung giữa ([role="main"]), rồi tới menu trái
+    const searchScopes = [main, document];
+    for (const scope of searchScopes) {
+      const candidates = [...scope.querySelectorAll('a, [role="link"], [role="button"], [tabindex="0"], span, div')]
+        .filter(el => visible(el) && isMatchLabel(el));
+
+      // Sắp xếp ưu tiên thẻ a / role=button / role=link gần nhất với phần tử tương tác
+      for (const el of candidates) {
+        const clickable = el.closest('a, [role="link"], [role="button"], button, [tabindex="0"]') || el;
+        if (!visible(clickable)) continue;
+        clickable.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        clickable.click();
+        return { ready: false, clicked: true, label: (el.innerText || '').trim() };
+      }
+    }
+
+    // Nếu menu bên trái đang thu gọn mục "Hoạt động của bạn trên Facebook" -> mở rộng ra để tìm "Bài viết và bình luận trong nhóm"
+    const EXPAND_RE = /^(?:hoạt động của bạn trên facebook|nhóm|your facebook activity|groups)$/i;
+    const expandCandidates = [...document.querySelectorAll('[role="button"], button, a, [tabindex="0"]')].filter(el => {
+      if (!visible(el) || el.closest('[role="main"]')) return false;
+      const t = (el.innerText || el.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim();
+      return Boolean(t && t.length <= 60 && EXPAND_RE.test(t));
+    });
+    if (expandCandidates.length > 0) {
+      const target = expandCandidates[expandCandidates.length - 1];
+      target.click();
+      return { ready: false, clicked: true, expanded: true };
+    }
+
+    return { ready: false, clicked: false };
+  } catch (_) {
+    return { ready: false, clicked: false };
+  }
+}
+
 function extractActivityLogGroupPostsDomScript(targetCount = 10, excludeKeys = []) {
   try {
     const excludeSet = new Set(Array.isArray(excludeKeys) ? excludeKeys : []);
@@ -4602,9 +4664,21 @@ function extractActivityLogGroupPostsDomScript(targetCount = 10, excludeKeys = [
       if (!href) continue;
       if (!/\/groups\/[^/]+\/(?:permalink|posts)\/|story_fbid=|multi_permalinks=/i.test(href)) continue;
 
-      const row = a.closest('[role="listitem"], [role="article"], [role="row"]') ||
-        a.parentElement?.parentElement?.parentElement ||
-        a.parentElement;
+      // Leo tối đa 7 cấp cha để gom trọn hàng chứa cả câu "đã đăng trong <Tên nhóm>" lẫn nút "Xem"
+      let row = a.closest('[role="listitem"], [role="article"], [role="row"]');
+      if (!row || !OWNED_RE.test((row.innerText || '').replace(/\s+/g, ' '))) {
+        let cur = a.parentElement;
+        for (let depth = 0; depth < 7 && cur && cur !== main && cur !== document.body; depth++) {
+          const curTxt = (cur.innerText || '').replace(/\s+/g, ' ').trim();
+          if (curTxt.length > 900) break;
+          if (OWNED_RE.test(curTxt) || REJECT_RE.test(curTxt)) {
+            row = cur;
+            break;
+          }
+          cur = cur.parentElement;
+        }
+      }
+      if (!row) row = a.parentElement?.parentElement?.parentElement || a.parentElement;
       const rowText = (row?.innerText || a.innerText || '').replace(/\s+/g, ' ').trim();
       const linkText = (a.innerText || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
 
@@ -4961,6 +5035,23 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
             if (curTab?.url && !curTab.url.includes('allactivity')) {
               await chrome.tabs.update(postCommentCurrentTabId, { url: activityUrl, active: false }).catch(() => {});
               await waitUntilLoaded(2200);
+            }
+          }
+
+          // Nếu Facebook mở vào trang menu tổng "Nhật ký hoạt động", tự động bấm vào "Bài viết và bình luận trong nhóm"
+          for (let navAttempt = 0; navAttempt < 4 && !postCommentStop; navAttempt++) {
+            const navRes = await chrome.scripting.executeScript({
+              target: { tabId: postCommentCurrentTabId },
+              func: openActivityGroupPostsSectionDomScript
+            }).catch(() => []);
+            const st = navRes?.[0]?.result;
+            if (st?.ready) break;
+            if (st?.clicked) {
+              postCommentStatus.currentStep = `Đang mở mục "Bài viết và bình luận trong nhóm" cho "${acc.name}"...`;
+              broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
+              await waitUntilLoaded(2500);
+            } else {
+              await sleepMs(1000);
             }
           }
 

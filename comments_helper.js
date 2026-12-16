@@ -23,7 +23,7 @@ export function spinCommentText(text = '') {
 
 export function buildFacebookActivityGroupPostsUrl(profileId = 'me') {
   const pid = String(profileId || '').trim() || 'me';
-  return `https://www.facebook.com/${encodeURIComponent(pid)}/allactivity/?activity_history=false&category_key=GROUPPOSTS&manage_mode=false&should_load_landing_page=true`;
+  return `https://www.facebook.com/${encodeURIComponent(pid)}/allactivity/?activity_history=false&category_key=GROUPPOSTS&manage_mode=false`;
 }
 
 export function extractGroupPermalinkKey(url = '') {
