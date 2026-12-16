@@ -52,7 +52,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261216_1510';
+const WORKER_VERSION = '20261216_1540';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -4724,12 +4724,18 @@ async function executeCommentOnPostDomScript(commentText = '') {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const visible = el => {
     if (!el || !el.isConnected) return false;
-    const st = getComputedStyle(el);
-    if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 12 && r.height > 12;
+    try {
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 8 && r.height > 8;
+    } catch (_) {
+      return Boolean(el.isConnected);
+    }
   };
   const label = el => ((el.getAttribute?.('aria-label') || '') + ' ' + (el.innerText || el.textContent || '')).replace(/\s+/g, ' ').trim();
+  const norm = s => String(s || '').replace(/\u200B/g, '').replace(/\s+/g, ' ').trim();
+  const readBoxText = el => norm(el?.innerText || el?.textContent || '');
 
   try {
     const bodyTxt = (document.body?.innerText || '').slice(0, 5000);
@@ -4740,12 +4746,16 @@ async function executeCommentOnPostDomScript(commentText = '') {
     if (/bạn tạm thời bị chặn|tạm thời không thể sử dụng tính năng|we limit how often you can|you.?re temporarily restricted|you cannot use this feature|action blocked/i.test(bodyTxt)) {
       return { status: 'blocked', rateLimited: true, note: 'Facebook giới hạn tính năng bình luận / Spam Rate Limit.' };
     }
-    if (/trang này không khả dụng|nội dung này hiện không khả dụng|this content isn't available|đã tắt tính năng bình luận|commenting has been turned off|you can.?t comment|bạn không thể bình luận/i.test(bodyTxt)) {
+    if (/trang này không khả dụng|nội dung này hiện không khả dụng|this content isn't available|đã tắt tính năng bình luận|commenting has been turned off|you can.?t comment|bạn không thể bình luận|chỉ quản trị viên mới có thể bình luận/i.test(bodyTxt)) {
       return { status: 'skipped', note: 'Bài viết đã bị xóa, ẩn hoặc tắt tính năng bình luận.' };
     }
 
     const COMMENT_BOX_RE = /(viết bình luận|bình luận dưới tên|trả lời|write a comment|comment as|reply to|add a comment)/i;
     const MAIN_COMPOSER_RE = /(bạn viết gì đi|bạn đang nghĩ gì|write something|what's on your mind)/i;
+    const targetNorm = norm(commentText).toLowerCase();
+    const targetSnippet = targetNorm.slice(0, Math.min(18, targetNorm.length));
+    const hasSnippet = raw => Boolean(targetSnippet) && raw.toLowerCase().includes(targetSnippet.slice(0, Math.min(10, targetSnippet.length)));
+    const isPlaceholderOnly = raw => !raw || (COMMENT_BOX_RE.test(raw) && !hasSnippet(raw));
 
     const findCommentTextbox = () => {
       const boxes = [...document.querySelectorAll('[role="textbox"][contenteditable="true"], [contenteditable="true"][role="textbox"]')].filter(visible);
@@ -4766,85 +4776,294 @@ async function executeCommentOnPostDomScript(commentText = '') {
       return boxes.find(b => b.closest('form') && !MAIN_COMPOSER_RE.test(b.getAttribute('aria-label') || '')) || null;
     };
 
-    let box = findCommentTextbox();
-    if (!box) {
-      const root = document.querySelector('[role="dialog"]') || document.querySelector('[role="main"]') || document.body;
-      const cmtBtn = [...root.querySelectorAll('[role="button"], button')].filter(visible).find(b => {
-        const t = label(b);
-        return /^(?:bình luận|comment|viết bình luận|write a comment)$/i.test(t) ||
-          /^(?:bình luận|comment)\s*$/i.test((b.innerText || '').trim());
-      });
-      if (cmtBtn) {
-        cmtBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        await sleep(300);
-        cmtBtn.click();
-        await sleep(900);
-        box = findCommentTextbox();
+    let box = null;
+    for (let waitAttempt = 0; waitAttempt < 12; waitAttempt++) {
+      box = findCommentTextbox();
+      if (box) break;
+      if (waitAttempt === 2 || waitAttempt === 6) {
+        const root = document.querySelector('[role="dialog"]') || document.querySelector('[role="main"]') || document.body;
+        const cmtBtn = [...root.querySelectorAll('[role="button"], button')].filter(visible).find(b => {
+          const t = label(b);
+          return /^(?:bình luận|comment|viết bình luận|write a comment)$/i.test(t) ||
+            /^(?:bình luận|comment)\s*$/i.test((b.innerText || '').trim());
+        });
+        if (cmtBtn) {
+          try { cmtBtn.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+          await sleep(250);
+          cmtBtn.click();
+        }
       }
+      await sleep(450);
     }
 
     if (!box) {
       return { status: 'skipped', note: 'Không tìm thấy ô bình luận (Bài viết có thể đã tắt bình luận hoặc bị ẩn).' };
     }
 
-    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    await sleep(350);
-    box.focus();
-    box.click();
-    await sleep(250);
+    const placeCaret = () => {
+      try {
+        box.focus();
+        box.click();
+        const sel = window.getSelection?.();
+        if (sel) {
+          const p = box.querySelector('p') || box;
+          const range = document.createRange();
+          range.selectNodeContents(p);
+          range.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      } catch (_) {}
+    };
 
-    let inserted = false;
+    const hasInserted = () => {
+      const raw = readBoxText(box);
+      return Boolean(raw) && !isPlaceholderOnly(raw) && (!targetSnippet || hasSnippet(raw));
+    };
+
+    try { box.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+    await sleep(300);
+    placeCaret();
+    await sleep(200);
+
+    // Strategy 1: React __reactProps$ onPaste (nhạy với Lexical nhất)
     try {
-      const dt = new DataTransfer();
-      dt.setData('text/plain', commentText);
-      const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
-      box.dispatchEvent(ev);
-      await sleep(250);
-      if ((box.innerText || '').replace(/\s+/g, ' ').trim().length > 0) inserted = true;
+      const rpKey = Object.keys(box).find(k => k.startsWith('__reactProps$'));
+      const rp = rpKey ? box[rpKey] : null;
+      if (rp && typeof rp.onPaste === 'function' && typeof DataTransfer !== 'undefined') {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', commentText);
+        rp.onPaste({
+          clipboardData: dt,
+          currentTarget: box,
+          target: box,
+          preventDefault: () => {},
+          stopPropagation: () => {},
+          persist: () => {}
+        });
+        await sleep(300);
+      }
     } catch (_) {}
 
-    if (!inserted) {
+    // Strategy 2: ClipboardEvent('paste')
+    if (!hasInserted() && typeof DataTransfer !== 'undefined' && typeof ClipboardEvent !== 'undefined') {
       try {
-        document.execCommand('insertText', false, commentText);
-        box.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: commentText, bubbles: true, composed: true }));
-        await sleep(250);
+        placeCaret();
+        const dt = new DataTransfer();
+        dt.setData('text/plain', commentText);
+        box.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+        await sleep(300);
       } catch (_) {}
     }
 
-    const currentVal = (box.innerText || box.textContent || '').replace(/\s+/g, ' ').trim();
-    if (!currentVal) {
+    // Strategy 3: document.execCommand('insertText') + InputEvent
+    if (!hasInserted()) {
+      try {
+        placeCaret();
+        document.execCommand?.('insertText', false, commentText);
+        if (typeof InputEvent !== 'undefined') {
+          box.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: commentText, bubbles: true, composed: true }));
+        }
+        await sleep(300);
+      } catch (_) {}
+    }
+
+    // Strategy 4: TextEvent fallback
+    if (!hasInserted()) {
+      try {
+        placeCaret();
+        const te = document.createEvent?.('TextEvent');
+        if (te?.initTextEvent) {
+          te.initTextEvent('textInput', true, true, window, commentText, 0, '');
+          box.dispatchEvent(te);
+          await sleep(300);
+        }
+      } catch (_) {}
+    }
+
+    if (!hasInserted()) {
       return { status: 'error', note: 'Không thể nhập chữ vào ô bình luận Facebook.' };
     }
 
-    await sleep(450);
+    // Nudge Lexical editor để bật nút Gửi/Bình luận
+    const nudgeEditor = async () => {
+      try {
+        placeCaret();
+        document.execCommand?.('insertText', false, ' ');
+        await sleep(80);
+        document.execCommand?.('delete', false, null);
+        if (typeof InputEvent !== 'undefined') {
+          box.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: '', bubbles: true, composed: true }));
+        }
+        if (typeof KeyboardEvent !== 'undefined') {
+          box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftLeft', bubbles: true }));
+          box.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', code: 'ShiftLeft', bubbles: true }));
+        }
+      } catch (_) {}
+    };
 
-    const container = box.closest('form') || box.parentElement?.parentElement?.parentElement || document;
-    const sendBtn = [...container.querySelectorAll('[role="button"], button')].filter(visible).find(b => {
-      if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
-      const aria = (b.getAttribute('aria-label') || '').trim();
-      return /^(?:bình luận|gửi|comment|send|post comment|submit)$/i.test(aria) ||
-        (/bình luận|comment|send/i.test(aria) && Boolean(b.querySelector('svg, i')));
-    });
+    const getComposerRoot = () => {
+      const form = box.closest?.('form');
+      if (form) return form;
+      let cur = box.parentElement;
+      let best = box.parentElement || document;
+      for (let depth = 0; depth < 8 && cur && cur !== document.body; depth++) {
+        const txt = (cur.innerText || '');
+        const hasLikeShareBar = /(?:Thích|Like)\s+.*?(?:Bình luận|Comment)\s+.*?(?:Chia sẻ|Share)/i.test(txt.replace(/\s+/g, ' '));
+        if (hasLikeShareBar || cur.getAttribute?.('role') === 'dialog' || cur.getAttribute?.('role') === 'main') {
+          break;
+        }
+        best = cur;
+        if (cur.querySelector?.('#focused-state-composer-submit, [aria-label*="Bình luận" i], [aria-label*="Comment" i], [aria-label*="Gửi" i], [aria-label*="Send" i]')) {
+          return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return best || document;
+    };
 
-    if (sendBtn) {
-      sendBtn.click();
-    } else {
-      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      box.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      box.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    const SUBMIT_ARIA_RE = /^(?:bình luận|gửi|gửi bình luận|comment|send|post comment|submit)$/i;
+    const SUBMIT_ICON_ARIA_RE = /(?:bình luận|gửi|comment|send|submit)/i;
+    const IGNORE_ARIA_RE = /(?:sticker|nhãn dán|gif|emoji|biểu tượng cảm xúc|ảnh|camera|photo|video|avatar|tài khoản|switch|đính kèm|attach)/i;
+
+    const findSendButton = (allowDisabled = false) => {
+      const root = getComposerRoot();
+      const explicitBtn = root.querySelector('#focused-state-composer-submit [role="button"], #focused-state-composer-submit button, #focused-state-composer-submit [tabindex="0"]') ||
+        document.querySelector('#focused-state-composer-submit [role="button"], #focused-state-composer-submit button, #focused-state-composer-submit [tabindex="0"]') ||
+        root.querySelector('#focused-state-composer-submit[role="button"]');
+      const candidates = [];
+      if (explicitBtn && visible(explicitBtn)) candidates.push(explicitBtn);
+      const btns = [...root.querySelectorAll('[role="button"], button, div[tabindex="0"], span[tabindex="0"]')].filter(visible);
+      for (const b of btns) {
+        if (!candidates.includes(b)) candidates.push(b);
+      }
+      return candidates.find(b => {
+        if (box.contains(b) || b.contains(box)) return false;
+        const isDisabled = b.disabled || b.getAttribute('aria-disabled') === 'true';
+        if (!allowDisabled && isDisabled) return false;
+        if (b.closest?.('#focused-state-composer-submit')) return true;
+        const aria = norm(b.getAttribute('aria-label') || b.getAttribute('title') || '');
+        if (!aria || IGNORE_ARIA_RE.test(aria)) return false;
+        return SUBMIT_ARIA_RE.test(aria) || (SUBMIT_ICON_ARIA_RE.test(aria) && Boolean(b.querySelector('svg, i')));
+      }) || null;
+    };
+
+    const clickSendButton = btn => {
+      try { btn.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+      try {
+        if (typeof MouseEvent !== 'undefined') {
+          btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+          btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+          btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+        }
+      } catch (_) {}
+      try { btn.click(); } catch (_) {}
+    };
+
+    const dispatchEnter = () => {
+      try {
+        placeCaret();
+        if (typeof KeyboardEvent !== 'undefined') {
+          const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
+          box.dispatchEvent(new KeyboardEvent('keydown', opts));
+          box.dispatchEvent(new KeyboardEvent('keypress', opts));
+          box.dispatchEvent(new KeyboardEvent('keyup', opts));
+        }
+        const rpKey = Object.keys(box).find(k => k.startsWith('__reactProps$'));
+        const rp = rpKey ? box[rpKey] : null;
+        if (rp && typeof rp.onKeyDown === 'function') {
+          rp.onKeyDown({
+            key: 'Enter',
+            code: 'Enter',
+            keyCode: 13,
+            which: 13,
+            shiftKey: false,
+            ctrlKey: false,
+            metaKey: false,
+            altKey: false,
+            target: box,
+            currentTarget: box,
+            preventDefault: () => {},
+            stopPropagation: () => {},
+            persist: () => {}
+          });
+        }
+      } catch (_) {}
+    };
+
+    const boxCleared = () => {
+      if (!box || !box.isConnected) return true;
+      const raw = readBoxText(box);
+      return !raw || isPlaceholderOnly(raw);
+    };
+
+    const commentRenderedInPost = () => {
+      if (!targetSnippet) return false;
+      const searchSnippet = targetSnippet.slice(0, Math.min(14, targetSnippet.length));
+      const root = document.querySelector('[role="dialog"]') || document.querySelector('[role="main"]') || document.body;
+      if (!root) return false;
+      const commentNodes = [...root.querySelectorAll('[role="article"], [dir="auto"]')];
+      return commentNodes.some(node => {
+        if (node.closest?.('[role="textbox"]') || node === box || node.contains(box)) return false;
+        return norm(node.innerText || node.textContent || '').toLowerCase().includes(searchSnippet);
+      });
+    };
+
+    let submitTriggered = false;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const enabledBtn = findSendButton(false);
+      if (enabledBtn) {
+        clickSendButton(enabledBtn);
+        submitTriggered = true;
+        break;
+      }
+      const disabledBtn = findSendButton(true);
+      if (disabledBtn || attempt === 0 || attempt === 2) {
+        await nudgeEditor();
+      }
+      if (attempt === 4 && !findSendButton(false)) {
+        dispatchEnter();
+        submitTriggered = true;
+      }
+      await sleep(450);
     }
 
-    await sleep(2200);
-
-    const postAlerts = [...document.querySelectorAll('[role="alert"], [aria-live="assertive"], [aria-live="polite"]')].filter(visible).map(e => e.innerText || '').join(' ');
-    if (/we limit how often|tạm thời bị chặn|giới hạn tần suất|bạn không thể bình luận|action blocked/i.test(postAlerts)) {
-      return { status: 'blocked', rateLimited: true, note: 'Facebook cảnh báo giới hạn bình luận / Spam Rate Limit!' };
-    }
-    if (/couldn.?t post|unable to post|không thể đăng|không thể bình luận/i.test(postAlerts)) {
-      return { status: 'error', note: 'Facebook từ chối gửi bình luận trên bài viết này.' };
+    if (!submitTriggered) {
+      dispatchEnter();
     }
 
-    return { status: 'success', note: 'Đã bình luận thành công.' };
+    // Chờ tối đa ~6s và XÁC THỰC thực sự xem comment đã rời ô nhập hoặc xuất hiện trên bài hay chưa
+    for (let v = 0; v < 12; v++) {
+      await sleep(500);
+
+      const postAlerts = [...document.querySelectorAll('[role="alert"], [aria-live="assertive"], [aria-live="polite"]')].filter(visible).map(e => e.innerText || '').join(' ');
+      if (/we limit how often|tạm thời bị chặn|giới hạn tần suất|bạn không thể bình luận|action blocked/i.test(postAlerts)) {
+        return { status: 'blocked', rateLimited: true, note: 'Facebook cảnh báo giới hạn bình luận / Spam Rate Limit!' };
+      }
+      if (/couldn.?t post|unable to post|không thể đăng|không thể bình luận/i.test(postAlerts)) {
+        return { status: 'error', note: 'Facebook từ chối gửi bình luận trên bài viết này.' };
+      }
+
+      if (boxCleared() || commentRenderedInPost()) {
+        await sleep(500);
+        return { status: 'success', note: 'Đã bình luận thành công.' };
+      }
+
+      // Thử bấm lại nút Gửi / Enter một lần nữa sau 1.5s nếu chữ vẫn kẹt trong ô nhập
+      if (v === 2) {
+        const retryBtn = findSendButton(false);
+        if (retryBtn) {
+          clickSendButton(retryBtn);
+        } else {
+          dispatchEnter();
+        }
+      }
+    }
+
+    return {
+      status: 'error',
+      note: 'Đã điền nội dung nhưng không bấm gửi được bình luận trên Facebook (chữ vẫn còn trong ô nhập).'
+    };
   } catch (e) {
     return { status: 'error', note: e?.message || 'Lỗi khi thao tác bình luận trên trang.' };
   }
@@ -5127,6 +5346,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
             const textToSend = pickCommentTextForPost(config.commentText, config.multiSampleMode, pi);
             const execCmt = await chrome.scripting.executeScript({
               target: { tabId: postCommentCurrentTabId },
+              world: 'MAIN',
               func: executeCommentOnPostDomScript,
               args: [textToSend]
             }).catch(() => []);

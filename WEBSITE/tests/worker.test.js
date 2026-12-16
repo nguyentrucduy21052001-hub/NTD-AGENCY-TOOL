@@ -915,3 +915,157 @@ test('POST_COMMENT_START validates empty commentText, blocks when posting campai
   assert.equal(stopRes.ok, true);
   assert.equal(stopRes.stopped, true);
 });
+
+test('executeCommentOnPostDomScript activates focused-state submit button, verifies clearing, and never fakes success when comment stays unsent', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const startIdx = workerSrc.indexOf('async function executeCommentOnPostDomScript(');
+  const endIdx = workerSrc.indexOf('async function appendPostCommentLog(');
+  assert.ok(startIdx > 0 && endIdx > startIdx);
+  const fnSrc = workerSrc.slice(startIdx, endIdx);
+
+  const makeMockEnv = ({ clearOnSend = true } = {}) => {
+    const commentText = 'Hỗ trợ lắp wifi 6 FPT 0935626841';
+    let clicks = 0;
+
+    const sendBtn = {
+      id: 'send_btn',
+      isConnected: true,
+      disabled: false,
+      attributes: { 'aria-label': 'Bình luận', 'aria-disabled': 'true' },
+      getAttribute(k) { return this.attributes[k] || null; },
+      getBoundingClientRect: () => ({ width: 28, height: 28 }),
+      scrollIntoView() {},
+      contains: () => false,
+      closest: (s) => (s === '#focused-state-composer-submit' ? submitWrap : null),
+      querySelector: () => ({}),
+      dispatchEvent() {},
+      click() {
+        clicks++;
+        if (clearOnSend && this.attributes['aria-disabled'] !== 'true') {
+          box.innerText = '';
+          box.textContent = '';
+        }
+      }
+    };
+
+    const submitWrap = {
+      id: 'focused-state-composer-submit',
+      isConnected: true,
+      getBoundingClientRect: () => ({ width: 32, height: 32 }),
+      getAttribute: () => null,
+      contains: (el) => el === sendBtn,
+      querySelector: (sel) => (sel.includes('[role="button"]') ? sendBtn : null)
+    };
+
+    const box = {
+      isConnected: true,
+      innerText: '',
+      textContent: '',
+      attributes: {
+        role: 'textbox',
+        contenteditable: 'true',
+        'aria-label': 'Bình luận dưới tên Sang Trương'
+      },
+      getAttribute(k) { return this.attributes[k] || null; },
+      getBoundingClientRect: () => ({ width: 400, height: 36 }),
+      scrollIntoView() {},
+      focus() {},
+      click() {},
+      contains: (el) => el === box,
+      closest: (s) => (s === 'form' ? form : null),
+      querySelector: () => null,
+      dispatchEvent(ev) {
+        if (ev?.type === 'input' && this.innerText) {
+          sendBtn.attributes['aria-disabled'] = 'false';
+        }
+      },
+      __reactProps$mock: {
+        onPaste(e) {
+          const t = e.clipboardData?.getData?.('text/plain') || '';
+          box.innerText = t;
+          box.textContent = t;
+        }
+      }
+    };
+
+    const form = {
+      isConnected: true,
+      innerText: '',
+      getAttribute: () => null,
+      querySelector: (sel) => {
+        if (sel.includes('[role="button"]') || sel.includes('button') || sel.includes('tabindex')) return sendBtn;
+        if (sel.includes('#focused-state-composer-submit')) return submitWrap;
+        return null;
+      },
+      querySelectorAll: (sel) => (sel.includes('[role="button"]') ? [sendBtn] : [])
+    };
+
+    const dialog = {
+      isConnected: true,
+      getAttribute: () => 'dialog',
+      querySelectorAll: (sel) => {
+        if (sel.includes('[role="textbox"]')) return [box];
+        return [];
+      }
+    };
+
+    const document = {
+      body: { innerText: 'Bài viết của Sang Trương' },
+      querySelector: (sel) => {
+        if (sel === '[role="dialog"]') return dialog;
+        if (sel.includes('#focused-state-composer-submit') && (sel.includes('[role="button"]') || sel.includes('button'))) return sendBtn;
+        if (sel.includes('#focused-state-composer-submit')) return submitWrap;
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel.includes('[role="textbox"]')) return [box];
+        return [];
+      },
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'insertText' && typeof val === 'string' && val === ' ') {
+          sendBtn.attributes['aria-disabled'] = 'false';
+        }
+        return true;
+      }
+    };
+
+    class MockDataTransfer {
+      constructor() { this.map = {}; }
+      setData(k, v) { this.map[k] = v; }
+      getData(k) { return this.map[k] || ''; }
+    }
+    class MockEvent {
+      constructor(type, init = {}) { this.type = type; Object.assign(this, init); }
+    }
+
+    const ctx = {
+      setTimeout,
+      document,
+      window: { getSelection: () => null },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      DataTransfer: MockDataTransfer,
+      ClipboardEvent: MockEvent,
+      InputEvent: MockEvent,
+      MouseEvent: MockEvent,
+      KeyboardEvent: MockEvent
+    };
+
+    return { ctx, commentText, getClicks: () => clicks };
+  };
+
+  // Case 1: Button enables after Lexical nudge and click clears box -> returns success
+  const envOk = makeMockEnv({ clearOnSend: true });
+  vm.runInNewContext(fnSrc, envOk.ctx);
+  const okRes = await envOk.ctx.executeCommentOnPostDomScript(envOk.commentText);
+  assert.equal(okRes.status, 'success');
+  assert.ok(envOk.getClicks() >= 1);
+
+  // Case 2: Text stays stuck in box and comment never appears in DOM -> MUST return error, never false success
+  const envStuck = makeMockEnv({ clearOnSend: false });
+  vm.runInNewContext(fnSrc, envStuck.ctx);
+  const stuckRes = await envStuck.ctx.executeCommentOnPostDomScript(envStuck.commentText);
+  assert.equal(stuckRes.status, 'error');
+  assert.match(stuckRes.note, /không bấm gửi được|chữ vẫn còn trong ô nhập/i);
+});
