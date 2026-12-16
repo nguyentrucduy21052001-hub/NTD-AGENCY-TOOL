@@ -43,6 +43,101 @@ export function normalizeFacebookTargetUrl(url) {
   }
 }
 
+export function extractPostIdentityFromUrl(url = '') {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s.startsWith('http') ? s : 'https://www.facebook.com' + (s.startsWith('/') ? s : '/' + s));
+    const path = u.pathname || '';
+    const mPath = path.match(/\/(?:posts|permalink|videos|reel)\/([^/?#]+)/i);
+    if (mPath && mPath[1]) return mPath[1].toLowerCase();
+    const mPhoto = path.match(/\/photo(?:\/|\.php)/i);
+    if (mPhoto) {
+      const fbid = u.searchParams.get('fbid') || u.searchParams.get('set') || '';
+      if (fbid) return fbid.toLowerCase();
+    }
+    const storyFbid = u.searchParams.get('story_fbid');
+    if (storyFbid) return storyFbid.toLowerCase();
+    const multiPerma = u.searchParams.get('multi_permalinks');
+    if (multiPerma) return multiPerma.split(',')[0].trim().toLowerCase();
+    const pfbid = s.match(/\b(pfbid[a-z0-9]+)\b/i);
+    if (pfbid && pfbid[1]) return pfbid[1].toLowerCase();
+  } catch (_) {}
+  return '';
+}
+
+const NOTIF_HARD_REJECT_RE = /(@mọi người|@everyone|nhắc đến mọi người|mentioned everyone|mentioned @everyone|cùng bình luận|cũng đã bình luận|also commented|bài viết bạn theo dõi|bài viết mà bạn theo dõi|post you follow|đã duyệt bài viết|approved your post|đã bày tỏ cảm xúc|reacted to|đã thích bài|liked your|đã chia sẻ bài|shared your|lời mời kết bạn|sinh nhật|kỷ niệm|gợi ý kết bạn)/i;
+const OWN_POST_VI_RE = /(?:bình luận về (?:bài viết|ảnh|hình ảnh|video|thước phim|reels?|livestream|trạng thái|liên kết|bài đăng)|trả lời (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|nhắc đến bạn trong (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|viết lên dòng thời gian|đăng trên dòng thời gian)\s+của bạn/i;
+const OWN_POST_EN_RE = /(?:commented on your (?:post|photo|picture|video|reel|live video|status|link)|replied to a comment on your (?:post|photo|video)|mentioned you in a comment on your (?:post|photo|video)|posted on your timeline)/i;
+const MESSENGER_SYSTEM_NOISE_RE = /(?:bảo mật bằng tính năng mã hóa đầu cuối|mã hóa đầu cuối|end-to-end encrypt|cuộc gọi nhỡ|missed a call|missed your call|đã bật tin nhắn tự hủy|turned on disappearing messages|đã đặt biệt danh|changed the nickname|đã đổi chủ đề|changed the theme|bắt đầu cuộc trò chuyện|created this group|đã thêm bạn vào nhóm|added you to the group|đã rời khỏi nhóm|left the group|sent an attachment\.)/i;
+const GROUP_CHAT_NAME_RE = /(?:,\s*others\s*$|,\s*\d+\s*người khác\s*$|\bvà\s+\d+\s+người khác\s*$)/i;
+
+function foldSimple(str = '') {
+  return String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replaceAll('đ', 'd')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isOwnPostCommentText(text = '', accountName = '', accountType = 'personal') {
+  const raw = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return false;
+  if (NOTIF_HARD_REJECT_RE.test(raw)) return false;
+  if (OWN_POST_VI_RE.test(raw) || OWN_POST_EN_RE.test(raw)) return true;
+
+  if (accountType === 'fanpage' && accountName) {
+    const pageFold = foldSimple(accountName);
+    const textFold = foldSimple(raw);
+    if (pageFold.length >= 3) {
+      if (textFold.includes(`binh luan ve bai viet cua ${pageFold}`)) return true;
+      if (textFold.includes(`commented on ${pageFold}'s post`)) return true;
+    }
+  }
+  return false;
+}
+
+export function isNoisySystemMessage(item = {}) {
+  if (!item || item.type !== 'message') return false;
+  const sender = String(item.senderName || '').trim();
+  const snippet = String(item.snippet || '').trim();
+  if (/^(?:active now|đang hoạt động)$/i.test(sender)) return true;
+  if (GROUP_CHAT_NAME_RE.test(sender) || (sender.split(',').length >= 3)) return true;
+  if (MESSENGER_SYSTEM_NOISE_RE.test(snippet)) {
+    // Nếu trong snippet vẫn có SĐT thật của khách hàng thì giữ lại phòng trường hợp gắn kèm chữ lạ
+    if (extractPhonesFromText(snippet).length === 0) return true;
+  }
+  return false;
+}
+
+export function isNotificationRelevantToOwnPosts(item = {}, options = {}) {
+  if (!item || typeof item !== 'object') return false;
+  if (item.type === 'pin') return true;
+  if (item.type === 'message') {
+    return !isNoisySystemMessage(item);
+  }
+  // Comment notification: chỉ giữ bình luận trên bài viết do chính nick/page đó đăng
+  const textCombined = `${item.snippet || ''}`;
+  if (NOTIF_HARD_REJECT_RE.test(textCombined)) return false;
+  if (isOwnPostCommentText(textCombined, item.accountName, item.accountType)) return true;
+
+  const trackedMap = options.trackedPostIdsByAccount;
+  if (trackedMap) {
+    const postId = extractPostIdentityFromUrl(item.postUrl || item.targetUrl || '');
+    if (postId) {
+      const accSet = trackedMap instanceof Map
+        ? trackedMap.get(item.accountId)
+        : trackedMap[item.accountId];
+      if (accSet && ((accSet instanceof Set && accSet.has(postId)) || (Array.isArray(accSet) && accSet.includes(postId)))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function buildNotificationKey(item = {}) {
   const accId = String(item.accountId || item.accountFbId || '').trim();
   const type = item.type === 'message' ? 'message' : (item.type === 'pin' ? 'pin' : 'comment');
@@ -277,10 +372,13 @@ export function filterFacebookNotifications(list = [], filters = {}) {
   const type = String(filters.type || 'all');
   const status = String(filters.status || 'all');
   const phoneOnly = Boolean(filters.phoneOnly);
+  const ownPostsOnly = Boolean(filters.ownPostsOnly);
+  const trackedPostIdsByAccount = filters.trackedPostIdsByAccount || null;
   const query = String(filters.query || '').trim().toLowerCase();
 
   return base.filter(item => {
     if (!item || item.deleted) return false;
+    if (ownPostsOnly && !isNotificationRelevantToOwnPosts(item, { trackedPostIdsByAccount })) return false;
     if (ownerFilter && ownerFilter !== 'all' && normalizeNotificationOwner(item.ownerUsername) !== ownerFilter) return false;
     if (accountId !== 'all') {
       const accComposite = `${normalizeNotificationOwner(item.ownerUsername)}|${item.accountId}`;

@@ -33,11 +33,13 @@ import {
   mergeFacebookNotifications,
   filterNotificationsByViewerAccess,
   normalizeNotificationOwner,
+  extractPostIdentityFromUrl,
+  isNotificationRelevantToOwnPosts,
   formatInteractionZaloMessage
 } from './fb_notifications_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261215_1700';
+const WORKER_VERSION = '20261216_0950';
 
 export function executeExtensionCommand(m) {
   return new Promise((resolve) => {
@@ -3158,9 +3160,62 @@ async function resolveWorkerNotificationOwner() {
   return normalizeNotificationOwner(username);
 }
 
+async function recordAccountPostedPostUrl(accountId, postUrl) {
+  if (!accountId || !postUrl) return;
+  const postId = extractPostIdentityFromUrl(postUrl);
+  if (!postId) return;
+  try {
+    const { postedPostRecords = [] } = await chrome.storage.local.get('postedPostRecords');
+    const list = Array.isArray(postedPostRecords) ? [...postedPostRecords] : [];
+    const exists = list.some(r => r && r.accountId === accountId && r.postId === postId);
+    if (!exists) {
+      list.push({ accountId, postId, postUrl: String(postUrl).slice(0, 300), at: Date.now() });
+      await chrome.storage.local.set({ postedPostRecords: list.slice(-2000) });
+    }
+  } catch (_) {}
+}
+
+async function getTrackedPostIdsByAccount() {
+  const map = new Map();
+  const addId = (accId, url) => {
+    if (!accId || !url) return;
+    const pid = extractPostIdentityFromUrl(url);
+    if (!pid) return;
+    if (!map.has(accId)) map.set(accId, new Set());
+    map.get(accId).add(pid);
+  };
+  try {
+    const { postedPostRecords = [], campaigns = {} } = await chrome.storage.local.get(['postedPostRecords', 'campaigns']);
+    if (Array.isArray(postedPostRecords)) {
+      for (const r of postedPostRecords) {
+        if (!r?.accountId) continue;
+        if (r.postId) {
+          if (!map.has(r.accountId)) map.set(r.accountId, new Set());
+          map.get(r.accountId).add(String(r.postId).toLowerCase());
+        } else if (r.postUrl) {
+          addId(r.accountId, r.postUrl);
+        }
+      }
+    }
+    if (campaigns && typeof campaigns === 'object') {
+      for (const [accId, camp] of Object.entries(campaigns)) {
+        for (const j of (camp?.jobs || [])) {
+          if (j?.postUrl && !/\/your_posts\/?$/i.test(j.postUrl)) {
+            addId(accId, j.postUrl);
+          }
+        }
+      }
+    }
+  } catch (_) {}
+  return map;
+}
+
 async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true } = {}) {
   const username = await resolveWorkerNotificationOwner();
-  const { fbNotifications: existingRaw = [], fbNotificationsOwner = '' } = await chrome.storage.local.get(['fbNotifications', 'fbNotificationsOwner']);
+  const [{ fbNotifications: existingRaw = [], fbNotificationsOwner = '' }, trackedPostIdsByAccount] = await Promise.all([
+    chrome.storage.local.get(['fbNotifications', 'fbNotificationsOwner']),
+    getTrackedPostIdsByAccount()
+  ]);
   const storedOwner = normalizeNotificationOwner(fbNotificationsOwner);
   const canAdoptLegacy = !username || !storedOwner || storedOwner === username;
 
@@ -3174,7 +3229,8 @@ async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true
 
   const taggedIncoming = (Array.isArray(rawIncomingItems) ? rawIncomingItems : [])
     .filter(x => x && typeof x === 'object')
-    .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || username }));
+    .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || username }))
+    .filter(x => isNotificationRelevantToOwnPosts(x, { trackedPostIdsByAccount }));
 
   const { merged, newlyAdded } = mergeFacebookNotifications(existing, taggedIncoming);
 
@@ -3208,7 +3264,7 @@ async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true
   return { merged: finalMerged, newlyAdded };
 }
 
-function extractFbNotificationsDomScript() {
+function extractFbNotificationsDomScript(accountName = '', accountType = 'personal', trackedPostIdsList = []) {
   try {
     const results = [];
     const seen = new Set();
@@ -3217,9 +3273,26 @@ function extractFbNotificationsDomScript() {
       const r = el.getBoundingClientRect();
       return r.width > 20 && r.height > 10;
     };
-    const COMMENT_OR_MSG_RE = /(bình luận|đã trả lời|nhắc đến bạn|nhắc bạn|viết trên dòng thời gian|đã nhắn|tin nhắn mới|commented|replied|mentioned you|sent you a message)/i;
     const IGNORE_RE = /^(gợi ý|kỷ niệm|sinh nhật|ngày hôm nay|bạn có biết|lời mời kết bạn|người bạn có thể biết)/i;
+    const HARD_REJECT_RE = /(@mọi người|@everyone|nhắc đến mọi người|mentioned everyone|mentioned @everyone|cùng bình luận|cũng đã bình luận|also commented|bài viết bạn theo dõi|bài viết mà bạn theo dõi|post you follow|đã duyệt bài viết|approved your post|đã bày tỏ cảm xúc|reacted to|đã thích bài|liked your|đã chia sẻ bài|shared your|lời mời kết bạn|sinh nhật|kỷ niệm|gợi ý kết bạn)/i;
+    const OWN_POST_COMMENT_RE = /(?:(?:bình luận về (?:bài viết|ảnh|hình ảnh|video|thước phim|reels?|livestream|trạng thái|liên kết|bài đăng)|trả lời (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|nhắc đến bạn trong (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|viết lên dòng thời gian|đăng trên dòng thời gian)\s+của bạn|(?:commented on your (?:post|photo|picture|video|reel|live video|status|link)|replied to a comment on your (?:post|photo|video)|mentioned you in a comment on your (?:post|photo|video)|posted on your timeline))/i;
+    const DIRECT_MSG_RE = /(đã nhắn tin cho bạn|đã gửi tin nhắn cho bạn|tin nhắn mới|sent you a message|messaged you)/i;
     const TIME_RE = /(\d+\s*(?:phút|giờ|ngày|tuần|giây|min|mins|hr|hrs|h|m|d|w)(?:\s*trước)?|vừa xong|just now|hôm qua|yesterday)/i;
+    const foldTxt = s => String(s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').replace(/\s+/g, ' ').trim();
+    const pageFold = accountType === 'fanpage' ? foldTxt(accountName) : '';
+    const trackedSet = new Set(Array.isArray(trackedPostIdsList) ? trackedPostIdsList.map(x => String(x).toLowerCase()) : []);
+    const extractPostId = (url) => {
+      try {
+        const u = new URL(url, 'https://www.facebook.com');
+        const m = u.pathname.match(/\/(?:posts|permalink|videos|reel)\/([^/?#]+)/i);
+        if (m && m[1]) return m[1].toLowerCase();
+        const fb = u.searchParams.get('story_fbid') || u.searchParams.get('fbid') || '';
+        if (fb) return fb.toLowerCase();
+        const pf = String(url).match(/\b(pfbid[a-z0-9]+)\b/i);
+        if (pf && pf[1]) return pf[1].toLowerCase();
+      } catch (_) {}
+      return '';
+    };
 
     const main = document.querySelector('[role="main"]') || document.body;
     const anchors = [...main.querySelectorAll('a[href]')].filter(a => {
@@ -3231,14 +3304,25 @@ function extractFbNotificationsDomScript() {
     });
 
     for (const a of anchors) {
-      if (results.length >= 15) break;
+      if (results.length >= 20) break;
       const row = a.closest('[role="listitem"], [role="row"], [role="article"]') || a.parentElement?.parentElement || a;
       const fullText = (row.innerText || a.innerText || '').replace(/\s+/g, ' ').trim();
       if (!fullText || fullText.length < 10 || fullText.length > 500) continue;
-      if (IGNORE_RE.test(fullText) || !COMMENT_OR_MSG_RE.test(fullText)) continue;
+      if (IGNORE_RE.test(fullText) || HARD_REJECT_RE.test(fullText)) continue;
 
       const href = a.href || a.getAttribute('href') || '';
       if (!href || seen.has(href + '|' + fullText.slice(0, 40))) continue;
+
+      const isMessageNotif = DIRECT_MSG_RE.test(fullText);
+      const isPageOwnPost = Boolean(pageFold && pageFold.length >= 3 && (
+        foldTxt(fullText).includes(`binh luan ve bai viet cua ${pageFold}`) ||
+        foldTxt(fullText).includes(`commented on ${pageFold}'s post`)
+      ));
+      const postId = extractPostId(href);
+      const isTrackedComment = Boolean(postId && trackedSet.has(postId) && /(bình luận|commented|trả lời|replied)/i.test(fullText));
+      const isOwnComment = OWN_POST_COMMENT_RE.test(fullText) || isPageOwnPost || isTrackedComment;
+
+      if (!isMessageNotif && !isOwnComment) continue;
       seen.add(href + '|' + fullText.slice(0, 40));
 
       const strongEl = row.querySelector('strong, b, span[dir="auto"] > strong, h4, h3');
@@ -3248,7 +3332,6 @@ function extractFbNotificationsDomScript() {
         senderName = mSender ? mSender[1].trim() : 'Khách hàng Facebook';
       }
       const timeMatch = fullText.match(TIME_RE);
-      const isMessageNotif = /(đã nhắn|tin nhắn mới|sent you a message|messaged you)/i.test(fullText);
 
       results.push({
         type: isMessageNotif ? 'message' : 'comment',
@@ -3408,8 +3491,13 @@ function extractFbMessagesDomScript(isRequestsPage = false) {
   try {
     const results = [];
     const seen = new Set();
-    const TIME_RE = /(\d+\s*(?:phút|giờ|ngày|tuần|giây|min|hrs|h|m|d|w)|vừa xong|just now|hôm qua|yesterday|\d{1,2}:\d{2})/i;
+    const TIME_RE = /(\d+\s*(?:phút|giờ|ngày|tuần|tháng|năm|giây|min|mins|hr|hrs|h|m|d|w|mo|y)|vừa xong|just now|hôm qua|yesterday|\d{1,2}:\d{2})/i;
+    const STALE_REQUEST_TIME_RE = /\b(\d+\s*(?:tuần|tháng|năm|w|mo|y))\b/i;
     const SELF_MSG_RE = /^(?:Bạn:|You:|Bạn đã gửi|You sent|Bạn đã gọi|You called|Bạn đã trả lời|You replied|Bạn đã bày tỏ cảm xúc|You reacted)/i;
+    const STATUS_BADGE_RE = /^(?:active now|đang hoạt động|active\s+\d+\s*[mhdw]\s+ago|hoạt động\s+\d+\s*(?:phút|giờ|ngày)\s+trước|chưa đọc|unread)$/i;
+    const SYSTEM_E2EE_RE = /(?:bảo mật bằng tính năng mã hóa đầu cuối|mã hóa đầu cuối|end-to-end encrypt|cuộc gọi nhỡ|missed a call|missed your call|đã bật tin nhắn tự hủy|turned on disappearing messages|đã đặt biệt danh|changed the nickname|đã đổi chủ đề|changed the theme|bắt đầu cuộc trò chuyện|created this group|đã thêm bạn vào nhóm|added you to the group|đã rời khỏi nhóm|left the group|sent an attachment\.)/i;
+    const GROUP_CHAT_RE = /(?:,\s*others\s*$|,\s*\d+\s*người khác\s*$|\bvà\s+\d+\s+người khác\s*$)/i;
+    const PHONE_HINT_RE = /(?:\+?84|0)(?:[\s.\-]*\d){8,10}\b/;
     const threads = [...document.querySelectorAll('a[href*="/messages/t/"], a[href*="/messages/requests/t/"], a[href*="/messages/e2ee/t/"], a[href*="/e2ee/t/"]')];
 
     for (const a of threads) {
@@ -3420,15 +3508,18 @@ function extractFbMessagesDomScript(isRequestsPage = false) {
       const row = a.closest('[role="row"], [role="listitem"], [role="gridcell"]') || a;
       const aria = (a.getAttribute('aria-label') || row.getAttribute('aria-label') || '').trim();
       const rawText = (row.innerText || a.innerText || '').trim();
-      const lines = rawText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const rawLines = rawText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const lines = rawLines.filter(l => !STATUS_BADGE_RE.test(l));
       if (!lines.length && !aria) continue;
 
       const senderName = lines[0] || aria.split(',')[0] || 'Khách hàng Messenger';
-      if (/^(Meta AI|Tin nhắn đang chờ|Message requests|Đoạn chat|Chats|Marketplace)$/i.test(senderName)) continue;
+      if (/^(Meta AI|Tin nhắn đang chờ|Message requests|Đoạn chat|Chats|Marketplace|Active now|Đang hoạt động)$/i.test(senderName)) continue;
+      if (GROUP_CHAT_RE.test(senderName) || senderName.split(',').length >= 3) continue;
 
       const bodyLines = lines.slice(1).filter(l => !TIME_RE.test(l) || l.length > 16);
       let snippet = bodyLines.join(' ').trim() || lines.slice(1).join(' ').trim() || aria;
       if (SELF_MSG_RE.test(snippet)) continue;
+      if (SYSTEM_E2EE_RE.test(snippet) && !PHONE_HINT_RE.test(snippet)) continue;
 
       const isExplicitUnread = /chưa đọc|unread/i.test(aria) ||
         Boolean(row.querySelector('[aria-label*="chưa đọc" i], [aria-label*="unread" i], [data-testid*="unread"]'));
@@ -3438,16 +3529,17 @@ function extractFbMessagesDomScript(isRequestsPage = false) {
         const textNodes = [...row.querySelectorAll('span, strong, b')].slice(0, 8);
         hasBoldText = textNodes.some(sp => {
           const txt = (sp.innerText || '').trim();
-          if (txt.length <= 1 || TIME_RE.test(txt)) return false;
+          if (txt.length <= 1 || TIME_RE.test(txt) || STATUS_BADGE_RE.test(txt)) return false;
           const w = Number(getComputedStyle(sp).fontWeight) || 400;
           return w >= 600;
         });
       } catch (_) {}
 
+      const timeMatch = rawText.match(TIME_RE);
+      if (isRequestsPage && !isExplicitUnread && !hasBoldText && timeMatch && STALE_REQUEST_TIME_RE.test(timeMatch[0])) continue;
       if (!isRequestsPage && !isExplicitUnread && !hasBoldText) continue;
 
       seen.add(href);
-      const timeMatch = rawText.match(TIME_RE);
       if (isRequestsPage && !snippet.startsWith('[Tin nhắn đang chờ]')) {
         snippet = `[Tin nhắn đang chờ] ${snippet}`;
       }
@@ -3514,9 +3606,12 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '') {
       }).catch(() => {});
       await sleepMs(1400);
     }
+    const trackedMap = await getTrackedPostIdsByAccount();
+    const trackedIdsForAcc = Array.from(trackedMap.get(acc.id) || []);
     const notifRes = await chrome.scripting.executeScript({
       target: { tabId },
-      func: extractFbNotificationsDomScript
+      func: extractFbNotificationsDomScript,
+      args: [acc.name || '', acc.type === 'fanpage' ? 'fanpage' : 'personal', trackedIdsForAcc]
     }).catch(() => []);
     const items = Array.isArray(notifRes?.[0]?.result) ? notifRes[0].result : [];
     for (const it of items) {
@@ -9892,6 +9987,7 @@ function handleRuntimeMessage(m, sender, reply) {
         c.jobs[c.index].doneAt = Date.now();
         if (m.postUrl) {
           c.jobs[c.index].postUrl = String(m.postUrl).trim();
+          recordAccountPostedPostUrl(accountId, c.jobs[c.index].postUrl).catch(() => {});
         } else if (['submitted', 'sent_unverified', 'pending', 'preview'].includes(status) && c.jobs[c.index]?.url) {
           c.jobs[c.index].postUrl = `${c.jobs[c.index].url.replace(/\/+$/, '')}/your_posts/`;
         }

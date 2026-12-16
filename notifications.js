@@ -17,8 +17,10 @@ import {
   mergeNotificationsAcrossOwners,
   markNotificationsDeleted,
   isAdminNotificationActor,
-  normalizeNotificationOwner
-} from './fb_notifications_helper.js?v=20261215_1655';
+  normalizeNotificationOwner,
+  extractPostIdentityFromUrl,
+  isNotificationRelevantToOwnPosts
+} from './fb_notifications_helper.js?v=20261216_0950';
 
 const $ = id => document.getElementById(id);
 
@@ -26,6 +28,7 @@ let ownNotifications = [];
 let storedNotificationsOwner = '';
 let cloudRowsByOwner = new Map();
 let cloudAccountsByOwner = new Map();
+let trackedPostIdsByAccount = new Map();
 let notifications = [];
 let accounts = [];
 let selectedAccountId = 'all';
@@ -201,8 +204,43 @@ function renderRoleHeader() {
   badge.hidden = false;
 }
 
-function getOwnerScopedNotifications() {
+function rebuildTrackedPostIdsMap(records = [], campaigns = {}) {
+  const map = new Map();
+  const add = (accId, pid) => {
+    if (!accId || !pid) return;
+    if (!map.has(accId)) map.set(accId, new Set());
+    map.get(accId).add(String(pid).toLowerCase());
+  };
+  for (const r of (Array.isArray(records) ? records : [])) {
+    if (!r?.accountId) continue;
+    const pid = r.postId || extractPostIdentityFromUrl(r.postUrl || '');
+    if (pid) add(r.accountId, pid);
+  }
+  if (campaigns && typeof campaigns === 'object') {
+    for (const [accId, camp] of Object.entries(campaigns)) {
+      for (const j of (camp?.jobs || [])) {
+        if (j?.postUrl && !/\/your_posts\/?$/i.test(j.postUrl)) {
+          add(accId, extractPostIdentityFromUrl(j.postUrl));
+        }
+      }
+    }
+  }
+  trackedPostIdsByAccount = map;
+}
+
+function isOwnPostsFilterEnabled() {
+  const el = $('nfOwnPostsOnlyCheck');
+  return el ? Boolean(el.checked) : true;
+}
+
+function getRelevantBaseNotifications() {
   const active = notifications.filter(x => x && !x.deleted);
+  if (!isOwnPostsFilterEnabled()) return active;
+  return active.filter(x => isNotificationRelevantToOwnPosts(x, { trackedPostIdsByAccount }));
+}
+
+function getOwnerScopedNotifications() {
+  const active = getRelevantBaseNotifications();
   if (!viewerActor.isAdmin || selectedOwner === 'all') return active;
   return active.filter(x => (normalizeNotificationOwner(x.ownerUsername) || '(chưa gắn user)') === selectedOwner);
 }
@@ -216,7 +254,7 @@ function renderOwnerChips() {
     return;
   }
 
-  const active = notifications.filter(x => x && !x.deleted);
+  const active = getRelevantBaseNotifications();
   const summaries = buildNotificationOwnerSummaries(active);
   const totalUnread = countUnreadNotifications(active);
 
@@ -314,6 +352,8 @@ function getCurrentFilters() {
   return {
     viewerActor,
     allowUnownedLegacy: canAdoptLegacyUnowned(),
+    ownPostsOnly: isOwnPostsFilterEnabled(),
+    trackedPostIdsByAccount,
     ownerUsername: viewerActor.isAdmin ? selectedOwner : 'all',
     accountId: selectedAccountId,
     type: $('nfTypeFilter')?.value || 'all',
@@ -522,10 +562,18 @@ async function handleDeleteItem(itemKey) {
 
 async function loadStateAndRender() {
   renderRoleHeader();
-  const st = await chrome.storage.local.get(['fbNotifications', 'fbNotificationsOwner', 'accounts', 'fbNotifyScanStatus']);
+  const st = await chrome.storage.local.get([
+    'fbNotifications',
+    'fbNotificationsOwner',
+    'accounts',
+    'fbNotifyScanStatus',
+    'postedPostRecords',
+    'campaigns'
+  ]);
   ownNotifications = Array.isArray(st.fbNotifications) ? st.fbNotifications : [];
   storedNotificationsOwner = normalizeNotificationOwner(st.fbNotificationsOwner);
   accounts = Array.isArray(st.accounts) ? st.accounts : [];
+  rebuildTrackedPostIdsMap(st.postedPostRecords, st.campaigns);
   recomputeVisibleNotifications();
   renderScanTargetDropdown();
   updateScanUI(st.fbNotifyScanStatus || null);
@@ -673,9 +721,39 @@ $('nfClearHandledBtn')?.addEventListener('click', async () => {
   showToast('🧹 Đã dọn các thông báo đã xử lý.');
 });
 
+$('nfPruneNoiseBtn')?.addEventListener('click', async () => {
+  const allActive = notifications.filter(x => {
+    if (!x || x.deleted) return false;
+    if (viewerActor.isAdmin && selectedOwner !== 'all') {
+      return (normalizeNotificationOwner(x.ownerUsername) || '(chưa gắn user)') === selectedOwner;
+    }
+    return true;
+  });
+  const noisyItems = allActive.filter(x => !isNotificationRelevantToOwnPosts(x, { trackedPostIdsByAccount }));
+  if (!noisyItems.length) {
+    showToast('✨ Không có thông báo rác / CMT ngoài bài nào cần xóa.');
+    return;
+  }
+  if (!confirm(`Xóa vĩnh viễn ${noisyItems.length} thông báo không phải CMT vào bài nick đăng (hoặc tin hệ thống E2EE/nhóm chat)?\n\nHành động này sẽ đồng bộ lên Cloud và giữ lại toàn bộ CMT bài nick đăng + tin nhắn khách thật.`)) {
+    return;
+  }
+  const targetKeys = new Set(noisyItems.map(buildNotificationCompositeKey));
+  const ownersToUpdate = new Set(noisyItems.map(x => normalizeNotificationOwner(x.ownerUsername) || viewerActor.username));
+  const updates = new Map();
+  for (const owner of ownersToUpdate) {
+    const srcList = getSourceListForOwner(owner);
+    const nextList = markNotificationsDeleted(srcList, x => x && !x.deleted && targetKeys.has(buildNotificationCompositeKey(x)));
+    updates.set(owner, nextList);
+  }
+  await applyOwnerUpdatesMap(updates);
+  renderAll();
+  showToast(`🗑️ Đã lọc xóa ${noisyItems.length} thông báo rác / CMT ngoài bài.`);
+});
+
 ['nfSearchInput', 'nfTypeFilter', 'nfStatusFilter', 'nfPhoneOnlyCheck'].forEach(id => {
   $(id)?.addEventListener(id === 'nfSearchInput' ? 'input' : 'change', renderList);
 });
+$('nfOwnPostsOnlyCheck')?.addEventListener('change', renderAll);
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;

@@ -16,6 +16,10 @@ import {
   filterNotificationsByViewerAccess,
   mergeNotificationsAcrossOwners,
   isAdminNotificationActor,
+  extractPostIdentityFromUrl,
+  isOwnPostCommentText,
+  isNoisySystemMessage,
+  isNotificationRelevantToOwnPosts,
   formatInteractionZaloMessage
 } from '../fb_notifications_helper.js';
 
@@ -339,4 +343,96 @@ test('RBAC: Admin sees all owners notifications while Member only sees their own
 
   // Strictly block empty/missing viewer actor for non-admin
   assert.deepEqual(filterNotificationsByViewerAccess([nUserA], { username: '', role: 'member' }), []);
+});
+
+test('own-post comment filter and system Messenger noise filter strip irrelevant alerts', () => {
+  // Own post comment phrasing (VI + EN + Fanpage)
+  assert.equal(isOwnPostCommentText('Hoàng Nam đã bình luận về bài viết của bạn: Tư vấn giúp mình'), true);
+  assert.equal(isOwnPostCommentText('John commented on your post: Price?'), true);
+  assert.equal(isOwnPostCommentText('Minh Anh đã bình luận về bài viết của FPT Telecom - CN An Giang', 'FPT Telecom - CN An Giang', 'fanpage'), true);
+
+  // Foreign posts, @everyone bulk tags, approvals, reactions must be rejected
+  assert.equal(isOwnPostCommentText('Hoàng Nam đã bình luận về bài viết của Trần Bảo trong Hội Thuê Nhà'), false);
+  assert.equal(isOwnPostCommentText('Hoàng Nam đã bình luận về một bài viết trong Hội Cho Thuê'), false);
+  assert.equal(isOwnPostCommentText('Quản trị viên đã nhắc đến mọi người (@everyone) trong một bình luận'), false);
+  assert.equal(isOwnPostCommentText('Quản trị viên đã duyệt bài viết của bạn'), false);
+  assert.equal(isOwnPostCommentText('Lan Anh đã bày tỏ cảm xúc về bài viết của bạn'), false);
+
+  // Tracked post ID fallback matches even if snippet wording is generic
+  const trackedPostIdsByAccount = new Map([['acc_1', new Set(['999888777'])]]);
+  const pid = extractPostIdentityFromUrl('https://www.facebook.com/groups/12345/posts/999888777/?comment_id=55');
+  assert.equal(pid, '999888777');
+
+  const ownCmt = normalizeNotificationItem({
+    id: 'cmt_own',
+    type: 'comment',
+    accountId: 'acc_1',
+    accountName: 'Quân Minh',
+    senderName: 'Khách A',
+    snippet: 'Khách A đã bình luận về bài viết của bạn: Cho hỏi gói cước',
+    targetUrl: 'https://www.facebook.com/groups/1/posts/111/?comment_id=1'
+  });
+  const trackedCmt = normalizeNotificationItem({
+    id: 'cmt_tracked',
+    type: 'comment',
+    accountId: 'acc_1',
+    accountName: 'Quân Minh',
+    senderName: 'Khách Tracked',
+    snippet: 'Khách Tracked đã bình luận: Inbox giá',
+    targetUrl: 'https://www.facebook.com/groups/12345/posts/999888777/?comment_id=55'
+  });
+  const foreignCmt = normalizeNotificationItem({
+    id: 'cmt_foreign',
+    type: 'comment',
+    accountId: 'acc_1',
+    accountName: 'Quân Minh',
+    senderName: 'Khách Lạ',
+    snippet: 'Khách Lạ đã bình luận về bài viết của Trần Bình trong nhóm ABC',
+    targetUrl: 'https://www.facebook.com/groups/1/posts/222/?comment_id=2'
+  });
+
+  // Messenger E2EE system banners, large group chats, and "Active now" artifacts
+  const e2eeMsg = normalizeNotificationItem({
+    id: 'msg_e2ee',
+    type: 'message',
+    accountId: 'acc_1',
+    senderName: 'Quang Minh',
+    snippet: 'Tin nhắn chưa đọc: Tin nhắn và cuộc gọi được bảo mật bằng tính năng mã hóa đầu cuối.'
+  });
+  const groupChatMsg = normalizeNotificationItem({
+    id: 'msg_grp',
+    type: 'message',
+    accountId: 'acc_1',
+    senderName: 'Lâm Võ, Phan Hằng, Diên Nguyên Diên, Sơn Giang, others',
+    snippet: 'Unread message: Út sent an attachment.'
+  });
+  const activeNowMsg = normalizeNotificationItem({
+    id: 'msg_active',
+    type: 'message',
+    accountId: 'acc_1',
+    senderName: 'Active now',
+    snippet: 'Pv Chung'
+  });
+  const realCustomerMsg = normalizeNotificationItem({
+    id: 'msg_real',
+    type: 'message',
+    accountId: 'acc_1',
+    senderName: 'Anh Minh',
+    snippet: 'Mình cần lắp wifi ở Long Xuyên 0912345678'
+  });
+
+  assert.equal(isNoisySystemMessage(e2eeMsg), true);
+  assert.equal(isNoisySystemMessage(groupChatMsg), true);
+  assert.equal(isNoisySystemMessage(activeNowMsg), true);
+  assert.equal(isNoisySystemMessage(realCustomerMsg), false);
+
+  assert.equal(isNotificationRelevantToOwnPosts(ownCmt, { trackedPostIdsByAccount }), true);
+  assert.equal(isNotificationRelevantToOwnPosts(trackedCmt, { trackedPostIdsByAccount }), true);
+  assert.equal(isNotificationRelevantToOwnPosts(foreignCmt, { trackedPostIdsByAccount }), false);
+
+  const filtered = filterFacebookNotifications(
+    [ownCmt, trackedCmt, foreignCmt, e2eeMsg, groupChatMsg, activeNowMsg, realCustomerMsg],
+    { ownPostsOnly: true, trackedPostIdsByAccount }
+  );
+  assert.deepEqual(filtered.map(x => x.id), ['cmt_own', 'cmt_tracked', 'msg_real']);
 });
