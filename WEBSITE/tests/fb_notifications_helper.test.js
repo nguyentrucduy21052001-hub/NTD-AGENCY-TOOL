@@ -24,6 +24,8 @@ import {
   isNotificationWithinLast24Hours,
   isNotificationOlderThanRetention,
   pruneExpiredNotifications,
+  extractCommentBodyFromNotifText,
+  hasGenericNotificationPreviewOnly,
   formatInteractionZaloMessage
 } from '../fb_notifications_helper.js';
 
@@ -509,4 +511,70 @@ test('7-day retention auto-deletes expired notifications and cleans stale tombst
   assert.deepEqual(activeAfter.map(x => x.id), ['k1', 'k2', 'k3']);
   assert.equal(res.list.some(x => x.id === 'e1' && x.deleted === true), true);
   assert.equal(res.list.some(x => x.id === 't_old'), false);
+});
+
+test('extractCommentBodyFromNotifText & hasGenericNotificationPreviewOnly detect bare vs real previews', () => {
+  assert.equal(
+    extractCommentBodyFromNotifText('Nguyễn Văn A đã bình luận về bài viết của bạn: "Em xin giá wifi 0912345678"'),
+    'Em xin giá wifi 0912345678'
+  );
+  assert.equal(
+    extractCommentBodyFromNotifText('Nguyễn Văn A đã bình luận về bài viết của bạn.'),
+    ''
+  );
+  assert.equal(hasGenericNotificationPreviewOnly({ type: 'message', snippet: '' }), true);
+  assert.equal(hasGenericNotificationPreviewOnly({ type: 'message', snippet: 'Tin nhắn chưa đọc' }), true);
+  assert.equal(hasGenericNotificationPreviewOnly({ type: 'message', snippet: 'Ib em tư vấn lắp mạng nhé' }), false);
+  assert.equal(hasGenericNotificationPreviewOnly({ type: 'comment', snippet: 'Khách A đã bình luận về bài viết của bạn.' }), true);
+  assert.equal(hasGenericNotificationPreviewOnly({ type: 'comment', snippet: 'Khách A đã bình luận về bài viết của bạn: "Ib giá"' }), false);
+});
+
+test('mergeFacebookNotifications upgrades blank E2EE/comment placeholder with fetched real content & keeps post context', () => {
+  const placeholder = normalizeNotificationItem({
+    ownerUsername: 'dng_chiltk15',
+    type: 'message',
+    accountId: 'acc_ht',
+    accountName: 'FB ( Huyền Trân ) 18/11',
+    senderName: 'Khánh Nhỏ',
+    snippet: '',
+    targetUrl: 'https://www.facebook.com/messages/e2ee/t/2321290868723225/',
+    createdAt: 1000,
+    updatedAt: 1000
+  });
+
+  const fetchedRealMsg = {
+    ownerUsername: 'dng_chiltk15',
+    type: 'message',
+    accountId: 'acc_ht',
+    accountName: 'FB ( Huyền Trân ) 18/11',
+    senderName: 'Khánh Nhỏ',
+    snippet: 'Bên mình có gói lắp wifi 180k không ạ? Gọi 0987654321 giúp em',
+    targetUrl: 'https://www.facebook.com/messages/e2ee/t/2321290868723225/',
+    updatedAt: 2000
+  };
+
+  const { merged } = mergeFacebookNotifications([placeholder], [fetchedRealMsg]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].snippet, 'Bên mình có gói lắp wifi 180k không ạ? Gọi 0987654321 giúp em');
+  assert.deepEqual(merged[0].phones, ['0987654321']);
+
+  const commentItem = normalizeNotificationItem({
+    ownerUsername: 'dng_chiltk15',
+    type: 'comment',
+    accountId: 'acc_ht',
+    accountName: 'FB ( Huyền Trân ) 18/11',
+    senderName: 'Trần Minh',
+    snippet: 'Ib gói cước Đà Nẵng cho mình nhé 0905111222',
+    postSnippet: 'Lắp đặt WiFi FPT miễn phí hòa mạng tháng 12...',
+    groupName: 'Hội Cư Dân Đà Nẵng',
+    ownPostVerified: true,
+    targetUrl: 'https://www.facebook.com/groups/123/posts/456/?comment_id=789'
+  });
+
+  assert.equal(isNotificationRelevantToOwnPosts(commentItem), true);
+  const zaloTxt = formatInteractionZaloMessage([commentItem]);
+  assert.match(zaloTxt, /Ib gói cước Đà Nẵng/);
+  assert.match(zaloTxt, /Hội Cư Dân Đà Nẵng/);
+  assert.match(zaloTxt, /Lắp đặt WiFi FPT/);
+  assert.match(zaloTxt, /0905111222/);
 });

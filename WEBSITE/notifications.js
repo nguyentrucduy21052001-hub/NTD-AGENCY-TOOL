@@ -22,7 +22,7 @@ import {
   isNotificationRelevantToOwnPosts,
   isNotificationWithinLast24Hours,
   pruneExpiredNotifications
-} from './fb_notifications_helper.js?v=20261216_1015';
+} from './fb_notifications_helper.js?v=20261216_1035';
 
 const $ = id => document.getElementById(id);
 
@@ -152,7 +152,7 @@ async function persistOwnNotifications(nextOwnList) {
     }).catch(() => {});
   }
   try {
-    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261216_1015');
+    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261216_1035');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       await pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: true, fbNotifications: cleanOwn }).catch(() => {});
@@ -161,7 +161,7 @@ async function persistOwnNotifications(nextOwnList) {
 }
 
 async function applyOwnerUpdatesMap(ownerUpdates) {
-  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261216_1015');
+  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261216_1035');
   const tasks = [];
   for (const [owner, nextList] of ownerUpdates.entries()) {
     const normOwner = normalizeNotificationOwner(owner);
@@ -408,6 +408,17 @@ function renderList() {
       ? `<span class="nf-badge owner" title="Nhân viên / tài khoản hệ thống sở hữu">${escapeHtml('🧑 ' + (item.ownerUsername || viewerActor.username || 'n/a'))}</span>`
       : '';
 
+    const rawSnippet = String(item.snippet || '').trim();
+    const isE2eeLink = /\/messages\/e2ee\//i.test(item.targetUrl || '');
+    const displaySnippet = rawSnippet || (isMsg
+      ? (isE2eeLink
+          ? '🔐 Tin nhắn mã hóa đầu cuối (E2EE) — bấm "Quét tin nhắn & bình luận" để tự mở đọc nội dung hoặc bấm "Mở nick trả lời".'
+          : '(Chưa lấy được nội dung xem trước — bấm "Mở nick trả lời" để xem trực tiếp)')
+      : '(Chưa lấy được nội dung bình luận — bấm "Mở nick trả lời" để xem trực tiếp)');
+    const postContextHtml = (item.groupName || item.postSnippet)
+      ? `<div class="nf-post-context">${item.groupName ? `<span class="nf-post-group">📌 ${escapeHtml(item.groupName)}</span>` : ''}${item.postSnippet ? `<span class="nf-post-excerpt" title="${escapeHtml(item.postSnippet)}">📝 Bài viết: "${escapeHtml(item.postSnippet.slice(0, 120))}${item.postSnippet.length > 120 ? '...' : ''}"</span>` : ''}</div>`
+      : '';
+
     return `
       <article class="nf-item ${isUnread ? 'unread' : 'handled'}" data-id="${escapeHtml(item.id)}" data-item-key="${escapeHtml(itemKey)}">
         <div class="nf-type-icon ${typeCls}">${typeEmoji}</div>
@@ -422,7 +433,8 @@ function renderList() {
             ${phoneBadge}
             ${item.zaloNotifiedAt ? '<span class="nf-badge zalo-sent" title="Đã báo về Zalo Bot">📲 Đã báo Zalo</span>' : ''}
           </div>
-          <div class="nf-snippet">${escapeHtml(item.snippet || '(Không có nội dung xem trước)')}</div>
+          <div class="nf-snippet">${escapeHtml(displaySnippet)}</div>
+          ${postContextHtml}
           <div class="nf-meta-line">
             <span>🕒 ${escapeHtml(formatTimeAgo(item.updatedAt || item.createdAt, item.timeLabel))}</span>
             ${item.targetUrl ? `<span style="opacity:0.8">${escapeHtml(item.targetUrl.slice(0, 75))}${item.targetUrl.length > 75 ? '...' : ''}</span>` : ''}
@@ -619,7 +631,7 @@ async function loadStateAndRender() {
           }
         }
         if (Array.isArray(extState.accounts) && extState.accounts.length > 0) {
-          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261216_1015');
+          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261216_1035');
           const { deletedAccounts = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
           const mergedAccs = applyAccountDeletionTombstones(
             mergeAccountLists(accounts, extState.accounts, false),
@@ -642,7 +654,7 @@ async function loadStateAndRender() {
       getActiveSyncUsername,
       hydrateLocalFromSupabase,
       supabaseFetchAllUserNotifications
-    } = await import('./supabase.js?v=20261216_1015');
+    } = await import('./supabase.js?v=20261216_1035');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       const hRes = await hydrateLocalFromSupabase(username, { force: false });

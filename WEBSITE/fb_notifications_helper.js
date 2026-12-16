@@ -84,6 +84,40 @@ function foldSimple(str = '') {
     .trim();
 }
 
+export function extractCommentBodyFromNotifText(text = '') {
+  const raw = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  // Facebook notifications thường dạng: `<Tên> đã bình luận về bài viết của bạn: "<nội dung>"` hoặc `... của bạn: <nội dung>`
+  const quoted = raw.match(/(?:bài viết|ảnh|hình ảnh|video|thước phim|reels?|livestream|trạng thái|liên kết|bài đăng|dòng thời gian|post|photo|picture|video|reel|timeline)[^:]{0,60}:\s*[“"']?(.+?)[”"']?\s*$/i);
+  if (quoted && quoted[1]) {
+    const cleaned = quoted[1].replace(/\s*(?:\d+\s*(?:phút|giờ|ngày|tuần|giây|min|mins|hr|hrs|h|m|d)\s*(?:trước)?|vừa xong|just now)\s*$/i, '').trim();
+    if (cleaned.length >= 2) return cleaned;
+  }
+  return '';
+}
+
+export function hasGenericNotificationPreviewOnly(itemOrSnippet = '') {
+  const isObj = itemOrSnippet && typeof itemOrSnippet === 'object';
+  const type = isObj ? itemOrSnippet.type : '';
+  let snippet = isObj ? String(itemOrSnippet.snippet || '') : String(itemOrSnippet || '');
+  snippet = snippet.replace(/\s+/g, ' ').trim();
+  if (!snippet) return true;
+  if (/^(?:\(không có nội dung xem trước\)|\[tin nhắn đang chờ\]\s*(?:tin nhắn chưa đọc|unread message)?|tin nhắn chưa đọc|unread message|bạn có tin nhắn mới|new message|chưa có nội dung xem trước)$/i.test(snippet)) {
+    return true;
+  }
+  if (type === 'comment' || (!isObj && (OWN_POST_VI_RE.test(snippet) || OWN_POST_EN_RE.test(snippet)))) {
+    const withoutTime = snippet
+      .replace(/\s*(?:·\s*)?(?:\d+\s*(?:phút|giờ|ngày|tuần|tháng|năm|giây|min|mins|hr|hrs|h|m|d|w)\s*(?:trước)?|vừa xong|just now|hôm nay|today)\s*$/i, '')
+      .trim();
+    const body = extractCommentBodyFromNotifText(withoutTime);
+    if (body && body.length >= 2) return false;
+    if (/^.{2,90}(?:đã\s+(?:bình luận|trả lời|nhắc đến bạn)|commented|replied|mentioned you)[^:]{0,120}\.?$/i.test(withoutTime)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isOwnPostCommentText(text = '', accountName = '', accountType = 'personal') {
   const raw = String(text || '').replace(/\s+/g, ' ').trim();
   if (!raw) return false;
@@ -123,6 +157,7 @@ export function isNotificationRelevantToOwnPosts(item = {}, options = {}) {
   // Comment notification: chỉ giữ bình luận trên bài viết do chính nick/page đó đăng
   const textCombined = `${item.snippet || ''}`;
   if (NOTIF_HARD_REJECT_RE.test(textCombined)) return false;
+  if (item.ownPostVerified === true) return true;
   if (isOwnPostCommentText(textCombined, item.accountName, item.accountType)) return true;
 
   const trackedMap = options.trackedPostIdsByAccount;
@@ -300,6 +335,8 @@ export function buildNotificationCompositeKey(item = {}) {
 export function normalizeNotificationItem(raw = {}, now = Date.now()) {
   const type = raw.type === 'message' ? 'message' : (raw.type === 'pin' ? 'pin' : 'comment');
   const snippet = String(raw.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  const postSnippet = String(raw.postSnippet || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+  const groupName = String(raw.groupName || '').replace(/\s+/g, ' ').trim().slice(0, 120);
   const targetUrl = normalizeFacebookTargetUrl(raw.targetUrl || raw.postUrl || '');
   const postUrl = normalizeFacebookTargetUrl(raw.postUrl || '');
   const phones = Array.isArray(raw.phones) && raw.phones.length > 0
@@ -317,6 +354,9 @@ export function normalizeNotificationItem(raw = {}, now = Date.now()) {
     accountFbId: String(raw.accountFbId || '').trim(),
     senderName: String(raw.senderName || 'Khách hàng Facebook').trim().slice(0, 120),
     snippet,
+    postSnippet,
+    groupName,
+    ownPostVerified: Boolean(raw.ownPostVerified),
     targetUrl: targetUrl || postUrl || ((type === 'message' || type === 'pin') ? 'https://www.facebook.com/messages/' : 'https://www.facebook.com/notifications/'),
     postUrl,
     timeLabel: String(raw.timeLabel || '').trim().slice(0, 60),
@@ -378,25 +418,53 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
   for (const raw of incomingArr) {
     if (!raw || typeof raw !== 'object') continue;
     const item = normalizeNotificationItem(raw, now);
-    const prev = map.get(item.id);
+    let prev = map.get(item.id);
+    // Nếu trước đó lưu một mục rỗng "(Không có nội dung xem trước)" / header chung cho cùng thread/post+sender, nâng cấp tại chỗ thay vì đẻ bản sao
+    if (!prev && !item.deleted && !hasGenericNotificationPreviewOnly(item)) {
+      const targetNorm = normalizeFacebookTargetUrl(item.targetUrl || item.postUrl || '');
+      const senderNorm = String(item.senderName || '').trim().toLowerCase();
+      for (const [candId, cand] of map.entries()) {
+        if (!cand || cand.deleted) continue;
+        if (cand.type !== item.type || cand.accountId !== item.accountId) continue;
+        if (normalizeNotificationOwner(cand.ownerUsername) !== normalizeNotificationOwner(item.ownerUsername)) continue;
+        if (String(cand.senderName || '').trim().toLowerCase() !== senderNorm) continue;
+        const candTarget = normalizeFacebookTargetUrl(cand.targetUrl || cand.postUrl || '');
+        if (!targetNorm || !candTarget || candTarget !== targetNorm) continue;
+        if (hasGenericNotificationPreviewOnly(cand)) {
+          prev = cand;
+          map.delete(candId);
+          break;
+        }
+      }
+    }
     if (!prev) {
       map.set(item.id, item);
       if (!item.deleted) newlyAdded.push(item);
     } else {
       const nextDeleted = (prev.deleted && !raw.forceRestore) ? true : Boolean(item.deleted);
+      const nextSnippet = (!hasGenericNotificationPreviewOnly(item) && item.snippet)
+        ? item.snippet
+        : (prev.snippet || item.snippet);
+      const nextPhones = item.phones.length
+        ? item.phones
+        : (prev.phones.length ? prev.phones : (item.type === 'pin' ? [] : extractPhonesFromText(`${item.senderName || prev.senderName || ''} ${nextSnippet}`)));
       const merged = {
         ...prev,
+        id: prev.id,
         ownerUsername: item.ownerUsername || prev.ownerUsername || '',
         accountName: item.accountName || prev.accountName,
         accountType: item.accountType || prev.accountType,
         accountFbId: item.accountFbId || prev.accountFbId,
         senderName: item.senderName || prev.senderName,
-        snippet: item.snippet || prev.snippet,
+        snippet: nextSnippet,
+        postSnippet: item.postSnippet || prev.postSnippet || '',
+        groupName: item.groupName || prev.groupName || '',
+        ownPostVerified: Boolean(prev.ownPostVerified || item.ownPostVerified),
         targetUrl: item.targetUrl || prev.targetUrl,
         postUrl: item.postUrl || prev.postUrl,
         timeLabel: item.timeLabel || prev.timeLabel,
-        phones: item.phones.length ? item.phones : prev.phones,
-        hasPhone: item.hasPhone || prev.hasPhone,
+        phones: nextPhones,
+        hasPhone: nextPhones.length > 0,
         status: prev.status === 'handled' ? 'handled' : item.status,
         deleted: nextDeleted,
         deletedAt: nextDeleted ? (prev.deletedAt || item.deletedAt || now) : null,
@@ -404,7 +472,7 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
         updatedAt: Math.max(prev.updatedAt, item.updatedAt),
         zaloNotifiedAt: prev.zaloNotifiedAt || item.zaloNotifiedAt || null
       };
-      map.set(item.id, merged);
+      map.set(merged.id, merged);
     }
   }
 
@@ -469,6 +537,10 @@ export function mergeNotificationsAcrossOwners(ownerEntries = [], maxTotal = 120
         map.set(key, prev ? {
           ...prev,
           ...item,
+          snippet: (!hasGenericNotificationPreviewOnly(item) && item.snippet) ? item.snippet : (prev.snippet || item.snippet),
+          postSnippet: item.postSnippet || prev.postSnippet || '',
+          groupName: item.groupName || prev.groupName || '',
+          ownPostVerified: Boolean(prev.ownPostVerified || item.ownPostVerified),
           status: (prev.status === 'handled' || item.status === 'handled')
             ? ((item.updatedAt || 0) >= (prev.updatedAt || 0) ? item.status : prev.status)
             : 'unread',
@@ -517,7 +589,7 @@ export function filterFacebookNotifications(list = [], filters = {}) {
     if (status === 'handled' && item.status !== 'handled') return false;
     if (phoneOnly && !item.hasPhone) return false;
     if (query) {
-      const hay = `${item.ownerUsername || ''} ${item.accountName} ${item.senderName} ${item.snippet} ${(item.phones || []).join(' ')} ${item.targetUrl}`.toLowerCase();
+      const hay = `${item.ownerUsername || ''} ${item.accountName} ${item.senderName} ${item.snippet} ${item.postSnippet || ''} ${item.groupName || ''} ${(item.phones || []).join(' ')} ${item.targetUrl}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
     return true;
@@ -633,6 +705,12 @@ export function formatInteractionZaloMessage(items = []) {
     lines.push(`👤 ${it.type === 'pin' ? 'Trạng thái' : 'Khách'}: ${it.senderName}`);
     if (it.snippet) {
       lines.push(`📝 "${it.snippet.slice(0, 140)}${it.snippet.length > 140 ? '...' : ''}"`);
+    } else if (it.type === 'message') {
+      lines.push('📝 "(Tin nhắn mã hóa đầu cuối — bấm link bên dưới để mở xem trực tiếp)"');
+    }
+    if (it.groupName || it.postSnippet) {
+      const ctxParts = [it.groupName, it.postSnippet ? `"${it.postSnippet.slice(0, 80)}${it.postSnippet.length > 80 ? '...' : ''}"` : ''].filter(Boolean);
+      lines.push(`📌 Bài viết: ${ctxParts.join(' — ')}`);
     }
     if (it.phones?.length) {
       lines.push(`📞 SĐT phát hiện: ${it.phones.join(', ')}`);
