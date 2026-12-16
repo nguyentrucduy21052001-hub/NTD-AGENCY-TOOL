@@ -28,7 +28,7 @@ import {
   filterContactsByPermission,
   filterDeletedContacts,
   canDeleteContact
-} from './contacts_helper.js?v=20261214_1930';
+} from './contacts_helper.js?v=20261215_1720';
 
 const $ = id => document.getElementById(id);
 
@@ -541,6 +541,10 @@ function openDetailModal(contact) {
         </div>
       </div>
       <div class="ct-detail-item">
+        <div class="ct-detail-lbl">Ghi chú</div>
+        <div class="ct-detail-val" style="color:#34d399;font-weight:600">${escapeHtml(contact.note || 'Chưa có ghi chú')}</div>
+      </div>
+      <div class="ct-detail-item">
         <div class="ct-detail-lbl">Ngày nhập</div>
         <div class="ct-detail-val">${escapeHtml(contact.dateDisplay || contact.rawDateNote || '--')}</div>
         ${overdue ? `<div class="ct-overdue-modal-alert">🔴 Đã cập nhật ${ageDays} ngày trước (quá ${CONTACT_OVERDUE_DAYS} ngày) — Cần kiểm tra và đưa ra phương án giải quyết.</div>` : ''}
@@ -669,6 +673,13 @@ function renderContactsList(list, todayIso) {
           <div class="ct-fanpage-row" title="Fanpage: ${escapeHtml(c.fanpage)}">
             <span>📢</span>
             <span class="ct-fanpage-text">${escapeHtml(c.fanpage)}</span>
+          </div>
+        ` : ''}
+
+        ${c.note ? `
+          <div class="ct-note-row" title="Ghi chú: ${escapeHtml(c.note)}">
+            <span>📝</span>
+            <span class="ct-note-text">${escapeHtml(c.note)}</span>
           </div>
         ` : ''}
 
@@ -875,7 +886,7 @@ function bindEvents() {
       showToast('⚠️ Không có dữ liệu để xuất Excel.');
       return;
     }
-    const headers = ['STT', 'Họ và tên', 'Số điện thoại', 'Nhà mạng', 'Địa chỉ', 'Khu vực', 'Fanpage', 'Người nhận data', 'Thời gian nhận', 'Người nhập', 'Ngày nhập', 'Mã lần lưu'];
+    const headers = ['STT', 'Họ và tên', 'Số điện thoại', 'Nhà mạng', 'Địa chỉ', 'Khu vực', 'Fanpage', 'Ghi chú', 'Người nhận data', 'Thời gian nhận', 'Người nhập', 'Ngày nhập', 'Mã lần lưu'];
     const rows = list.map(c => {
       const cl = claimsMap[c.key];
       return [
@@ -886,6 +897,7 @@ function bindEvents() {
         c.address,
         c.province,
         c.fanpage || '',
+        c.note || '',
         cl?.claimedBy || 'Chưa nhận',
         cl?.claimedAt ? formatClaimTime(cl.claimedAt) : '',
         c.enteredBy,

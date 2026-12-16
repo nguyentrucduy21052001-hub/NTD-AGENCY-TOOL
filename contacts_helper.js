@@ -141,20 +141,22 @@ function cellText(cell) {
   return '';
 }
 
-function isHeaderPlaceholderRow({ name, rawPhone, address, batchId, enteredBy, fanpage }) {
+function isHeaderPlaceholderRow({ name, rawPhone, address, batchId, enteredBy, fanpage, note }) {
   const n = String(name || '').trim().toLowerCase();
   const p = String(rawPhone || '').trim().toLowerCase();
   const a = String(address || '').trim().toLowerCase();
   const b = String(batchId || '').trim().toLowerCase();
   const e = String(enteredBy || '').trim().toLowerCase();
   const f = String(fanpage || '').trim().toLowerCase();
+  const g = String(note || '').trim().toLowerCase();
   const looksLikeNameHeader = n === 'họ và tên' || n === 'họ tên' || n === 'tên';
   const looksLikeOtherHeader =
     p === 'số điện thoại' || p === 'sđt' ||
     a === 'địa chỉ' ||
     b === 'mã lần lưu' || b === 'mã lưu' ||
     e === 'người nhập' ||
-    f === 'fanpage' || f === 'page';
+    f === 'fanpage' || f === 'page' ||
+    g === 'ghi chú' || g === 'note';
   return looksLikeNameHeader && looksLikeOtherHeader;
 }
 
@@ -218,6 +220,7 @@ export function normalizeGvizPayload(payload) {
   const idxDateRaw = colIndexByName(['ngày nhập gốc'], 6);
   const idxEnteredBy = colIndexByName(['người nhập'], 7);
   const idxFanpage = colIndexByName(['fanpage', 'page', 'trang'], 8);
+  const idxNote = colIndexByName(['ghi chú', 'ghi chu', 'note'], -1);
 
   const contacts = [];
   for (let i = 0; i < rows.length; i++) {
@@ -228,14 +231,15 @@ export function normalizeGvizPayload(payload) {
     const address = cellText(cells[idxAddr]);
     const enteredBy = cellText(cells[idxEnteredBy]) || 'Chưa rõ';
     const fanpage = cellText(cells[idxFanpage]);
+    const note = idxNote >= 0 ? cellText(cells[idxNote]) : '';
     const batchId = cellText(cells[idxBatch]);
     const rawDateStr = cellText(cells[idxDateRaw]);
     const dateInfo = parseGvizDateCell(cells[idxDateDisplay], rawDateStr);
     const rawStt = cells[idxStt]?.v ?? cells[idxStt]?.f ?? (i + 1);
     const stt = Number(rawStt) || (i + 1);
 
-    if (!name && !phone && !address && !fanpage) continue;
-    if (isHeaderPlaceholderRow({ name, rawPhone, address, batchId, enteredBy, fanpage })) continue;
+    if (!name && !phone && !address && !fanpage && !note) continue;
+    if (isHeaderPlaceholderRow({ name, rawPhone, address, batchId, enteredBy, fanpage, note })) continue;
 
     const province = extractProvinceFromAddress(address);
     const carrier = detectPhoneCarrier(phone);
@@ -254,6 +258,7 @@ export function normalizeGvizPayload(payload) {
       address,
       province,
       fanpage,
+      note,
       dateIso: dateInfo.iso,
       dateDisplay: dateInfo.display || cellText(cells[idxDateDisplay]),
       rawDateNote: cellText(cells[idxDateDisplay]),
@@ -350,7 +355,7 @@ export function filterContacts(contacts = [], filters = {}, claimsMap = {}) {
     if (dateTo && !c.dateIso) return false;
 
     if (q) {
-      const hay = `${c.name} ${c.phone} ${c.rawPhone} ${c.address} ${c.province} ${c.fanpage || ''} ${c.enteredBy} ${c.batchId} ${claim?.claimedBy || ''}`.toLowerCase();
+      const hay = `${c.name} ${c.phone} ${c.rawPhone} ${c.address} ${c.province} ${c.fanpage || ''} ${c.note || ''} ${c.enteredBy} ${c.batchId} ${claim?.claimedBy || ''}`.toLowerCase();
       const hitText = hay.includes(q);
       const hitPhoneDigits = qDigits.length >= 3 && c.phone.includes(qDigits);
       if (!hitText && !hitPhoneDigits) return false;

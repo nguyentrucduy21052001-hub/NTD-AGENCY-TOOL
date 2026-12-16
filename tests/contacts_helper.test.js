@@ -158,3 +158,17 @@ test('getContactAgeDays, isContactOverdue, summary overdueCount, and overdue fil
   const overdueList = filterContacts(datedContacts, { claimStatus: 'overdue', todayIso }, {});
   assert.deepEqual(overdueList.map(c => c.key), ['d4', 'd5']);
 });
+
+test('parseGvizResponseText extracts Ghi chú column and supports searching by note', () => {
+  const withNoteGviz = `/*O_o*/
+__cb({"version":"0.6","status":"ok","sig":"3","table":{"cols":[{"id":"A","label":"STT"},{"id":"B","label":"Họ và tên"},{"id":"C","label":"Số điện thoại"},{"id":"D","label":"Mã lần lưu"},{"id":"E","label":"Địa chỉ"},{"id":"F","label":"Ngày nhập"},{"id":"G","label":"Ngày nhập gốc"},{"id":"H","label":"Người nhập"},{"id":"I","label":"Fanpage"},{"id":"J","label":"Ghi chú"}],"rows":[{"c":[{"v":1},{"v":"Nguyễn Ngân"},{"v":"0962008617"},{"v":"n-1"},{"v":"5, ấp 2, Xã Mỹ Thành, Đồng Tháp"},{"v":"15/12/2026"},{"v":"2026-12-15"},{"v":"dng_linhpna"},{"v":"FPT Telecom - CN Đồng Tháp"},{"v":"LinhPNA (07/12/2026 14:16): kH chưa xây nhà xong"}]},{"c":[{"v":2},{"v":"Họ và tên"},{"v":"Số điện thoại"},{"v":"Mã lần lưu"},{"v":"Địa chỉ"},{"v":"Ngày nhập"},{"v":"Ngày nhập gốc"},{"v":"Người nhập"},{"v":"Fanpage"},{"v":"Ghi chú"}]}]}});`;
+
+  const parsed = parseGvizResponseText(withNoteGviz);
+  assert.equal(parsed.contacts.length, 1);
+  assert.equal(parsed.contacts[0].name, 'Nguyễn Ngân');
+  assert.equal(parsed.contacts[0].fanpage, 'FPT Telecom - CN Đồng Tháp');
+  assert.equal(parsed.contacts[0].note, 'LinhPNA (07/12/2026 14:16): kH chưa xây nhà xong');
+
+  assert.equal(filterContacts(parsed.contacts, { query: 'xây nhà xong' }).length, 1);
+  assert.equal(filterContacts(parsed.contacts, { query: 'không khớp' }).length, 0);
+});
