@@ -1,5 +1,5 @@
 // worker.js – Background service worker (multi-account parallel)
-import {validate, groups, getTodayDateStr, parseUniversalCookies, cookiesObjToStr, hasCompleteFacebookCookies, findBannedWords, activateAccountSessionDirectly, generate2FACode, fetchTokenEAAG, fetchTokenEAAB, getAccountDailyLimit, normalizeAccountDailyLimits, recordPostedGroupUrl, resolveAssignedPostForAccount, shouldAttemptSessionRelogin, parseProxyString, formatProxyDisplay, normalizeProxyString, isRateLimitErrorPayload, isAccountRateLimitActive} from './core.js';
+import {validate, groups, getTodayDateStr, parseUniversalCookies, cookiesObjToStr, hasCompleteFacebookCookies, findBannedWords, activateAccountSessionDirectly, generate2FACode, fetchTokenEAAG, fetchTokenEAAB, getAccountDailyLimit, normalizeAccountDailyLimits, recordPostedGroupUrl, resolveAssignedPostForAccount, shouldAttemptSessionRelogin, parseProxyString, formatProxyDisplay, normalizeProxyString, isRateLimitErrorPayload, isAccountRateLimitActive, classifyGroupPostFailure, removeGroupUrlFromCollectionData} from './core.js';
 import { checkCurrentLicense } from './license.js';
 import { mapsExtract } from './maps_extract.js';
 import {
@@ -45,7 +45,7 @@ import {
 } from './fb_notifications_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261216_1105';
+const WORKER_VERSION = '20261216_1120';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -4410,6 +4410,73 @@ async function stopFbNotificationScan() {
   return { ok: true, stopped: true };
 }
 
+let _groupListCleanupQueue = Promise.resolve();
+async function autoRemoveFailedGroupUrl({ groupUrl = '', accountId = '', isGlobalGroupDefect = false } = {}) {
+  if (!groupUrl) return { removedAny: false, removedLocations: [] };
+  const run = async () => {
+    const st = await chrome.storage.local.get([
+      'accounts',
+      'groupCategories',
+      'draft',
+      'scheduledPostJobs',
+      'lastSelectedCategory'
+    ]);
+    const res = removeGroupUrlFromCollectionData({
+      groupUrl,
+      accountId,
+      isGlobalGroupDefect,
+      accounts: Array.isArray(st.accounts) ? st.accounts : [],
+      groupCategories: Array.isArray(st.groupCategories) ? st.groupCategories : [],
+      draft: st.draft || null,
+      scheduledPostJobs: Array.isArray(st.scheduledPostJobs) ? st.scheduledPostJobs : [],
+      lastSelectedCategory: st.lastSelectedCategory || ''
+    });
+
+    if (!res.removedAny) return res;
+
+    const toSet = {};
+    if (res.changedKeys.includes('accounts')) toSet.accounts = res.accounts;
+    if (res.changedKeys.includes('groupCategories')) toSet.groupCategories = res.groupCategories;
+    if (res.changedKeys.includes('draft')) toSet.draft = res.draft;
+    if (res.changedKeys.includes('scheduledPostJobs')) toSet.scheduledPostJobs = res.scheduledPostJobs;
+
+    if (Object.keys(toSet).length > 0) {
+      await chrome.storage.local.set(toSet);
+    }
+
+    if (!globalThis.__NTD_TEST_ENV__) {
+      const syncKeys = res.changedKeys.filter(k => ['accounts', 'groupCategories', 'draft', 'scheduledPostJobs'].includes(k));
+      if (syncKeys.length > 0) {
+        const username = await resolveActiveSyncUsername().catch(() => '');
+        if (username) {
+          await pushLocalChangesToSupabase(username, syncKeys, {
+            allowReduce: true,
+            ...(toSet.accounts ? { accounts: toSet.accounts } : {}),
+            ...(toSet.groupCategories ? { groupCategories: toSet.groupCategories } : {}),
+            ...(toSet.draft ? { draft: toSet.draft } : {}),
+            ...(toSet.scheduledPostJobs ? { scheduledPostJobs: toSet.scheduledPostJobs } : {})
+          }).catch(() => {});
+        }
+      }
+      if (toSet.scheduledPostJobs) {
+        await syncScheduleAlarms().catch(() => {});
+      }
+    }
+
+    broadcastFbNotifyEvent({
+      type: 'GROUP_AUTO_REMOVED',
+      groupUrl,
+      accountId,
+      removedLocations: res.removedLocations
+    });
+    return res;
+  };
+
+  const p = _groupListCleanupQueue.then(run, run);
+  _groupListCleanupQueue = p.catch(() => {});
+  return p;
+}
+
 export async function getActiveFacebookProcessStatus(options = {}) {
   if (!options?.ignoreNotifyScan && fbNotifyScanRunning) {
     return { busy: true, reason: 'Đang quét tin nhắn & bình luận Facebook' };
@@ -7430,6 +7497,7 @@ async function executeStartAllCampaign(raw, { preserveDraft = false } = {}) {
   const humanBehavior = raw.humanBehavior !== undefined ? !!raw.humanBehavior : true;
   const enableBreak = raw.enableBreak !== undefined ? !!raw.enableBreak : true;
   const autoSkipOnError = raw.autoSkipOnError !== undefined ? !!raw.autoSkipOnError : true;
+  const autoRemoveFailedGroup = raw.autoRemoveFailedGroup !== undefined ? !!raw.autoRemoveFailedGroup : true;
   const accountOrder = ['round_robin', 'sequential', 'parallel'].includes(raw.accountOrder) ? raw.accountOrder : 'sequential';
   const splitSharedGroups = !!raw.splitSharedGroups;
 
@@ -7443,6 +7511,7 @@ async function executeStartAllCampaign(raw, { preserveDraft = false } = {}) {
     randomTag,
     humanBehavior,
     autoSkipOnError,
+    autoRemoveFailedGroup,
     enableBreak,
     breakAfter,
     breakMinutes,
@@ -7619,6 +7688,7 @@ async function executeStartAllCampaign(raw, { preserveDraft = false } = {}) {
       randomTag: d.randomTag,
       humanBehavior: d.humanBehavior,
       autoSkipOnError: d.autoSkipOnError,
+      autoRemoveFailedGroup: d.autoRemoveFailedGroup,
       enableBreak: d.enableBreak,
       breakAfter: d.breakAfter,
       breakMinutes: d.breakMinutes,
@@ -7665,6 +7735,7 @@ async function executeStartAllCampaign(raw, { preserveDraft = false } = {}) {
       randomTag: d.randomTag,
       humanBehavior: d.humanBehavior,
       autoSkipOnError: d.autoSkipOnError,
+      autoRemoveFailedGroup: d.autoRemoveFailedGroup,
       enableBreak: d.enableBreak,
       breakAfter: d.breakAfter,
       breakMinutes: d.breakMinutes,
@@ -9993,6 +10064,7 @@ function handleRuntimeMessage(m, sender, reply) {
       const humanBehavior = rawD.humanBehavior !== undefined ? !!rawD.humanBehavior : true;
       const enableBreak = rawD.enableBreak !== undefined ? !!rawD.enableBreak : true;
       const autoSkipOnError = rawD.autoSkipOnError !== undefined ? !!rawD.autoSkipOnError : true;
+      const autoRemoveFailedGroup = rawD.autoRemoveFailedGroup !== undefined ? !!rawD.autoRemoveFailedGroup : true;
       const d = {
         ...rawD,
         gap: gapMin,
@@ -10001,6 +10073,7 @@ function handleRuntimeMessage(m, sender, reply) {
         randomTag,
         humanBehavior,
         autoSkipOnError,
+        autoRemoveFailedGroup,
         enableBreak,
         breakAfter,
         breakMinutes,
@@ -10068,6 +10141,7 @@ function handleRuntimeMessage(m, sender, reply) {
         randomTag: d.randomTag,
         humanBehavior: d.humanBehavior,
         autoSkipOnError: d.autoSkipOnError,
+        autoRemoveFailedGroup: d.autoRemoveFailedGroup,
         enableBreak: d.enableBreak,
         breakAfter: d.breakAfter,
         breakMinutes: d.breakMinutes,
@@ -10774,6 +10848,39 @@ function handleRuntimeMessage(m, sender, reply) {
           c.breakNote = 'Đã điền bài (Chế độ xem trước). Kiểm tra tab Facebook.';
           await saveCampaigns(campaigns);
           return {ok: true};
+        }
+
+        // Tự động xóa group khỏi danh sách nếu không đăng được vì lý do thuộc về chính group
+        if (c.autoRemoveFailedGroup !== false && (status === 'skipped' || status === 'error' || status === 'unknown')) {
+          const failedGroupUrl = c.jobs?.[c.index]?.url || '';
+          const groupCls = classifyGroupPostFailure({
+            status,
+            note: m.note,
+            authExpired: Boolean(m.authExpired),
+            accountMismatch: Boolean(m.accountMismatch),
+            rateLimited: Boolean(m.rateLimited),
+            errorCode: m.errorCode
+          });
+          if (failedGroupUrl && groupCls.shouldRemoveGroup) {
+            const removeRes = await autoRemoveFailedGroupUrl({
+              groupUrl: failedGroupUrl,
+              accountId,
+              isGlobalGroupDefect: groupCls.isGlobalGroupDefect
+            }).catch(() => ({ removedAny: false, removedLocations: [] }));
+            if (removeRes?.removedAny && c.jobs?.[c.index]) {
+              c.jobs[c.index].removedFromGroupList = true;
+              const curNote = String(c.jobs[c.index].note || '').trim();
+              if (!curNote.includes('Đã tự động xóa khỏi danh sách group')) {
+                c.jobs[c.index].note = `${curNote}${curNote ? ' · ' : ''}🗑️ Đã tự động xóa khỏi danh sách group.`;
+              }
+              if (typeof logRemoteStep === 'function') {
+                logRemoteStep(
+                  `🗑️ [${c.accountName || accountId}] Đã tự động xóa group khỏi danh sách (${(removeRes.removedLocations || []).join(', ')}): ${failedGroupUrl}`,
+                  'warning'
+                ).catch(() => {});
+              }
+            }
+          }
         }
 
         if ((status === 'error' || status === 'unknown') && c.autoSkipOnError === false) {

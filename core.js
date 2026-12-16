@@ -1854,6 +1854,291 @@ export function restoreOpenEditBox(listEl, snapshot) {
   return true;
 }
 
+const NON_GROUP_FAILURE_RE = /(chưa đăng nhập|cookie.*hết hạn|bị đăng xuất|hết phiên|checkpoint|2fa|xác minh danh tính|lệch tài khoản|account mismatch|proxy|err_too_many_retries|tab.*không phản hồi|đã bị đóng|giới hạn tần suất|rate limit|spam|thao tác nhanh|tạm thời không thể sử dụng tính năng|cộng đồng|community standards|bạn hiện không thể sử dụng tính năng này)/i;
+const GLOBAL_GROUP_DEFECT_RE = /(chỉ quản trị viên mới có quyền đăng|chỉ quản trị viên và người kiểm duyệt|only admins(?: and moderators)? can post|đã bị tạm dừng hoặc lưu trữ|nhóm này đã được lưu trữ|nhóm đã bị tạm dừng|this group is archived|group is paused|không tồn tại|đã bị xóa|đổi địa chỉ|trang này không khả dụng|nội dung này hiện không khả dụng|content isn't available|page not found|nhóm mua & bán|bán gì đó|sell something|không hỗ trợ đăng bài thường|không tìm thấy ô tạo bài|không mở được hộp thoại tạo bài|giao diện nhóm khác biệt)/i;
+const PER_ACCOUNT_GROUP_BLOCK_RE = /(chưa tham gia nhóm|cần tham gia nhóm trước khi đăng|chờ phê duyệt|request to join is pending|hạn chế đăng bài trong nhóm này|you cannot post|cannot post in this group|không cho phép trang\/fanpage|không thể chuyển sang tư cách fanpage|chỉ dành cho tài khoản cá nhân|pages aren't allowed)/i;
+
+/**
+ * Phân loại lỗi đăng bài xem có phải do vấn đề của chính Group (nên tự động xóa khỏi danh sách) hay không.
+ * Tuyệt đối không xóa nhầm khi lỗi do nick hết phiên Cookie, checkpoint 2FA, lệch nick, rate-limit hay mất mạng.
+ */
+export function classifyGroupPostFailure({
+  status = '',
+  note = '',
+  authExpired = false,
+  accountMismatch = false,
+  rateLimited = false,
+  errorCode = null
+} = {}) {
+  const s = String(status || '').trim().toLowerCase();
+  const n = String(note || '').replace(/\s+/g, ' ').trim();
+
+  if (authExpired || accountMismatch || rateLimited || s === 'blocked') {
+    return { shouldRemoveGroup: false, isGlobalGroupDefect: false, reasonCategory: 'account_or_session' };
+  }
+  if (isRateLimitErrorPayload(s, n, rateLimited, errorCode)) {
+    return { shouldRemoveGroup: false, isGlobalGroupDefect: false, reasonCategory: 'rate_limit' };
+  }
+  if (NON_GROUP_FAILURE_RE.test(n)) {
+    return { shouldRemoveGroup: false, isGlobalGroupDefect: false, reasonCategory: 'non_group_error' };
+  }
+
+  if (GLOBAL_GROUP_DEFECT_RE.test(n)) {
+    return { shouldRemoveGroup: true, isGlobalGroupDefect: true, reasonCategory: 'global_group_defect' };
+  }
+  if (PER_ACCOUNT_GROUP_BLOCK_RE.test(n)) {
+    return { shouldRemoveGroup: true, isGlobalGroupDefect: false, reasonCategory: 'per_account_group_restriction' };
+  }
+  if (s === 'skipped') {
+    return { shouldRemoveGroup: true, isGlobalGroupDefect: false, reasonCategory: 'skipped_group' };
+  }
+  return { shouldRemoveGroup: false, isGlobalGroupDefect: false, reasonCategory: 'other' };
+}
+
+export function removeGroupUrlFromLines(text = '', targetGroupUrl = '') {
+  const targetKey = getGroupKey(targetGroupUrl);
+  const raw = String(text || '');
+  if (!targetKey || !raw.trim()) return { nextText: raw, removedCount: 0 };
+
+  const lines = raw.split(/\r?\n/);
+  const kept = [];
+  let removedCount = 0;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (getGroupKey(trimmed) === targetKey) {
+      removedCount++;
+      continue;
+    }
+    kept.push(trimmed);
+  }
+  return {
+    nextText: removedCount > 0 ? kept.join('\n') : raw,
+    removedCount
+  };
+}
+
+/**
+ * Tự động xóa 1 link group bị lỗi/không đăng được ra khỏi toàn bộ danh sách liên quan:
+ * - acc.groups của tài khoản (hoặc tất cả nick nếu lỗi thuộc chính group như đã xóa/lưu trữ/chỉ admin/Bán gì đó)
+ * - groupCategories (danh mục nhóm tương ứng hoặc tất cả danh mục nếu lỗi toàn cục của group)
+ * - draft (ô danh sách link chung + slot/accountGroups của chiến dịch hiện tại)
+ * - scheduledPostJobs đang chờ chạy
+ */
+export function removeGroupUrlFromCollectionData({
+  groupUrl = '',
+  accountId = '',
+  isGlobalGroupDefect = false,
+  accounts = [],
+  groupCategories = [],
+  draft = null,
+  scheduledPostJobs = [],
+  lastSelectedCategory = ''
+} = {}) {
+  const targetKey = getGroupKey(groupUrl);
+  if (!targetKey) {
+    return {
+      accounts,
+      groupCategories,
+      draft,
+      scheduledPostJobs,
+      removedLocations: [],
+      changedKeys: [],
+      removedAny: false
+    };
+  }
+
+  const changedKeys = new Set();
+  const removedLocations = [];
+
+  // 1. Cập nhật accounts[i].groups và thu thập danh sách categoryId gắn với tài khoản
+  const assignedCatIds = new Set();
+  const nextAccounts = Array.isArray(accounts) ? accounts.map(acc => {
+    if (!acc || typeof acc !== 'object') return acc;
+    const isTargetAcc = Boolean(accountId && acc.id === accountId);
+    if (isTargetAcc && Array.isArray(acc.categoryIds)) {
+      for (const cid of acc.categoryIds) {
+        if (cid) assignedCatIds.add(cid);
+      }
+    }
+    if ((isTargetAcc || isGlobalGroupDefect) && acc.groups) {
+      const { nextText, removedCount } = removeGroupUrlFromLines(acc.groups, groupUrl);
+      if (removedCount > 0) {
+        changedKeys.add('accounts');
+        removedLocations.push(`Danh sách nhóm của "${acc.name || acc.id}"`);
+        return { ...acc, groups: nextText };
+      }
+    }
+    return acc;
+  }) : accounts;
+
+  if (accountId && Array.isArray(draft?.accountCategoryMap?.[accountId])) {
+    for (const cid of draft.accountCategoryMap[accountId]) {
+      if (cid) assignedCatIds.add(cid);
+    }
+  }
+  if (lastSelectedCategory && draft?.groupSourceMode !== 'categories') {
+    assignedCatIds.add(lastSelectedCategory);
+  }
+
+  // 2. Cập nhật groupCategories
+  const nextGroupCategories = Array.isArray(groupCategories) ? groupCategories.map(cat => {
+    if (!cat || typeof cat !== 'object') return cat;
+    const shouldTouchCat = isGlobalGroupDefect || (cat.id && assignedCatIds.has(cat.id));
+    if (!shouldTouchCat) return cat;
+
+    let catChanged = false;
+    let nextCat = { ...cat };
+    if (typeof cat.links === 'string' && cat.links.trim()) {
+      const { nextText, removedCount } = removeGroupUrlFromLines(cat.links, groupUrl);
+      if (removedCount > 0) {
+        nextCat.links = nextText;
+        catChanged = true;
+      }
+    }
+    if (Array.isArray(cat.groups)) {
+      const filtered = cat.groups.filter(g => {
+        const gUrl = typeof g === 'string' ? g : (g?.url || '');
+        return !gUrl || getGroupKey(gUrl) !== targetKey;
+      });
+      if (filtered.length !== cat.groups.length) {
+        nextCat.groups = filtered;
+        catChanged = true;
+      }
+    }
+    if (catChanged) {
+      changedKeys.add('groupCategories');
+      removedLocations.push(`Danh mục "${cat.name || cat.id}"`);
+      return nextCat;
+    }
+    return cat;
+  }) : groupCategories;
+
+  // 3. Cập nhật draft (ô link chung, accountGroups, slotAccountGroups, posts[*].slotAccountGroups)
+  let nextDraft = draft && typeof draft === 'object' ? { ...draft } : draft;
+  if (nextDraft && typeof nextDraft === 'object') {
+    let draftChanged = false;
+
+    if (typeof nextDraft.links === 'string' && nextDraft.links.trim()) {
+      const { nextText, removedCount } = removeGroupUrlFromLines(nextDraft.links, groupUrl);
+      if (removedCount > 0) {
+        nextDraft.links = nextText;
+        draftChanged = true;
+        removedLocations.push('Ô danh sách nhóm Đăng bài');
+      }
+    }
+
+    const cleanGroupMap = (mapObj) => {
+      if (!mapObj || typeof mapObj !== 'object') return { nextMap: mapObj, changed: false };
+      let mapChanged = false;
+      const out = { ...mapObj };
+      for (const [kAccId, val] of Object.entries(out)) {
+        if (!isGlobalGroupDefect && accountId && kAccId !== accountId) continue;
+        if (typeof val === 'string' && val.trim()) {
+          const { nextText, removedCount } = removeGroupUrlFromLines(val, groupUrl);
+          if (removedCount > 0) {
+            out[kAccId] = nextText;
+            mapChanged = true;
+          }
+        }
+      }
+      return { nextMap: out, changed: mapChanged };
+    };
+
+    const agRes = cleanGroupMap(nextDraft.accountGroups);
+    if (agRes.changed) {
+      nextDraft.accountGroups = agRes.nextMap;
+      draftChanged = true;
+    }
+
+    const slotRes = cleanGroupMap(nextDraft.slotAccountGroups);
+    if (slotRes.changed) {
+      nextDraft.slotAccountGroups = slotRes.nextMap;
+      draftChanged = true;
+    }
+
+    if (Array.isArray(nextDraft.posts)) {
+      let postsChanged = false;
+      const nextPosts = nextDraft.posts.map(p => {
+        if (!p || typeof p !== 'object' || !p.slotAccountGroups) return p;
+        const pSlotRes = cleanGroupMap(p.slotAccountGroups);
+        if (pSlotRes.changed) {
+          postsChanged = true;
+          return { ...p, slotAccountGroups: pSlotRes.nextMap };
+        }
+        return p;
+      });
+      if (postsChanged) {
+        nextDraft.posts = nextPosts;
+        draftChanged = true;
+      }
+    }
+
+    if (draftChanged) {
+      changedKeys.add('draft');
+    }
+  }
+
+  // 4. Cập nhật các mốc lịch hẹn đăng bài tương lai đang chờ chạy
+  const nextScheduledJobs = Array.isArray(scheduledPostJobs) ? scheduledPostJobs.map(job => {
+    if (!job || !job.payloadSnapshot || job.completed || job.state === 'done') return job;
+    let snap = { ...job.payloadSnapshot };
+    let snapChanged = false;
+
+    if (typeof snap.links === 'string' && snap.links.trim()) {
+      const { nextText, removedCount } = removeGroupUrlFromLines(snap.links, groupUrl);
+      if (removedCount > 0) {
+        snap.links = nextText;
+        snapChanged = true;
+      }
+    }
+    if (snap.accountGroups && typeof snap.accountGroups === 'object') {
+      const nextAg = { ...snap.accountGroups };
+      for (const [kAccId, val] of Object.entries(nextAg)) {
+        if (!isGlobalGroupDefect && accountId && kAccId !== accountId) continue;
+        if (typeof val === 'string' && val.trim()) {
+          const { nextText, removedCount } = removeGroupUrlFromLines(val, groupUrl);
+          if (removedCount > 0) {
+            nextAg[kAccId] = nextText;
+            snapChanged = true;
+          }
+        }
+      }
+      snap.accountGroups = nextAg;
+    }
+    if (snap.slotAccountGroups && typeof snap.slotAccountGroups === 'object') {
+      const nextSlot = { ...snap.slotAccountGroups };
+      for (const [kAccId, val] of Object.entries(nextSlot)) {
+        if (!isGlobalGroupDefect && accountId && kAccId !== accountId) continue;
+        if (typeof val === 'string' && val.trim()) {
+          const { nextText, removedCount } = removeGroupUrlFromLines(val, groupUrl);
+          if (removedCount > 0) {
+            nextSlot[kAccId] = nextText;
+            snapChanged = true;
+          }
+        }
+      }
+      snap.slotAccountGroups = nextSlot;
+    }
+    if (snapChanged) {
+      changedKeys.add('scheduledPostJobs');
+      return { ...job, payloadSnapshot: snap };
+    }
+    return job;
+  }) : scheduledPostJobs;
+
+  const uniqueLocations = [...new Set(removedLocations)];
+  return {
+    accounts: nextAccounts,
+    groupCategories: nextGroupCategories,
+    draft: nextDraft,
+    scheduledPostJobs: nextScheduledJobs,
+    removedLocations: uniqueLocations,
+    changedKeys: Array.from(changedKeys),
+    removedAny: changedKeys.size > 0
+  };
+}
+
 
 
 

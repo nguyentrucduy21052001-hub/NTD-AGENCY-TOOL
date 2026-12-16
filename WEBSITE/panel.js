@@ -50,7 +50,7 @@ let cachedCoordinator = null;
 let cachedDailyPostStats = {};
 let _renderQueued = false;
 let _renderInFlightPromise = null;
-const EXPECTED_WORKER_VERSION = '20261216_1105';
+const EXPECTED_WORKER_VERSION = '20261216_1120';
 let schedType = 'once';
 let schedDispatchMode = 'per_slot';
 let schedSlotPostChoiceMap = {};
@@ -974,6 +974,7 @@ const draft = () => {
     humanBehavior: true,
     enableBreak: $('enableBreak')?.checked ?? true,
     autoSkipOnError: true,
+    autoRemoveFailedGroup: $('autoRemoveFailedGroup')?.checked ?? true,
     breakAfter: $('breakAfter')?.value || '5',
     breakMinutes: $('breakMinutes')?.value || '10',
     maxPosts: $('maxPosts')?.value || '',
@@ -1575,6 +1576,9 @@ if (saved) {
   if ($('randomTag')) $('randomTag').checked = true;
   if ($('humanBehavior')) $('humanBehavior').checked = true;
   if ($('autoSkipOnError')) $('autoSkipOnError').checked = true;
+  if ($('autoRemoveFailedGroup')) {
+    $('autoRemoveFailedGroup').checked = saved.autoRemoveFailedGroup !== undefined ? !!saved.autoRemoveFailedGroup : true;
+  }
   if ($('enableBreak') && saved.enableBreak !== undefined) {
     $('enableBreak').checked = !!saved.enableBreak;
     const row = $('breakSettingsRow');
@@ -1594,6 +1598,9 @@ if (saved) {
   picture = curP.picture || null;
   currentFbBg = curP.background || null;
 }
+$('autoRemoveFailedGroup')?.addEventListener('change', () => {
+  chrome.storage.local.set({ draft: draft() }).catch(() => {});
+});
 checkAndRenderBannedWords();
 updatePostTabsUi();
 renderFbBackgroundSwatches();
@@ -5409,6 +5416,15 @@ chrome.storage.onChanged.addListener(async (changes) => {
   if (relevantForCategories.some(k => k in changes)) {
     debouncedRenderCategories();
     renderSharedAccountsSelector();
+  }
+
+  if (changes.draft?.newValue) {
+    const nextDraft = changes.draft.newValue;
+    const linksEl = $('links');
+    if (linksEl && typeof nextDraft.links === 'string' && document.activeElement !== linksEl && linksEl.value !== nextDraft.links) {
+      linksEl.value = nextDraft.links;
+      updateLinksStatsDisplay();
+    }
   }
 
   if ('scheduledPostJobs' in changes) {

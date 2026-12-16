@@ -830,3 +830,58 @@ test('1h auto notification scan skips when any Facebook process is running and r
   await send('FB_NOTIFY_SCAN_STOP');
   await new Promise(r => setTimeout(r, 40));
 });
+
+test('RESULT with group-related skipped reason auto-removes group from accounts, categories, draft, and schedule while rate-limit/auth preserves group', async () => {
+  resetMockState();
+  data.accounts[0].categoryIds = ['cat_main'];
+  data.accounts[0].groups = 'https://www.facebook.com/groups/a/\nhttps://www.facebook.com/groups/b/';
+  data.groupCategories = [
+    { id: 'cat_main', name: 'Nhóm test', links: 'https://www.facebook.com/groups/a/\nhttps://www.facebook.com/groups/b/' }
+  ];
+  data.draft = {
+    links: 'https://www.facebook.com/groups/a/\nhttps://www.facebook.com/groups/b/',
+    groupSourceMode: 'shared',
+    accountGroups: { acc1: 'https://www.facebook.com/groups/a/\nhttps://www.facebook.com/groups/b/' }
+  };
+
+  await send('START_ONE', { accountId: 'acc1', data: baseConfig });
+  await chrome.alarms.onAlarm.fn({ name: 'tick_acc1' });
+  await new Promise(r => setTimeout(r, 30));
+
+  const a1 = structuredClone(data.campaigns.acc1.active);
+  assert.ok(a1 && a1.token && a1.tabId);
+
+  // Job 0 (groups/a) bị skipped do Nhóm Mua & Bán ("Bán gì đó") -> tự động xóa khỏi mọi danh sách
+  await send('RESULT', {
+    accountId: 'acc1',
+    token: a1.token,
+    status: 'skipped',
+    note: 'Bỏ qua: Nhóm Mua & Bán (chỉ có nút "Bán gì đó", không hỗ trợ đăng bài thường).'
+  }, { id: 'test', tab: { id: a1.tabId } });
+
+  assert.equal(data.campaigns.acc1.jobs[0].status, 'skipped');
+  assert.equal(data.campaigns.acc1.jobs[0].removedFromGroupList, true);
+  assert.match(data.campaigns.acc1.jobs[0].note, /Đã tự động xóa khỏi danh sách group/);
+  assert.equal(data.accounts[0].groups, 'https://www.facebook.com/groups/b/');
+  assert.equal(data.groupCategories[0].links, 'https://www.facebook.com/groups/b/');
+  assert.equal(data.draft.links, 'https://www.facebook.com/groups/b/');
+  assert.equal(data.draft.accountGroups.acc1, 'https://www.facebook.com/groups/b/');
+
+  // Job 1 (groups/b) gặp Spam Rate Limit (lỗi từ tài khoản, không phải từ group) -> KHÔNG được xóa groups/b
+  await send('START_ONE', { accountId: 'acc1', data: { ...baseConfig, links: 'https://www.facebook.com/groups/b/' } });
+  await chrome.alarms.onAlarm.fn({ name: 'tick_acc1' });
+  await new Promise(r => setTimeout(r, 30));
+  const a2 = structuredClone(data.campaigns.acc1.active);
+  assert.ok(a2 && a2.token && a2.tabId);
+  await send('RESULT', {
+    accountId: 'acc1',
+    token: a2.token,
+    status: 'blocked',
+    rateLimited: true,
+    note: 'We limit how often you can post'
+  }, { id: 'test', tab: { id: a2.tabId } });
+
+  assert.equal(data.accounts[0].groups, 'https://www.facebook.com/groups/b/');
+  assert.equal(data.groupCategories[0].links, 'https://www.facebook.com/groups/b/');
+  assert.equal(data.draft.links, 'https://www.facebook.com/groups/b/');
+});
