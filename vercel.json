@@ -4,6 +4,8 @@
     { "source": "/activate", "destination": "/activate.html" },
     { "source": "/dashboard", "destination": "/dashboard.html" },
     { "source": "/panel", "destination": "/panel.html" },
+    { "source": "/comments", "destination": "/comments.html" },
+    { "source": "/notifications", "destination": "/notifications.html" },
     { "source": "/manage", "destination": "/manage.html" },
     { "source": "/accounts", "destination": "/accounts.html" },
     { "source": "/groups", "destination": "/groups.html" },

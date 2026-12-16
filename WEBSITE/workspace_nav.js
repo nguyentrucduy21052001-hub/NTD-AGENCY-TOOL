@@ -10,7 +10,7 @@ export const WORKSPACES = [
     description: 'Đăng bài, Nick, Fanpage, Nhóm',
     sectionTitle: 'FACEBOOK AUTOMATION',
     defaultPage: 'panel.html',
-    itemKeys: ['panel', 'accounts', 'warmup', 'fanpages', 'groups', 'notifications']
+    itemKeys: ['panel', 'comments', 'accounts', 'warmup', 'fanpages', 'groups', 'notifications']
   },
   {
     id: 'zalo',
@@ -40,6 +40,7 @@ export function getWorkspaceConfig(workspaceId) {
 
 export function resolveActivePageKey(pathname = '') {
   const path = String(pathname || '').toLowerCase();
+  if (path.includes('comment')) return 'comments';
   if (path.includes('notif')) return 'notifications';
   if (path.includes('group')) return 'groups';
   if (path.includes('warmup')) return 'warmup';

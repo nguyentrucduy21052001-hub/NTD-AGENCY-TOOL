@@ -885,3 +885,33 @@ test('RESULT with group-related skipped reason auto-removes group from accounts,
   assert.equal(data.groupCategories[0].links, 'https://www.facebook.com/groups/b/');
   assert.equal(data.draft.links, 'https://www.facebook.com/groups/b/');
 });
+
+test('POST_COMMENT_START validates empty commentText, blocks when posting campaign runs, and starts/stops cleanly', async () => {
+  resetMockState();
+
+  const emptyRes = await send('POST_COMMENT_START', { accountIds: ['acc1'], config: { commentText: '', postCountPerAccount: 5 } });
+  assert.equal(emptyRes.ok, false);
+
+  // Khi chiến dịch Đăng bài đang chạy -> không cho chạy CMT chồng chéo
+  data.campaigns = { acc1: { id: 'c1', accountId: 'acc1', state: 'running', jobs: [] } };
+  const busyRes = await send('POST_COMMENT_START', { accountIds: ['acc1'], config: { commentText: 'Up bài ạ', postCountPerAccount: 5 } });
+  assert.equal(busyRes.ok, false);
+
+  // Khi rảnh -> khởi tạo đúng targetPostsTotal theo số lượng đã cài đặt
+  data.campaigns.acc1.state = 'paused';
+  const startRes = await send('POST_COMMENT_START', {
+    accountIds: ['acc1'],
+    config: { commentText: '{{Up bài|Ib em}}', postCountPerAccount: 12, gapMin: 30, gapMax: 45 }
+  });
+  assert.equal(startRes.ok, true);
+  assert.equal(startRes.totalAccounts, 1);
+  assert.equal(startRes.targetPostsTotal, 12);
+
+  await new Promise(r => setTimeout(r, 30));
+  const stRes = await send('POST_COMMENT_GET_STATUS');
+  assert.equal(stRes.ok, true);
+
+  const stopRes = await send('POST_COMMENT_STOP');
+  assert.equal(stopRes.ok, true);
+  assert.equal(stopRes.stopped, true);
+});

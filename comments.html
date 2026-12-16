@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070b14">
+  <title>CMT lại bài viết đã đăng – NTD Agency</title>
+  <script src="web_adapter.js?v=20261216_1200"></script>
+  <script>
+    (function() {
+      var t = localStorage.getItem('ntd_theme') || 'dark';
+      var isDark = t === 'dark' || (!localStorage.getItem('ntd_theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      if (isDark) {
+        document.documentElement.classList.add('ntd-dark-theme');
+        document.documentElement.style.backgroundColor = '#070b14';
+        document.documentElement.style.colorScheme = 'dark';
+        new MutationObserver(function(_, obs) {
+          if (document.body) {
+            document.body.classList.add('ntd-dark-theme');
+            document.body.style.backgroundColor = '#070b14';
+            obs.disconnect();
+          }
+        }).observe(document.documentElement, { childList: true });
+      } else {
+        document.documentElement.classList.remove('ntd-dark-theme');
+        document.documentElement.style.backgroundColor = '#f3f5fa';
+        document.documentElement.style.colorScheme = 'light';
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="sidebar.css?v=20261214_1130">
+  <style>
+    :root {
+      --cm-bg: #f3f5fa;
+      --cm-surface: #ffffff;
+      --cm-surface-2: #f8fafc;
+      --cm-border: #e2e8f0;
+      --cm-text: #0f172a;
+      --cm-muted: #64748b;
+      --cm-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
+    }
+    html.ntd-dark-theme, body.ntd-dark-theme {
+      --cm-bg: #070b14;
+      --cm-surface: #0b111e;
+      --cm-surface-2: #111827;
+      --cm-border: rgba(255, 255, 255, 0.08);
+      --cm-text: #f8fafc;
+      --cm-muted: #94a3b8;
+      --cm-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--cm-bg);
+      color: var(--cm-text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    .cm-main {
+      max-width: 1280px;
+      margin: 24px auto 70px;
+      padding: 0 22px;
+    }
+    .cm-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .cm-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .cm-icon {
+      width: 50px;
+      height: 50px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #0284c7 0%, #38bdf8 100%);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+      box-shadow: 0 8px 22px rgba(56, 189, 248, 0.3);
+      flex-shrink: 0;
+    }
+    .cm-title-wrap h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 800;
+    }
+    .cm-sub {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--cm-muted);
+    }
+    .cm-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 700;
+      border: 1px solid var(--cm-border);
+      background: var(--cm-surface);
+    }
+    .cm-status-pill.running {
+      border-color: rgba(56, 189, 248, 0.55);
+      background: rgba(56, 189, 248, 0.14);
+      color: #38bdf8;
+    }
+    .cm-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 1020px) {
+      .cm-grid { grid-template-columns: 1fr; }
+    }
+    .cm-card {
+      background: var(--cm-surface);
+      border: 1px solid var(--cm-border);
+      border-radius: 16px;
+      padding: 18px;
+      box-shadow: var(--cm-shadow);
+      margin-bottom: 16px;
+    }
+    .cm-card h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .cm-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .cm-input, .cm-select, .cm-textarea {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--cm-border);
+      background: var(--cm-surface-2);
+      color: var(--cm-text);
+      font-family: inherit;
+      font-size: 13px;
+      outline: none;
+    }
+    .cm-input:focus, .cm-select:focus, .cm-textarea:focus {
+      border-color: #38bdf8;
+    }
+    .cm-textarea {
+      min-height: 120px;
+      resize: vertical;
+      line-height: 1.5;
+    }
+    .cm-acc-list {
+      max-height: 230px;
+      overflow-y: auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 8px;
+      padding: 4px 2px;
+    }
+    .cm-acc-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--cm-border);
+      background: var(--cm-surface-2);
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 600;
+      transition: border-color .15s ease, background .15s ease;
+    }
+    .cm-acc-item.selected {
+      border-color: rgba(56, 189, 248, 0.6);
+      background: rgba(56, 189, 248, 0.12);
+    }
+    .cm-acc-item input[type="checkbox"] {
+      width: 16px !important;
+      height: 16px !important;
+      margin: 0 !important;
+      flex-shrink: 0;
+      accent-color: #0284c7;
+    }
+    .cm-acc-meta {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .cm-acc-name {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cm-acc-sub {
+      font-size: 11px;
+      color: var(--cm-muted);
+      font-weight: 500;
+    }
+    .cm-row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 10px;
+    }
+    @media (max-width: 600px) {
+      .cm-row-2 { grid-template-columns: 1fr; }
+    }
+    .cm-field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--cm-muted);
+      margin-bottom: 5px;
+    }
+    .cm-check-line {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 10px;
+    }
+    .cm-check-line input[type="checkbox"] {
+      width: 16px !important;
+      height: 16px !important;
+      margin: 0 !important;
+      accent-color: #0284c7;
+    }
+    .cm-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--cm-border);
+      background: var(--cm-surface-2);
+      color: var(--cm-text);
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .cm-btn.primary {
+      background: linear-gradient(135deg, #0284c7 0%, #2563eb 100%);
+      border-color: transparent;
+      color: #fff;
+      padding: 11px 18px;
+      font-size: 14px;
+      width: 100%;
+    }
+    .cm-btn.danger {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(239, 68, 68, 0.5);
+      color: #ef4444;
+      padding: 11px 18px;
+      font-size: 14px;
+      width: 100%;
+    }
+    .cm-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .cm-kpi-row {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 620px) {
+      .cm-kpi-row { grid-template-columns: repeat(2, 1fr); }
+    }
+    .cm-kpi {
+      background: var(--cm-surface-2);
+      border: 1px solid var(--cm-border);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+    .cm-kpi-lbl { font-size: 11px; color: var(--cm-muted); font-weight: 700; }
+    .cm-kpi-val { font-size: 20px; font-weight: 800; margin-top: 2px; }
+    .cm-progress-track {
+      height: 9px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.2);
+      overflow: hidden;
+      margin: 8px 0 6px;
+    }
+    .cm-progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #0ea5e9, #3b82f6);
+      transition: width .25s ease;
+    }
+    .cm-step-line {
+      font-size: 12.5px;
+      color: var(--cm-muted);
+      min-height: 18px;
+    }
+    .cm-logs {
+      max-height: 450px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .cm-log-item {
+      padding: 10px 12px;
+      border-radius: 11px;
+      border: 1px solid var(--cm-border);
+      background: var(--cm-surface-2);
+      font-size: 12.5px;
+    }
+    .cm-log-item.success { border-left: 3px solid #10b981; }
+    .cm-log-item.skipped { border-left: 3px solid #f59e0b; }
+    .cm-log-item.error, .cm-log-item.blocked { border-left: 3px solid #ef4444; }
+    .cm-log-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 6px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .cm-log-body {
+      color: var(--cm-text);
+      margin-bottom: 4px;
+      word-break: break-word;
+    }
+    .cm-log-foot {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--cm-muted);
+    }
+    .cm-log-foot a {
+      color: #38bdf8;
+      text-decoration: none;
+      font-weight: 700;
+    }
+    .cm-preview-box {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px dashed rgba(56, 189, 248, 0.4);
+      font-size: 12.5px;
+      white-space: pre-wrap;
+    }
+    .cm-toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      padding: 10px 16px;
+      border-radius: 12px;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid rgba(255,255,255,0.16);
+      font-size: 13px;
+      font-weight: 700;
+      box-shadow: 0 12px 28px rgba(0,0,0,0.35);
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: all .2s ease;
+      z-index: 99999;
+    }
+    .cm-toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body class="ntd-dark-theme">
+  <main class="cm-main">
+    <div class="cm-topbar">
+      <div class="cm-title-wrap">
+        <div class="cm-icon">💬</div>
+        <div>
+          <h1>CMT lại bài viết đã đăng</h1>
+          <p class="cm-sub">Tự mở Nhật ký hoạt động → Bài viết trong nhóm → Xem từng bài và bình luận up bài theo số lượng đặt trước</p>
+        </div>
+      </div>
+      <div class="cm-status-pill" id="cmGlobalStatusPill">Sẵn sàng</div>
+    </div>
+
+    <div class="cm-grid">
+      <!-- Cột cấu hình -->
+      <div>
+        <section class="cm-card">
+          <h2>
+            <span>1. Chọn nick / Fanpage thực hiện</span>
+            <span id="cmSelectedCountBadge" style="font-size:12px;color:#38bdf8">0 nick đã chọn</span>
+          </h2>
+          <div class="cm-toolbar">
+            <select class="cm-select" id="cmGroupFilter" style="width:auto;min-width:155px">
+              <option value="all">Tất cả nhóm nick</option>
+            </select>
+            <input type="text" class="cm-input" id="cmAccSearch" placeholder="🔍 Tìm tên tài khoản..." style="flex:1;min-width:140px">
+            <button type="button" class="cm-btn" id="cmSelectAllBtn">Chọn tất cả</button>
+            <button type="button" class="cm-btn" id="cmClearSelBtn">Bỏ chọn</button>
+          </div>
+          <div class="cm-acc-list" id="cmAccList">
+            <div style="color:var(--cm-muted);font-size:12.5px">⏳ Đang tải danh sách tài khoản...</div>
+          </div>
+        </section>
+
+        <section class="cm-card">
+          <h2>
+            <span>2. Nội dung bình luận (xoay vòng chống spam)</span>
+            <button type="button" class="cm-btn" id="cmPreviewSpinBtn" style="padding:5px 10px;font-size:11.5px">🎲 Xem thử câu CMT</button>
+          </h2>
+          <textarea class="cm-textarea" id="cmCommentText" placeholder="Nhập nội dung bình luận. Hỗ trợ Spintax {{A|B|C}} hoặc nhiều mẫu ngăn cách bởi dòng ---&#10;Ví dụ: {{Up bài giúp shop ạ|Anh/chị quan tâm ib em tư vấn nhé!|Hàng vẫn sẵn, nhắn em giao ngay ạ}}"></textarea>
+          <div class="cm-toolbar" style="margin-top:10px;margin-bottom:0">
+            <select class="cm-select" id="cmSampleMode" style="flex:1">
+              <option value="spintax_block">Xoay vòng Spintax {{A|B|C}} &amp; mẫu ngăn bởi ---</option>
+              <option value="per_line">Mỗi dòng là 1 câu bình luận ngẫu nhiên</option>
+            </select>
+          </div>
+          <div class="cm-preview-box" id="cmSpinPreviewBox" hidden></div>
+        </section>
+
+        <section class="cm-card">
+          <h2><span>3. Số lượng &amp; Giãn cách trước khi chạy</span></h2>
+          <div class="cm-row-2">
+            <div class="cm-field">
+              <label for="cmPostCountInput">Số lượng bài viết sẽ CMT (mỗi nick):</label>
+              <input type="number" class="cm-input" id="cmPostCountInput" min="1" max="200" value="10">
+            </div>
+            <div class="cm-field">
+              <label>Khoảng cách giữa mỗi lần CMT (giây):</label>
+              <div style="display:flex;align-items:center;gap:6px">
+                <input type="number" class="cm-input" id="cmGapMinInput" min="5" max="600" value="30">
+                <span>–</span>
+                <input type="number" class="cm-input" id="cmGapMaxInput" min="5" max="900" value="60">
+              </div>
+            </div>
+          </div>
+          <label class="cm-check-line" title="Tích chọn nếu không muốn CMT lặp lại bài đã từng được công cụ CMT ở các đợt trước">
+            <input type="checkbox" id="cmSkipDoneCheck">
+            <span>♻️ Bỏ qua bài đã từng CMT trước đây (chỉ lấy bài chưa CMT)</span>
+          </label>
+          <div style="margin-top:14px;display:flex;flex-direction:column;gap:8px">
+            <button type="button" class="cm-btn primary" id="cmStartBtn">🚀 Bắt đầu CMT bài viết đã đăng</button>
+            <button type="button" class="cm-btn danger" id="cmStopBtn" hidden>⏹️ Dừng ngay</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- Cột tiến trình & nhật ký -->
+      <div>
+        <section class="cm-card">
+          <h2>
+            <span>📊 Tiến trình trực tiếp</span>
+            <span id="cmAccProgressTxt" style="font-size:12px;color:var(--cm-muted)">0/0 nick</span>
+          </h2>
+          <div class="cm-kpi-row">
+            <div class="cm-kpi">
+              <div class="cm-kpi-lbl">Bài đã quét</div>
+              <div class="cm-kpi-val" id="cmKpiScanned" style="color:#38bdf8">0</div>
+            </div>
+            <div class="cm-kpi">
+              <div class="cm-kpi-lbl">Tiến độ</div>
+              <div class="cm-kpi-val" id="cmKpiProgress">0/0</div>
+            </div>
+            <div class="cm-kpi">
+              <div class="cm-kpi-lbl">Đã CMT OK</div>
+              <div class="cm-kpi-val" id="cmKpiSuccess" style="color:#10b981">0</div>
+            </div>
+            <div class="cm-kpi">
+              <div class="cm-kpi-lbl">Bỏ qua / Lỗi</div>
+              <div class="cm-kpi-val" id="cmKpiFail" style="color:#f59e0b">0</div>
+            </div>
+          </div>
+          <div class="cm-progress-track">
+            <div class="cm-progress-fill" id="cmProgressFill" style="width:0%"></div>
+          </div>
+          <div class="cm-step-line" id="cmStepText">Chưa chạy. Chọn nick, nhập câu bình luận, đặt số lượng bài và bấm Bắt đầu.</div>
+        </section>
+
+        <section class="cm-card">
+          <h2>
+            <span>📝 Nhật ký bài viết đã CMT</span>
+            <button type="button" class="cm-btn" id="cmClearLogsBtn" style="padding:5px 10px;font-size:11.5px">🧹 Xóa nhật ký</button>
+          </h2>
+          <div class="cm-logs" id="cmLogsList">
+            <div style="text-align:center;padding:30px 10px;color:var(--cm-muted);font-size:13px">
+              Chưa có lịch sử bình luận nào. Kết quả từng bài viết sẽ hiển thị trực tiếp tại đây.
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <div class="cm-toast" id="cmToast"></div>
+
+  <script type="module" src="comments.js?v=20261216_1200"></script>
+  <script type="module" src="sidebar.js?v=20261216_1200"></script>
+</body>
+</html>

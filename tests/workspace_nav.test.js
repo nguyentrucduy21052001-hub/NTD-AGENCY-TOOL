@@ -15,6 +15,7 @@ test('WORKSPACES defines Facebook, Zalo, Data in order', () => {
 
 test('resolveActivePageKey maps HTML routes cleanly', () => {
   assert.equal(resolveActivePageKey('/panel.html'), 'panel');
+  assert.equal(resolveActivePageKey('/comments.html'), 'comments');
   assert.equal(resolveActivePageKey('/'), 'panel');
   assert.equal(resolveActivePageKey('/accounts.html'), 'accounts');
   assert.equal(resolveActivePageKey('/warmup.html'), 'warmup');
@@ -30,6 +31,7 @@ test('resolveActivePageKey maps HTML routes cleanly', () => {
 
 test('resolveWorkspaceForPage binds module pages and preserves stored workspace on shared pages', () => {
   assert.equal(resolveWorkspaceForPage('panel', 'zalo'), 'facebook');
+  assert.equal(resolveWorkspaceForPage('comments', 'data'), 'facebook');
   assert.equal(resolveWorkspaceForPage('groups', 'data'), 'facebook');
   assert.equal(resolveWorkspaceForPage('zalo', 'facebook'), 'zalo');
   assert.equal(resolveWorkspaceForPage('maps', 'facebook'), 'data');
@@ -43,7 +45,7 @@ test('resolveWorkspaceForPage binds module pages and preserves stored workspace 
 
 test('getVisibleNavItems filters per workspace and keeps manage visible to admin across all 3 workspaces', () => {
   const fbAdmin = getVisibleNavItems('facebook', true);
-  assert.deepEqual(fbAdmin.primaryKeys, ['panel', 'accounts', 'warmup', 'fanpages', 'groups', 'notifications']);
+  assert.deepEqual(fbAdmin.primaryKeys, ['panel', 'comments', 'accounts', 'warmup', 'fanpages', 'groups', 'notifications']);
   assert.equal(fbAdmin.primaryKeys.includes('devices'), false);
   assert.deepEqual(fbAdmin.systemKeys, ['settings', 'manage']);
 

@@ -1,0 +1,365 @@
+/**
+ * NTD Agency – Auto Comment on Own Group Posts (comments.js)
+ */
+import { enforceLicenseGate } from './license.js?v=20261215_1700';
+await enforceLicenseGate();
+
+import {
+  normalizePostCommentConfig,
+  pickCommentTextForPost
+} from './comments_helper.js?v=20261216_1200';
+
+const $ = id => document.getElementById(id);
+
+let allAccounts = [];
+let accountGroupsList = [];
+let selectedIds = new Set();
+let logsList = [];
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function showToast(text) {
+  const el = $('cmToast');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => el.classList.remove('show'), 3600);
+}
+
+async function sendExtCommand(payload) {
+  const isWeb = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
+  if (isWeb && window.chrome?.runtime?.sendToExtension) {
+    return await window.chrome.runtime.sendToExtension(payload);
+  }
+  if (window.chrome?.runtime?.sendMessage) {
+    return await window.chrome.runtime.sendMessage(payload);
+  }
+  return { ok: false, error: 'Chưa phát hiện Extension NTD Agency.' };
+}
+
+function hasUsableCookies(acc) {
+  if (!acc) return false;
+  if (acc.cookies && acc.cookies.trim()) return true;
+  if (acc.type === 'fanpage' && acc.parentAccountId) {
+    const parent = allAccounts.find(x => x.id === acc.parentAccountId);
+    return Boolean(parent?.cookies && parent.cookies.trim());
+  }
+  return false;
+}
+
+function getFilteredAccounts() {
+  const grp = $('cmGroupFilter')?.value || 'all';
+  const kw = String($('cmAccSearch')?.value || '').trim().toLowerCase();
+  return allAccounts.filter(acc => {
+    if (!acc) return false;
+    if (grp !== 'all' && (acc.accountGroup || 'Mặc định') !== grp) return false;
+    if (kw && !String(acc.name || '').toLowerCase().includes(kw)) return false;
+    return true;
+  });
+}
+
+function renderGroupFilterOptions() {
+  const sel = $('cmGroupFilter');
+  if (!sel) return;
+  const prev = sel.value || 'all';
+  const names = new Set(['Mặc định']);
+  for (const g of accountGroupsList) {
+    if (g?.name) names.add(g.name);
+    else if (typeof g === 'string') names.add(g);
+  }
+  for (const a of allAccounts) {
+    if (a?.accountGroup) names.add(a.accountGroup);
+  }
+  sel.innerHTML = `<option value="all">Tất cả nhóm nick (${allAccounts.length})</option>` +
+    Array.from(names).map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+  sel.value = Array.from(sel.options).some(o => o.value === prev) ? prev : 'all';
+}
+
+function updateSelectedBadge() {
+  const count = Array.from(selectedIds).filter(id => allAccounts.some(a => a.id === id)).length;
+  if ($('cmSelectedCountBadge')) {
+    $('cmSelectedCountBadge').textContent = `${count} nick đã chọn`;
+  }
+}
+
+function renderAccountsList() {
+  const wrap = $('cmAccList');
+  if (!wrap) return;
+  const list = getFilteredAccounts();
+  if (!list.length) {
+    wrap.innerHTML = '<div style="grid-column:1/-1;color:var(--cm-muted);font-size:12.5px">Không có tài khoản Facebook nào khớp bộ lọc.</div>';
+    updateSelectedBadge();
+    return;
+  }
+
+  wrap.innerHTML = list.map(acc => {
+    const okCookie = hasUsableCookies(acc);
+    const checked = selectedIds.has(acc.id);
+    const icon = acc.type === 'fanpage' ? '📢' : '👤';
+    const grp = acc.accountGroup || 'Mặc định';
+    return `
+      <label class="cm-acc-item ${checked ? 'selected' : ''}" data-acc-id="${escapeHtml(acc.id)}">
+        <input type="checkbox" value="${escapeHtml(acc.id)}" ${checked ? 'checked' : ''} ${okCookie ? '' : 'disabled'}>
+        <div class="cm-acc-meta">
+          <span class="cm-acc-name" title="${escapeHtml(acc.name)}">${icon} ${escapeHtml(acc.name || 'Nick FB')}</span>
+          <span class="cm-acc-sub">${escapeHtml(grp)} · ${okCookie ? 'Cookie OK' : '⚠️ Chưa có Cookie'}</span>
+        </div>
+      </label>
+    `;
+  }).join('');
+
+  wrap.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+    cb.addEventListener('change', () => {
+      const id = cb.value;
+      if (cb.checked) selectedIds.add(id);
+      else selectedIds.delete(id);
+      cb.closest('.cm-acc-item')?.classList.toggle('selected', cb.checked);
+      chrome.storage.local.set({ postCommentSelectedIds: Array.from(selectedIds) }).catch(() => {});
+      updateSelectedBadge();
+    });
+  });
+  updateSelectedBadge();
+}
+
+function readConfigFromUI() {
+  return normalizePostCommentConfig({
+    commentText: $('cmCommentText')?.value || '',
+    multiSampleMode: $('cmSampleMode')?.value || 'spintax_block',
+    postCountPerAccount: $('cmPostCountInput')?.value || 10,
+    gapMin: $('cmGapMinInput')?.value || 30,
+    gapMax: $('cmGapMaxInput')?.value || 60,
+    skipAlreadyCommented: Boolean($('cmSkipDoneCheck')?.checked)
+  });
+}
+
+function saveConfigDebounced() {
+  clearTimeout(saveConfigDebounced._t);
+  saveConfigDebounced._t = setTimeout(() => {
+    chrome.storage.local.set({ postCommentConfig: readConfigFromUI() }).catch(() => {});
+  }, 250);
+}
+
+function renderStatus(st = {}) {
+  const running = Boolean(st?.running);
+  if ($('cmStartBtn')) $('cmStartBtn').hidden = running;
+  if ($('cmStopBtn')) $('cmStopBtn').hidden = !running;
+
+  const pill = $('cmGlobalStatusPill');
+  if (pill) {
+    pill.textContent = running ? `🔄 Đang chạy: ${st.currentAccountName || '...'}` : 'Sẵn sàng';
+    pill.classList.toggle('running', running);
+  }
+
+  const target = Math.max(0, Number(st?.targetPostsTotal) || 0);
+  const done = Math.max(0, Number(st?.doneCount) || 0);
+  const pct = target > 0 ? Math.min(100, Math.round((done / target) * 100)) : 0;
+
+  if ($('cmKpiScanned')) $('cmKpiScanned').textContent = (st?.scannedPostsCount || 0).toLocaleString('vi-VN');
+  if ($('cmKpiProgress')) $('cmKpiProgress').textContent = `${done}/${target}`;
+  if ($('cmKpiSuccess')) $('cmKpiSuccess').textContent = (st?.successCount || 0).toLocaleString('vi-VN');
+  if ($('cmKpiFail')) $('cmKpiFail').textContent = (st?.failCount || 0).toLocaleString('vi-VN');
+  if ($('cmAccProgressTxt')) $('cmAccProgressTxt').textContent = `${st?.currentAccountIndex || 0}/${st?.totalAccounts || 0} nick`;
+  if ($('cmProgressFill')) $('cmProgressFill').style.width = `${pct}%`;
+  if ($('cmStepText') && st?.currentStep) $('cmStepText').textContent = st.currentStep;
+}
+
+function renderLogs() {
+  const wrap = $('cmLogsList');
+  if (!wrap) return;
+  if (!logsList.length) {
+    wrap.innerHTML = '<div style="text-align:center;padding:30px 10px;color:var(--cm-muted);font-size:13px">Chưa có lịch sử bình luận nào. Kết quả từng bài viết sẽ hiển thị trực tiếp tại đây.</div>';
+    return;
+  }
+
+  wrap.innerHTML = logsList.slice(0, 120).map(item => {
+    const st = item.status || 'info';
+    const badge = st === 'success' ? '✅ Đã CMT' : (st === 'skipped' ? '⏭️ Bỏ qua' : (st === 'blocked' ? '⛔ Rate Limit' : '❌ Lỗi'));
+    const timeStr = item.at ? new Date(item.at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+    return `
+      <div class="cm-log-item ${escapeHtml(st)}">
+        <div class="cm-log-head">
+          <span>${escapeHtml(item.accountName || 'Nick FB')}${item.groupName ? ` · 📌 ${escapeHtml(item.groupName)}` : ''}</span>
+          <span>${badge}</span>
+        </div>
+        ${item.commentText ? `<div class="cm-log-body">💬 "${escapeHtml(item.commentText)}"</div>` : ''}
+        <div class="cm-log-foot">
+          <span>🕒 ${escapeHtml(timeStr)} ${item.note ? `· ${escapeHtml(item.note)}` : ''}</span>
+          ${item.postUrl ? `<a href="${escapeHtml(item.postUrl)}" target="_blank" rel="noopener">🔗 Xem bài viết</a>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function init() {
+  const st = await chrome.storage.local.get([
+    'accounts',
+    'accountGroupsList',
+    'postCommentConfig',
+    'postCommentSelectedIds',
+    'postCommentStatus',
+    'postCommentLogs'
+  ]);
+
+  allAccounts = Array.isArray(st.accounts) ? st.accounts : [];
+  accountGroupsList = Array.isArray(st.accountGroupsList) ? st.accountGroupsList : [];
+  if (Array.isArray(st.postCommentSelectedIds)) {
+    selectedIds = new Set(st.postCommentSelectedIds);
+  }
+  logsList = Array.isArray(st.postCommentLogs) ? st.postCommentLogs : [];
+
+  if (st.postCommentConfig) {
+    const cfg = normalizePostCommentConfig(st.postCommentConfig);
+    if ($('cmCommentText')) $('cmCommentText').value = cfg.commentText;
+    if ($('cmSampleMode')) $('cmSampleMode').value = cfg.multiSampleMode;
+    if ($('cmPostCountInput')) $('cmPostCountInput').value = cfg.postCountPerAccount;
+    if ($('cmGapMinInput')) $('cmGapMinInput').value = cfg.gapMin;
+    if ($('cmGapMaxInput')) $('cmGapMaxInput').value = cfg.gapMax;
+    if ($('cmSkipDoneCheck')) $('cmSkipDoneCheck').checked = cfg.skipAlreadyCommented;
+  }
+
+  renderGroupFilterOptions();
+  renderAccountsList();
+  renderStatus(st.postCommentStatus || {});
+  renderLogs();
+
+  // Lấy thêm state mới nhất từ Extension nếu chạy trên Webapp
+  const isWeb = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
+  if (isWeb && window.chrome?.runtime?.sendToExtension) {
+    try {
+      const ext = await window.chrome.runtime.sendToExtension({ type: 'GET_STATE', probe: true, timeoutMs: 2500 });
+      if (ext?.ok) {
+        if (Array.isArray(ext.accounts) && ext.accounts.length > 0) {
+          const { mergeAccountLists } = await import('./supabase.js?v=20261216_1200');
+          allAccounts = mergeAccountLists(allAccounts, ext.accounts, false);
+          renderGroupFilterOptions();
+          renderAccountsList();
+        }
+        if (ext.postCommentStatus) renderStatus(ext.postCommentStatus);
+      }
+      const stRes = await sendExtCommand({ type: 'POST_COMMENT_GET_STATUS' }).catch(() => null);
+      if (stRes?.ok && stRes.status) renderStatus(stRes.status);
+    } catch (_) {}
+  }
+}
+
+$('cmGroupFilter')?.addEventListener('change', renderAccountsList);
+$('cmAccSearch')?.addEventListener('input', renderAccountsList);
+
+$('cmSelectAllBtn')?.addEventListener('click', () => {
+  for (const a of getFilteredAccounts()) {
+    if (hasUsableCookies(a)) selectedIds.add(a.id);
+  }
+  chrome.storage.local.set({ postCommentSelectedIds: Array.from(selectedIds) }).catch(() => {});
+  renderAccountsList();
+});
+
+$('cmClearSelBtn')?.addEventListener('click', () => {
+  selectedIds.clear();
+  chrome.storage.local.set({ postCommentSelectedIds: [] }).catch(() => {});
+  renderAccountsList();
+});
+
+['cmCommentText', 'cmSampleMode', 'cmPostCountInput', 'cmGapMinInput', 'cmGapMaxInput', 'cmSkipDoneCheck'].forEach(id => {
+  $(id)?.addEventListener(id === 'cmCommentText' ? 'input' : 'change', saveConfigDebounced);
+});
+
+$('cmPreviewSpinBtn')?.addEventListener('click', () => {
+  const cfg = readConfigFromUI();
+  const preview = pickCommentTextForPost(cfg.commentText, cfg.multiSampleMode);
+  const box = $('cmSpinPreviewBox');
+  if (!box) return;
+  if (!preview) {
+    box.hidden = true;
+    showToast('⚠️ Chưa có nội dung bình luận để xem thử.');
+    return;
+  }
+  box.textContent = `💬 Mẫu xoay vòng: ${preview}`;
+  box.hidden = false;
+});
+
+$('cmStartBtn')?.addEventListener('click', async () => {
+  const ids = Array.from(selectedIds).filter(id => {
+    const acc = allAccounts.find(a => a.id === id);
+    return acc && hasUsableCookies(acc);
+  });
+  if (!ids.length) {
+    showToast('⚠️ Vui lòng chọn ít nhất 1 tài khoản Facebook có Cookie hợp lệ.');
+    return;
+  }
+  const config = readConfigFromUI();
+  if (!config.commentText) {
+    showToast('⚠️ Vui lòng nhập nội dung bình luận.');
+    $('cmCommentText')?.focus();
+    return;
+  }
+  await chrome.storage.local.set({ postCommentConfig: config }).catch(() => {});
+
+  try {
+    const res = await sendExtCommand({
+      type: 'POST_COMMENT_START',
+      accountIds: ids,
+      config,
+      accounts: allAccounts
+    });
+    if (res?.ok) {
+      showToast(`🚀 Đã bắt đầu CMT tối đa ${config.postCountPerAccount} bài/nick (${ids.length} nick)!`);
+    } else {
+      alert(res?.error || 'Không khởi động được tiến trình CMT bài viết. Hãy kiểm tra Extension bản mới nhất.');
+    }
+  } catch (e) {
+    alert('❌ Lỗi kết nối Extension: ' + (e?.message || e));
+  }
+});
+
+$('cmStopBtn')?.addEventListener('click', async () => {
+  await sendExtCommand({ type: 'POST_COMMENT_STOP' }).catch(() => {});
+  showToast('⏹️ Đang dừng tiến trình CMT bài viết...');
+});
+
+$('cmClearLogsBtn')?.addEventListener('click', async () => {
+  logsList = [];
+  await chrome.storage.local.set({ postCommentLogs: [] }).catch(() => {});
+  await sendExtCommand({ type: 'POST_COMMENT_CLEAR_LOGS' }).catch(() => {});
+  renderLogs();
+  showToast('🧹 Đã xóa nhật ký hiển thị.');
+});
+
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes.postCommentStatus) {
+    renderStatus(changes.postCommentStatus.newValue || {});
+  }
+  if (changes.postCommentLogs) {
+    logsList = Array.isArray(changes.postCommentLogs.newValue) ? changes.postCommentLogs.newValue : [];
+    renderLogs();
+  }
+  if (changes.accounts) {
+    allAccounts = Array.isArray(changes.accounts.newValue) ? changes.accounts.newValue : [];
+    renderGroupFilterOptions();
+    renderAccountsList();
+  }
+});
+
+chrome.runtime?.onMessage?.addListener((msg) => {
+  if (!msg) return;
+  if (msg.type === 'POST_COMMENT_PROGRESS' && msg.status) renderStatus(msg.status);
+  if (msg.type === 'POST_COMMENT_DONE' && msg.status) {
+    renderStatus(msg.status);
+    showToast(`✅ Hoàn tất CMT bài viết: ${msg.status.successCount || 0} thành công!`);
+  }
+  if (msg.type === 'POST_COMMENT_LOG' && Array.isArray(msg.logs)) {
+    logsList = msg.logs;
+    renderLogs();
+  }
+});
+
+init();

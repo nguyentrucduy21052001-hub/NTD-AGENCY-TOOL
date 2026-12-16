@@ -9,7 +9,7 @@
 import { logoutAccount, checkCurrentLicense } from './license.js';
 import { applyTheme, mountThemeToggle, getCurrentTheme } from './theme_toggle.js';
 import { initSyncModal } from './sync_helper.js';
-import { filterNotificationsByViewerAccess, normalizeNotificationOwner, isNotificationRelevantToOwnPosts, isNotificationWithinLast24Hours } from './fb_notifications_helper.js?v=20261216_1120';
+import { filterNotificationsByViewerAccess, normalizeNotificationOwner, isNotificationRelevantToOwnPosts, isNotificationWithinLast24Hours } from './fb_notifications_helper.js?v=20261216_1200';
 import {
   WORKSPACES,
   getWorkspaceConfig,
@@ -86,6 +86,7 @@ if (!activeLicense) {
   // 3. URLs tương ứng của các mục
   const urlHome = chrome.runtime?.getURL ? chrome.runtime.getURL('panel.html') : 'panel.html';
   const urlPanel = chrome.runtime?.getURL ? chrome.runtime.getURL('panel.html') : 'panel.html';
+  const urlComments = chrome.runtime?.getURL ? chrome.runtime.getURL('comments.html') : 'comments.html';
   const urlGroups = chrome.runtime?.getURL ? chrome.runtime.getURL('groups.html') : 'groups.html';
   const urlAccounts = chrome.runtime?.getURL ? chrome.runtime.getURL('accounts.html') : 'accounts.html';
   const urlWarmup = chrome.runtime?.getURL ? chrome.runtime.getURL('warmup.html') : 'warmup.html';
@@ -163,6 +164,19 @@ if (!activeLicense) {
           <span class="ntd-sb-item-title">Đăng bài</span>
         </div>
         <span class="ntd-sb-item-badge" id="sbBadgePanel" style="display:none"></span>
+      </a>
+
+      <!-- [Facebook] CMT bài viết đã đăng -->
+      <a href="${urlComments}" data-page="comments.html" data-nav-key="comments" data-workspace="facebook" class="ntd-sb-item ${activeKey === 'comments' ? 'active' : ''} ${isItemVisible('comments') ? '' : 'ntd-sb-hidden'}" id="sbItemComments" data-tooltip="CMT lại bài viết đã đăng" ${isItemVisible('comments') ? '' : 'hidden'} style="display:${isItemVisible('comments') ? 'flex' : 'none'}">
+        <div class="ntd-sb-item-icon" style="color:#38bdf8">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+          </svg>
+        </div>
+        <div class="ntd-sb-item-content">
+          <span class="ntd-sb-item-title">CMT bài viết</span>
+        </div>
+        <span class="ntd-sb-item-badge" id="sbBadgeComments" style="display:none">Auto</span>
       </a>
 
       <!-- [Facebook] Quản lý tài khoản -->
@@ -736,6 +750,7 @@ if (!activeLicense) {
         'rinMaps',
         'rinZalo',
         'warmupStatus',
+        'postCommentStatus',
         'isGroupScanning',
         'fbNotifications',
         'fbNotificationsOwner',
@@ -776,6 +791,20 @@ if (!activeLicense) {
           badgeWarmup.style.color = '';
         } else {
           badgeWarmup.style.display = 'none';
+        }
+      }
+
+      // Badge CMT bài viết
+      const badgeComments = document.getElementById('sbBadgeComments');
+      if (badgeComments) {
+        if (data.postCommentStatus?.running) {
+          badgeComments.innerHTML = '<span class="ntd-sb-pulse-dot" style="margin-right:2px"></span> CMT';
+          badgeComments.title = 'Đang chạy CMT lại bài viết đã đăng';
+          badgeComments.style.display = 'inline-flex';
+          badgeComments.style.background = 'rgba(56, 189, 248, 0.2)';
+          badgeComments.style.color = '#38bdf8';
+        } else {
+          badgeComments.style.display = 'none';
         }
       }
 
