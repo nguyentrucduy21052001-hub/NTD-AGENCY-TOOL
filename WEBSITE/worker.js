@@ -56,7 +56,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261216_1555';
+const WORKER_VERSION = '20261216_1655';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -2227,11 +2227,12 @@ async function advanceCampaign(accountId, { isError = false, isSkipped = false, 
     }
 
     // Chỉ kiểm tra tương tác thụ động sau khi chiến dịch nick này đã thực sự hoàn tất
-    // và không có chiến dịch nào khác sắp đổi cookie trong lúc tab ngầm đang quét
-    const hasOtherRunningCampaign = Object.entries(campaigns || {}).some(([otherId, other]) =>
-      otherId !== accountId && other && other.state === 'running'
+    // và không có bất kỳ chiến dịch/tính năng Facebook nào khác đang chạy hoặc chờ lượt
+    const hasOtherActiveCampaign = Object.entries(campaigns || {}).some(([otherId, other]) =>
+      otherId !== accountId && other && (other.state === 'running' || other.state === 'waiting' || Boolean(other.active))
     );
-    if (!hasOtherRunningCampaign && shouldTriggerPassiveInteractionCheck(accountId)) {
+    const anyOtherFbFeatureActive = warmupRunning || fbGroupScanRunning || postCommentRunning || groupSearchRunning || fbLoginInProgressCount > 0 || isSwitchingSession || fbNotifyScanRunning;
+    if (!hasOtherActiveCampaign && !anyOtherFbFeatureActive && shouldTriggerPassiveInteractionCheck(accountId)) {
       runPassiveInteractionCheckForAccount(accountId).catch(() => {});
     }
   }
@@ -2478,6 +2479,8 @@ async function tick(accountId) {
   }
 
   if (c.nextAt > Date.now()) return;
+
+  await abortAutoFbNotifyScanIfRunning('Đang chạy chiến dịch Đăng bài Facebook');
 
   if (c.enableDailyLimit !== false) {
     const todayCount = await getDailyCount(accountId);
@@ -3123,6 +3126,8 @@ let fbNotifyScanRunning = false;
 let fbNotifyScanStop = false;
 let fbNotifyScanTabId = null;
 let fbNotifyScanIsAuto = false;
+let fbNotifyAutoScanPrevLastRunAt = null;
+let fbNotifyAutoScanChecking = false;
 let fbLoginInProgressCount = 0;
 let fbNotifyScanStatus = { running: false, isAuto: false, currentIndex: 0, totalAccounts: 0, currentAccountName: '', foundCount: 0, skippedCount: 0, lastScanAt: 0, error: null };
 
@@ -4109,6 +4114,21 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
 
   if (!(await doesActiveFbCookieMatch(expectedCUser))) return collected;
 
+  const isAutoMode = Boolean(fbNotifyScanIsAuto || scanOpts?.isAuto);
+  const shouldAbortForBusyFb = async () => {
+    if (fbNotifyScanStop) return true;
+    if (!isAutoMode) return false;
+    const midBusy = await getActiveFacebookProcessStatus({ ignoreNotifyScan: true });
+    if (midBusy.busy) {
+      fbNotifyScanStop = true;
+      await deferAutoFbNotifyScan(midBusy.reason).catch(() => {});
+      return true;
+    }
+    return false;
+  };
+
+  if (await shouldAbortForBusyFb()) return collected;
+
   // Tải trước các thông báo đã có hôm nay của nick này để tránh mở lại tab chi tiết cho mục trùng
   let existingTodayItems = [];
   let effectiveDedupeDaily = typeof scanOpts?.dedupeDaily === 'boolean' ? scanOpts.dedupeDaily : true;
@@ -4169,6 +4189,7 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
     // Gắn sẵn ngữ cảnh bài đăng đã lưu (nếu có) và trỏ trực tiếp vào link bình luận để lấy nguyên văn nội dung khách bình luận + nội dung bài viết
     let detailFetchedComments = 0;
     for (const rawIt of items) {
+      if (await shouldAbortForBusyFb()) return collected;
       const it = { ...rawIt };
       if (!it.groupName && it.type === 'comment') {
         it.groupName = extractGroupNameFromNotifText(it.snippet || '');
@@ -4228,7 +4249,7 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
     }
   }
 
-  if (!fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
+  if (!(await shouldAbortForBusyFb()) && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
     await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/messages/', active: false }).catch(() => {});
     const readyMsg = await waitForTabCompleteAndSettle(tabId, 16000, 2600);
     if (readyMsg && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
@@ -4247,6 +4268,7 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
       // Với tin nhắn E2EE / thread chưa hiển thị nội dung xem trước ở cột trái: mở trực tiếp link hội thoại để đọc tin nhắn mới nhất của khách
       let detailFetchedMsgs = 0;
       for (const rawIt of items) {
+        if (await shouldAbortForBusyFb()) return collected;
         const it = { ...rawIt };
         if (
           it.needsDetailFetch &&
@@ -4278,7 +4300,7 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
       }
 
       // Quét thêm hộp thư Tin nhắn đang chờ (khách lạ từ bài spam group thường rơi vào đây)
-      if (!fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
+      if (!(await shouldAbortForBusyFb()) && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
         await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/messages/requests/', active: false }).catch(() => {});
         const readyReq = await waitForTabCompleteAndSettle(tabId, 12000, 2000);
         if (readyReq && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
@@ -4290,6 +4312,7 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
           const reqItems = Array.isArray(reqRes?.[0]?.result) ? reqRes[0].result : [];
           let detailFetchedReq = 0;
           for (const rawReq of reqItems) {
+            if (await shouldAbortForBusyFb()) return collected;
             const it = { ...rawReq };
             if (
               it.needsDetailFetch &&
@@ -4352,8 +4375,12 @@ function shouldTriggerPassiveInteractionCheck(accountId) {
 
 async function runPassiveInteractionCheckForAccount(accountId) {
   _passiveInteractionCheckedAt.set(accountId, Date.now());
-  const campaigns = await readCampaigns().catch(() => ({}));
-  if (Object.values(campaigns || {}).some(c => c?.state === 'running')) return;
+  try {
+    const st = await chrome.storage.local.get('fbNotifyAutoScanEnabled').catch(() => ({}));
+    if (st?.fbNotifyAutoScanEnabled === false) return;
+  } catch (_) {}
+  const activeFb = await getActiveFacebookProcessStatus();
+  if (activeFb.busy) return;
   const accounts = await readAccounts();
   const acc = accounts.find(a => a.id === accountId);
   if (!acc) return;
@@ -4362,18 +4389,26 @@ async function runPassiveInteractionCheckForAccount(accountId) {
     : null;
   const expectedCUser = parseUniversalCookies((acc.cookies && acc.cookies.trim()) ? acc.cookies : (parentAcc?.cookies || ''))['c_user'] || acc.fbId || '';
   let tabId = null;
+  fbNotifyScanRunning = true;
+  fbNotifyScanStop = false;
+  fbNotifyScanIsAuto = true;
   try {
+    const recheckBusy = await getActiveFacebookProcessStatus({ ignoreNotifyScan: true });
+    if (recheckBusy.busy) return;
     const tab = await chrome.tabs.create({ url: 'https://www.facebook.com/notifications/', active: false });
     tabId = tab?.id || null;
     if (!tabId) return;
     await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
-    const items = await scanAccountInteractionsInTab(acc, tabId, expectedCUser);
-    if (items.length > 0) {
+    const items = await scanAccountInteractionsInTab(acc, tabId, expectedCUser, { isAuto: true });
+    if (items.length > 0 && !fbNotifyScanStop) {
       await persistFbNotifications(items, { notifyZalo: true });
     }
   } catch (_) {
   } finally {
     if (tabId) await safeRemoveFbTab(tabId);
+    fbNotifyScanRunning = false;
+    fbNotifyScanStop = false;
+    fbNotifyScanIsAuto = false;
   }
 }
 
@@ -4422,9 +4457,9 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
     return { ok: false, error: 'Không có tài khoản Facebook nào có Cookie hợp lệ để quét.' };
   }
 
-  // Ghi nhận session Facebook đang mở tay trước khi quét nhiều nick để khôi phục lại sau khi xong
+  // Ghi nhận session Facebook đang mở tay trước khi quét để khôi phục lại sau khi xong
   let preScanFbCookies = [];
-  if (targets.length > 1 && !globalThis.__NTD_TEST_ENV__) {
+  if (targets.length >= 1 && !globalThis.__NTD_TEST_ENV__) {
     try {
       const existingCookies = await chrome.cookies.getAll({}).catch(() => []);
       preScanFbCookies = existingCookies.filter(c => c.domain && (c.domain.includes('facebook.com') || c.domain.includes('fb.com')));
@@ -4463,11 +4498,7 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
         if (isAutoScan) {
           const midBusy = await getActiveFacebookProcessStatus({ ignoreNotifyScan: true });
           if (midBusy.busy) {
-            await chrome.storage.local.set({
-              fbNotifyAutoScanDeferred: true,
-              fbNotifyAutoScanSkipReason: midBusy.reason,
-              fbNotifyAutoScanLastSkippedAt: Date.now()
-            }).catch(() => {});
+            await deferAutoFbNotifyScan(midBusy.reason).catch(() => {});
             break;
           }
         }
@@ -4673,10 +4704,19 @@ export async function getActiveFacebookProcessStatus(options = {}) {
     return { busy: true, reason: 'Đang chuyển phiên đăng nhập Facebook' };
   }
   try {
-    const campaigns = await readCampaigns();
-    const activeCamp = Object.values(campaigns || {}).some(c => c && (c.state === 'running' || Boolean(c.active)));
+    const [campaigns, schedRes] = await Promise.all([
+      readCampaigns(),
+      chrome.storage.local.get('scheduledPostJobs').catch(() => ({}))
+    ]);
+    const activeCamp = Object.values(campaigns || {}).some(c =>
+      c && (c.state === 'running' || c.state === 'waiting' || Boolean(c.active))
+    );
     if (activeCamp) {
       return { busy: true, reason: 'Đang chạy chiến dịch Đăng bài Facebook' };
+    }
+    const schedJobs = Array.isArray(schedRes?.scheduledPostJobs) ? schedRes.scheduledPostJobs : [];
+    if (schedJobs.some(j => j && j.state === 'running')) {
+      return { busy: true, reason: 'Đang chạy lịch hẹn Đăng bài Facebook' };
     }
   } catch (_) {}
   return { busy: false, reason: '' };
@@ -5256,7 +5296,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
   await abortAutoFbNotifyScanIfRunning('Đang chạy CMT lại bài viết đã đăng');
 
   const campaigns = await readCampaigns();
-  if (Object.values(campaigns || {}).some(c => c?.state === 'running')) {
+  if (Object.values(campaigns || {}).some(c => c && (c.state === 'running' || c.state === 'waiting' || Boolean(c.active)))) {
     return { ok: false, error: 'Đang có chiến dịch Đăng bài chạy. Hãy tạm dừng hoặc đợi hoàn tất trước khi chạy CMT.' };
   }
   if (warmupRunning) {
@@ -5629,18 +5669,26 @@ async function stopPostCommentCampaign() {
   return { ok: true, stopped: true };
 }
 
-async function abortAutoFbNotifyScanIfRunning(reason = 'Có tiến trình Facebook mới được khởi động') {
-  if (!fbNotifyScanRunning || !fbNotifyScanIsAuto) return false;
-  await chrome.storage.local.set({
+async function deferAutoFbNotifyScan(reason = 'Có tiến trình Facebook đang hoạt động') {
+  const patch = {
     fbNotifyAutoScanDeferred: true,
     fbNotifyAutoScanSkipReason: reason,
     fbNotifyAutoScanLastSkippedAt: Date.now()
-  }).catch(() => {});
-  await stopFbNotificationScan().catch(() => {});
+  };
+  if (fbNotifyAutoScanPrevLastRunAt !== null) {
+    patch.fbNotifyAutoScanLastRunAt = fbNotifyAutoScanPrevLastRunAt;
+  }
+  await chrome.storage.local.set(patch).catch(() => {});
   broadcastFbNotifyEvent({
     type: 'FB_NOTIFY_AUTO_SCAN_STATUS',
-    status: { enabled: true, deferred: true, skipReason: reason, lastSkippedAt: Date.now() }
+    status: { enabled: true, deferred: true, skipReason: reason, lastSkippedAt: patch.fbNotifyAutoScanLastSkippedAt }
   });
+}
+
+async function abortAutoFbNotifyScanIfRunning(reason = 'Có tiến trình Facebook mới được khởi động') {
+  if (!fbNotifyScanRunning || !fbNotifyScanIsAuto) return false;
+  await deferAutoFbNotifyScan(reason);
+  await stopFbNotificationScan().catch(() => {});
   return true;
 }
 
@@ -5682,74 +5730,89 @@ export async function syncFbNotifyAutoScanAlarm(explicitEnabled = undefined) {
 
 export async function runAutoFbNotificationScanIfIdle({ trigger = 'alarm' } = {}) {
   if (isWebEmbeddedWorker) return { ok: false, skipped: true, reason: 'web_runtime' };
-  const st = await chrome.storage.local.get([
-    'fbNotifyAutoScanEnabled',
-    'fbNotifyAutoScanLastRunAt',
-    'fbNotifyAutoScanDeferred'
-  ]);
-  if (st?.fbNotifyAutoScanEnabled === false) {
-    return { ok: false, skipped: true, reason: 'disabled' };
-  }
-
-  const now = Date.now();
-  const lastRunAt = Number(st?.fbNotifyAutoScanLastRunAt) || 0;
-  if (trigger === 'periodic_retry') {
-    if (!st?.fbNotifyAutoScanDeferred) {
-      return { ok: false, skipped: true, reason: 'not_deferred' };
+  if (fbNotifyAutoScanChecking) return { ok: false, busy: true, skipped: true, reason: 'already_checking' };
+  fbNotifyAutoScanChecking = true;
+  try {
+    const st = await chrome.storage.local.get([
+      'fbNotifyAutoScanEnabled',
+      'fbNotifyAutoScanLastRunAt',
+      'fbNotifyAutoScanDeferred'
+    ]);
+    if (st?.fbNotifyAutoScanEnabled === false) {
+      return { ok: false, skipped: true, reason: 'disabled' };
     }
-    if (lastRunAt > 0 && (now - lastRunAt) < FB_NOTIFY_AUTO_SCAN_INTERVAL_MS) {
-      return { ok: false, skipped: true, reason: 'interval_not_elapsed' };
-    }
-  }
 
-  if (!globalThis.__NTD_TEST_ENV__) {
-    const validLicense = await checkCurrentLicense(false).catch(() => false);
-    if (!validLicense) {
-      return { ok: false, skipped: true, reason: 'invalid_license' };
+    const now = Date.now();
+    const lastRunAt = Number(st?.fbNotifyAutoScanLastRunAt) || 0;
+    if (trigger === 'periodic_retry') {
+      if (!st?.fbNotifyAutoScanDeferred) {
+        return { ok: false, skipped: true, reason: 'not_deferred' };
+      }
+      if (lastRunAt > 0 && (now - lastRunAt) < FB_NOTIFY_AUTO_SCAN_INTERVAL_MS) {
+        return { ok: false, skipped: true, reason: 'interval_not_elapsed' };
+      }
     }
-  }
 
-  const activeFb = await getActiveFacebookProcessStatus();
-  if (activeFb.busy) {
+    if (!globalThis.__NTD_TEST_ENV__) {
+      const validLicense = await checkCurrentLicense(false).catch(() => false);
+      if (!validLicense) {
+        return { ok: false, skipped: true, reason: 'invalid_license' };
+      }
+    }
+
+    const activeFb = await getActiveFacebookProcessStatus();
+    if (activeFb.busy) {
+      await chrome.storage.local.set({
+        fbNotifyAutoScanDeferred: true,
+        fbNotifyAutoScanSkipReason: activeFb.reason,
+        fbNotifyAutoScanLastSkippedAt: now,
+        fbNotifyAutoScanNextAt: now + FB_NOTIFY_AUTO_SCAN_INTERVAL_MS
+      }).catch(() => {});
+      broadcastFbNotifyEvent({
+        type: 'FB_NOTIFY_AUTO_SCAN_STATUS',
+        status: {
+          enabled: true,
+          deferred: true,
+          skipReason: activeFb.reason,
+          lastSkippedAt: now,
+          nextAt: now + FB_NOTIFY_AUTO_SCAN_INTERVAL_MS
+        }
+      });
+      return { ok: false, busy: true, skipped: true, reason: activeFb.reason };
+    }
+
+    fbNotifyAutoScanPrevLastRunAt = lastRunAt;
+    const nextAt = now + FB_NOTIFY_AUTO_SCAN_INTERVAL_MS;
     await chrome.storage.local.set({
-      fbNotifyAutoScanDeferred: true,
-      fbNotifyAutoScanSkipReason: activeFb.reason,
-      fbNotifyAutoScanLastSkippedAt: now,
-      fbNotifyAutoScanNextAt: now + FB_NOTIFY_AUTO_SCAN_INTERVAL_MS
+      fbNotifyAutoScanDeferred: false,
+      fbNotifyAutoScanSkipReason: '',
+      fbNotifyAutoScanLastRunAt: now,
+      fbNotifyAutoScanNextAt: nextAt
     }).catch(() => {});
+
+    const res = await startFbNotificationScan([], [], { isAuto: true });
+    if (!res?.ok && res?.busy) {
+      await chrome.storage.local.set({
+        fbNotifyAutoScanLastRunAt: lastRunAt,
+        fbNotifyAutoScanDeferred: true,
+        fbNotifyAutoScanSkipReason: res.error || 'Có tiến trình Facebook đang chạy',
+        fbNotifyAutoScanLastSkippedAt: Date.now()
+      }).catch(() => {});
+    }
     broadcastFbNotifyEvent({
       type: 'FB_NOTIFY_AUTO_SCAN_STATUS',
       status: {
         enabled: true,
-        deferred: true,
-        skipReason: activeFb.reason,
-        lastSkippedAt: now,
-        nextAt: now + FB_NOTIFY_AUTO_SCAN_INTERVAL_MS
+        deferred: !res?.ok && Boolean(res?.busy),
+        skipReason: res?.busy ? res.error : '',
+        lastRunAt: (!res?.ok && res?.busy) ? lastRunAt : now,
+        nextAt
       }
     });
-    return { ok: false, busy: true, skipped: true, reason: activeFb.reason };
+    return { ...res, isAuto: true, lastRunAt: (!res?.ok && res?.busy) ? lastRunAt : now, nextAt };
+  } finally {
+    fbNotifyAutoScanChecking = false;
   }
-
-  const nextAt = now + FB_NOTIFY_AUTO_SCAN_INTERVAL_MS;
-  await chrome.storage.local.set({
-    fbNotifyAutoScanDeferred: false,
-    fbNotifyAutoScanSkipReason: '',
-    fbNotifyAutoScanLastRunAt: now,
-    fbNotifyAutoScanNextAt: nextAt
-  }).catch(() => {});
-
-  const res = await startFbNotificationScan([], [], { isAuto: true });
-  broadcastFbNotifyEvent({
-    type: 'FB_NOTIFY_AUTO_SCAN_STATUS',
-    status: {
-      enabled: true,
-      deferred: !res?.ok && Boolean(res?.busy),
-      skipReason: res?.busy ? res.error : '',
-      lastRunAt: now,
-      nextAt
-    }
-  });
-  return { ...res, isAuto: true, lastRunAt: now, nextAt };
 }
 
 // ── Google Maps Scraper Background Loop & Helpers ───────────────────────────
@@ -11167,6 +11230,7 @@ function handleRuntimeMessage(m, sender, reply) {
 
     // ── START_ONE: start campaign for single account ─────────────────────────
     if (m.type === 'START_ONE') {
+      await abortAutoFbNotifyScanIfRunning('Đang chạy chiến dịch Đăng bài Facebook');
       const {accountId} = m;
       const accounts = await readAccounts();
       const acc = accounts.find(a => a.id === accountId);
@@ -11505,6 +11569,7 @@ function handleRuntimeMessage(m, sender, reply) {
 
     // ── RESUME_ONE: resume single account from exact paused group ─────────────
     if (m.type === 'RESUME_ONE') {
+      await abortAutoFbNotifyScanIfRunning('Đang chạy chiến dịch Đăng bài Facebook');
       const {accountId} = m;
       const campaigns = await readCampaigns();
       const c = campaigns[accountId];
@@ -11569,6 +11634,7 @@ function handleRuntimeMessage(m, sender, reply) {
 
     // ── RESUME_ALL: resume all paused campaigns from exact paused point ───────
     if (m.type === 'RESUME_ALL') {
+      await abortAutoFbNotifyScanIfRunning('Đang chạy chiến dịch Đăng bài Facebook');
       const campaigns = await readCampaigns();
       let resumedAccounts = [];
       const targetIds = m.accountIds || m.data?.targetAccountIds || null;

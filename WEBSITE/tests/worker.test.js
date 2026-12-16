@@ -814,9 +814,28 @@ test('1h auto notification scan skips when any Facebook process is running and r
   assert.equal(stRes.enabled, true);
   assert.equal(stRes.deferred, true);
 
+  // 2b. Waiting campaign (multi-account sequential/round-robin) or running schedule MUST also block auto scan
+  data.campaigns = {
+    acc1: { id: 'c1', accountId: 'acc1', state: 'waiting', index: 0, jobs: [{ url: 'https://facebook.com/groups/a', status: 'queued' }] }
+  };
+  const waitingBusy = await workerMod.runAutoFbNotificationScanIfIdle({ trigger: 'alarm' });
+  assert.equal(waitingBusy.ok, false);
+  assert.equal(waitingBusy.busy, true);
+  assert.equal(waitingBusy.skipped, true);
+
+  data.campaigns = {};
+  data.scheduledPostJobs = [{ id: 'sched1', state: 'running' }];
+  const schedBusy = await workerMod.getActiveFacebookProcessStatus();
+  assert.equal(schedBusy.busy, true);
+  assert.match(schedBusy.reason, /Đăng bài Facebook/);
+  data.scheduledPostJobs = [];
+
   // 3. Once Facebook campaign pauses/stops and 1h interval elapsed -> periodic retry runs auto scan cleanly
-  data.campaigns.acc1.state = 'paused';
-  data.fbNotifyAutoScanLastRunAt = Date.now() - (workerMod.FB_NOTIFY_AUTO_SCAN_INTERVAL_MS + 5000);
+  data.campaigns = {
+    acc1: { id: 'c1', accountId: 'acc1', state: 'paused', index: 0, jobs: [{ url: 'https://facebook.com/groups/a', status: 'queued' }] }
+  };
+  const oldRunAt = Date.now() - (workerMod.FB_NOTIFY_AUTO_SCAN_INTERVAL_MS + 5000);
+  data.fbNotifyAutoScanLastRunAt = oldRunAt;
   const activeBefore = await workerMod.getActiveFacebookProcessStatus();
   assert.equal(activeBefore.busy, false);
 
@@ -826,8 +845,17 @@ test('1h auto notification scan skips when any Facebook process is running and r
   assert.equal(idleRes.isAuto, true);
   assert.equal(data.fbNotifyAutoScanDeferred, false);
 
-  // Stop background scan cleanly before finishing test
-  await send('FB_NOTIFY_SCAN_STOP');
+  // 4. Starting single-account posting (START_ONE) while auto scan runs immediately aborts auto scan & restores lastRunAt for retry
+  const startOneRes = await send('START_ONE', { accountId: 'acc1', data: baseConfig });
+  assert.equal(startOneRes.ok, true);
+  await new Promise(r => setTimeout(r, 40));
+  const afterAbortStatus = await send('FB_NOTIFY_SCAN_GET_STATUS');
+  assert.equal(afterAbortStatus.running, false);
+  assert.equal(afterAbortStatus.status.running, false);
+  assert.equal(data.fbNotifyAutoScanDeferred, true);
+  assert.equal(data.fbNotifyAutoScanLastRunAt, oldRunAt);
+
+  await send('STOP_ALL');
   await new Promise(r => setTimeout(r, 40));
 });
 
