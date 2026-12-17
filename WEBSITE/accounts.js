@@ -22,6 +22,8 @@ import {
   parseProxyString,
   formatProxyDisplay,
   normalizeProxyString,
+  RELOGIN_ACCOUNT_GROUP,
+  isAccountReloginRequired,
   mergeIsolatedAccountsFromSource,
   snapshotOpenEditBox,
   restoreOpenEditBox
@@ -214,13 +216,19 @@ async function loadAccounts() {
   let finalAccounts = changed ? updatedAccounts : rawAccounts;
 
   let groupFixed = false;
+  let needReloginGrp = false;
   finalAccounts.forEach(a => {
     if (a && a.rateLimitRestrictedUntil && Date.now() < a.rateLimitRestrictedUntil) {
       if (a.accountGroup !== 'Acc nuôi') {
-        if (!a.previousAccountGroup) a.previousAccountGroup = a.accountGroup || '';
+        if (!a.previousAccountGroup && a.accountGroup !== RELOGIN_ACCOUNT_GROUP) a.previousAccountGroup = a.accountGroup || '';
         a.accountGroup = 'Acc nuôi';
         groupFixed = true;
       }
+    } else if (isAccountReloginRequired(a) && a.accountGroup !== RELOGIN_ACCOUNT_GROUP) {
+      if (!a.previousReloginGroup && a.accountGroup) a.previousReloginGroup = a.accountGroup;
+      a.accountGroup = RELOGIN_ACCOUNT_GROUP;
+      groupFixed = true;
+      needReloginGrp = true;
     }
   });
 
@@ -228,8 +236,16 @@ async function loadAccounts() {
     await chrome.storage.local.set({ accounts: finalAccounts });
     const { accountGroupsList = [] } = await chrome.storage.local.get('accountGroupsList');
     const cleanList = Array.isArray(accountGroupsList) ? [...accountGroupsList] : [];
-    if (!cleanList.includes('Acc nuôi')) {
+    let groupsUpdated = false;
+    if (!cleanList.includes('Acc nuôi') && finalAccounts.some(a => a?.accountGroup === 'Acc nuôi')) {
       cleanList.push('Acc nuôi');
+      groupsUpdated = true;
+    }
+    if (needReloginGrp && !cleanList.includes(RELOGIN_ACCOUNT_GROUP)) {
+      cleanList.push(RELOGIN_ACCOUNT_GROUP);
+      groupsUpdated = true;
+    }
+    if (groupsUpdated) {
       await chrome.storage.local.set({ accountGroupsList: cleanList });
     }
     return finalAccounts;
@@ -301,6 +317,8 @@ async function loadAccountGroupsList() {
     if (g) set.add(g);
     if (a && a.rateLimitRestrictedUntil && Date.now() < a.rateLimitRestrictedUntil) {
       set.add('Acc nuôi');
+    } else if (isAccountReloginRequired(a)) {
+      set.add(RELOGIN_ACCOUNT_GROUP);
     }
   });
   return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
@@ -1780,6 +1798,9 @@ async function render(opts = {}) {
     const remText = isRestricted ? getRateLimitRemainingText(acc.rateLimitRestrictedUntil) : '';
     if (isRestricted) {
       statusBadge += ` <span class="badge" style="background:#fee2e2;color:#dc2626;border:1px solid #fecaca;font-weight:700" title="Tài khoản gặp cảnh báo Spam Rate Limit, đang cách ly 3 ngày trong nhóm 'Acc nuôi'. Hết 3 ngày sẽ tự động mở khóa.">⏳ Cách ly 3 ngày (còn ${remText})</span>`;
+    } else if (isAccountReloginRequired(acc)) {
+      const reasonTitle = (acc.reloginReason || 'Tài khoản bị hết phiên đăng nhập khi đăng bài').replace(/"/g, '&quot;');
+      statusBadge += ` <span class="badge" style="background:#fff7ed;color:#c2410c;border:1px solid #fdba74;font-weight:700" title="${reasonTitle}">🔑 Cần đăng nhập lại</span>`;
     }
 
     if (acc.addedVia === 'via' || (acc.password && acc.twoFactor)) {
@@ -2004,6 +2025,13 @@ async function render(opts = {}) {
       acc.groups = newGroups;
       const newAccGroup = box.querySelector('.edit-acc-group')?.value || '';
       acc.accountGroup = newAccGroup;
+      if (newAccGroup !== RELOGIN_ACCOUNT_GROUP && isAccountReloginRequired(acc)) {
+        acc.reloginRequired = false;
+        acc.reloginResolvedAt = Date.now();
+        delete acc.reloginFlaggedAt;
+        delete acc.reloginReason;
+        delete acc.previousReloginGroup;
+      }
 
       for (const a of accs) {
         if (a.type === 'fanpage' && a.parentAccountId === id) {
@@ -2260,6 +2288,13 @@ async function render(opts = {}) {
       accs.forEach(a => {
         if (selectedAccIdsForBulk.has(a.id)) {
           a.accountGroup = targetGroup;
+          if (targetGroup !== RELOGIN_ACCOUNT_GROUP && isAccountReloginRequired(a)) {
+            a.reloginRequired = false;
+            a.reloginResolvedAt = Date.now();
+            delete a.reloginFlaggedAt;
+            delete a.reloginReason;
+            delete a.previousReloginGroup;
+          }
           count++;
         }
       });
@@ -2284,6 +2319,13 @@ async function render(opts = {}) {
       accs.forEach(a => {
         if (selectedAccIdsForBulk.has(a.id)) {
           a.accountGroup = '';
+          if (isAccountReloginRequired(a)) {
+            a.reloginRequired = false;
+            a.reloginResolvedAt = Date.now();
+            delete a.reloginFlaggedAt;
+            delete a.reloginReason;
+            delete a.previousReloginGroup;
+          }
           count++;
         }
       });
@@ -2419,6 +2461,9 @@ async function syncExtensionRateLimitIntoLocal() {
     if (!changed) return false;
     const cleanGroups = Array.isArray(accountGroupsList) ? [...accountGroupsList] : [];
     if (mergedAccounts.some(a => a?.accountGroup === 'Acc nuôi') && !cleanGroups.includes('Acc nuôi')) cleanGroups.push('Acc nuôi');
+    if (mergedAccounts.some(a => a?.accountGroup === RELOGIN_ACCOUNT_GROUP || isAccountReloginRequired(a)) && !cleanGroups.includes(RELOGIN_ACCOUNT_GROUP)) {
+      cleanGroups.push(RELOGIN_ACCOUNT_GROUP);
+    }
     await chrome.storage.local.set({ accounts: mergedAccounts, accountGroupsList: cleanGroups });
     syncAccountsToCloudImmediately(mergedAccounts, { allowReduce: false }).catch(() => {});
     return true;
@@ -2586,6 +2631,16 @@ if (autoReloginAllBtn) {
             if (loginRes.token) target.token = loginRes.token;
             if (loginRes.cUser) target.fbId = loginRes.cUser;
             target.lastCookieSync = Date.now();
+            if (isAccountReloginRequired(target)) {
+              target.accountGroup = (target.previousReloginGroup && target.previousReloginGroup !== RELOGIN_ACCOUNT_GROUP && target.previousReloginGroup !== 'Acc nuôi')
+                ? target.previousReloginGroup
+                : '';
+              target.reloginRequired = false;
+              target.reloginResolvedAt = target.lastCookieSync;
+              delete target.reloginFlaggedAt;
+              delete target.reloginReason;
+              delete target.previousReloginGroup;
+            }
             await saveAccounts(currentAccs);
           }
           successCount++;
@@ -2621,6 +2676,18 @@ chrome.runtime.onMessage.addListener(async m => {
       await chrome.storage.local.set({ accountGroupsList: m.accountGroupsList });
     }
     msg(`🛑 Tài khoản "${m.accountName}" bị cảnh báo Spam Rate Limit! Đã tự động đưa vào nhóm "Acc nuôi" để cách ly & nuôi dưỡng 3 ngày.`, 'warn');
+    await render();
+    return;
+  }
+  if (m?.type === 'ACCOUNT_RELOGIN_REQUIRED') {
+    if (Array.isArray(m.accounts)) {
+      await chrome.storage.local.set({ accounts: m.accounts });
+      syncAccountsToCloudImmediately(m.accounts).catch(() => {});
+    }
+    if (Array.isArray(m.accountGroupsList)) {
+      await chrome.storage.local.set({ accountGroupsList: m.accountGroupsList });
+    }
+    msg(`🔑 Tài khoản "${m.accountName}" bị hết phiên đăng nhập! Đã tự động đưa vào nhóm "${RELOGIN_ACCOUNT_GROUP}" để kiểm tra & đăng nhập lại.`, 'warn');
     await render();
     return;
   }

@@ -1,5 +1,5 @@
 // worker.js – Background service worker (multi-account parallel)
-import {validate, groups, getTodayDateStr, parseUniversalCookies, cookiesObjToStr, hasCompleteFacebookCookies, findBannedWords, activateAccountSessionDirectly, generate2FACode, fetchTokenEAAG, fetchTokenEAAB, getAccountDailyLimit, normalizeAccountDailyLimits, recordPostedGroupUrl, resolveAssignedPostForAccount, shouldAttemptSessionRelogin, parseProxyString, formatProxyDisplay, normalizeProxyString, isRateLimitErrorPayload, isAccountRateLimitActive, classifyGroupPostFailure, removeGroupUrlFromCollectionData} from './core.js';
+import {validate, groups, getTodayDateStr, parseUniversalCookies, cookiesObjToStr, hasCompleteFacebookCookies, findBannedWords, activateAccountSessionDirectly, generate2FACode, fetchTokenEAAG, fetchTokenEAAB, getAccountDailyLimit, normalizeAccountDailyLimits, recordPostedGroupUrl, resolveAssignedPostForAccount, shouldAttemptSessionRelogin, parseProxyString, formatProxyDisplay, normalizeProxyString, isRateLimitErrorPayload, isAccountRateLimitActive, RELOGIN_ACCOUNT_GROUP, isAuthExpiredFailureNote, isAccountReloginRequired, classifyGroupPostFailure, removeGroupUrlFromCollectionData} from './core.js';
 import { checkCurrentLicense } from './license.js';
 import { mapsExtract } from './maps_extract.js';
 import {
@@ -56,7 +56,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261217_0920';
+const WORKER_VERSION = '20261217_1615';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -1329,12 +1329,19 @@ async function autoSyncFacebookCookies(preferredAccountId = null) {
       target.cookies = newCookieStr;
       target.lastCookieSync = Date.now();
       target.fbId = currentCUser;
+      const gotFreshSessionCookie = !oldXs || oldXs !== currentXs || target.cookies.length < 50;
+      if (gotFreshSessionCookie && isAccountReloginRequired(target)) {
+        clearReloginStateOnAccount(target);
+      }
 
       // Đồng thời cập nhật luôn cookie cho các Fanpage con trực thuộc tài khoản này
       for (const a of accounts) {
         if (a.type === 'fanpage' && (a.parentAccountId === target.id || !a.parentAccountId)) {
           a.cookies = newCookieStr;
           a.lastCookieSync = Date.now();
+          if (gotFreshSessionCookie && isAccountReloginRequired(a)) {
+            clearReloginStateOnAccount(a);
+          }
         }
       }
 
@@ -2603,15 +2610,22 @@ async function tick(accountId) {
       }, 25000);
     }
   } catch (e) {
-    const isFatalAuth = /cookie|phiên|đăng nhập|hết hạn|không tìm thấy|unauthorized|2fa|checkpoint|proxy|407|err_too_many_retries/i.test(e.message || '');
+    const errMsg = e?.message || 'Lỗi mở tab Facebook.';
+    const isAuthFailure = isAuthExpiredFailureNote(errMsg);
+    if (isAuthFailure) {
+      await flagAccountNeedsRelogin(accountId, errMsg).catch(() => {});
+    }
+    const isFatalAuth = isAuthFailure || /cookie|phiên|đăng nhập|hết hạn|không tìm thấy|unauthorized|2fa|checkpoint|proxy|407|err_too_many_retries/i.test(errMsg);
     await failOrSkipTurnOnError(accountId, {
       status: 'error',
-      note: e.message || 'Lỗi mở tab Facebook.',
+      note: errMsg,
       expectedToken: activeToken,
       forcePause: isFatalAuth,
       advanceIndex: !isFatalAuth,
-      breakNote: 'Tạm dừng do lỗi: ' + (e.message || 'Lỗi mở tab/phiên Facebook.'),
-      zaloNote: e.message || 'Lỗi khởi tạo tab hoặc phiên Facebook. Chiến dịch đã tạm dừng.'
+      breakNote: isAuthFailure
+        ? `🔑 Tài khoản hết phiên đăng nhập (đã chuyển vào nhóm "${RELOGIN_ACCOUNT_GROUP}"): ${errMsg}`
+        : ('Tạm dừng do lỗi: ' + (e.message || 'Lỗi mở tab/phiên Facebook.')),
+      zaloNote: errMsg || 'Lỗi khởi tạo tab hoặc phiên Facebook. Chiến dịch đã tạm dừng.'
     });
   }
 }
@@ -8456,7 +8470,7 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
         ...inAcc,
         messengerPin: inAcc.messengerPin || exAcc.messengerPin || null,
         twoFactor: inAcc.twoFactor || exAcc.twoFactor || null,
-        previousAccountGroup: exAcc.previousAccountGroup || (inAcc.accountGroup !== 'Acc nuôi' ? (inAcc.accountGroup || '') : ''),
+        previousAccountGroup: exAcc.previousAccountGroup || (inAcc.accountGroup !== 'Acc nuôi' && inAcc.accountGroup !== RELOGIN_ACCOUNT_GROUP ? (inAcc.accountGroup || '') : ''),
         accountGroup: 'Acc nuôi',
         rateLimitRestricted: true,
         rateLimitRestrictedAt: exAcc.rateLimitRestrictedAt || now,
@@ -8464,6 +8478,25 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
         rateLimitReason: exAcc.rateLimitReason || 'Facebook cảnh báo Spam Rate Limit khi đăng bài'
       };
       delete mergedAcc.rateLimitReleasedAt;
+      return mergedAcc;
+    }
+
+    const exRelogin = isAccountReloginRequired(exAcc);
+    const inRelogin = isAccountReloginRequired(inAcc);
+    const inResolvedAt = Number(inAcc.reloginResolvedAt) || 0;
+    const exFlaggedAt = Number(exAcc.reloginFlaggedAt) || 0;
+    if (exRelogin && !inRelogin && !inActive && !(inResolvedAt > 0 && inResolvedAt >= exFlaggedAt)) {
+      const mergedAcc = {
+        ...inAcc,
+        messengerPin: inAcc.messengerPin || exAcc.messengerPin || null,
+        twoFactor: inAcc.twoFactor || exAcc.twoFactor || null,
+        previousReloginGroup: exAcc.previousReloginGroup || (inAcc.accountGroup !== RELOGIN_ACCOUNT_GROUP && inAcc.accountGroup !== 'Acc nuôi' ? (inAcc.accountGroup || '') : ''),
+        accountGroup: RELOGIN_ACCOUNT_GROUP,
+        reloginRequired: true,
+        reloginFlaggedAt: exFlaggedAt || now,
+        reloginReason: exAcc.reloginReason || 'Tài khoản Facebook hết phiên đăng nhập'
+      };
+      delete mergedAcc.reloginResolvedAt;
       return mergedAcc;
     }
     return {
@@ -8594,6 +8627,11 @@ async function isolateAccountForSpamRateLimit(accountId, reason = '') {
     accountGroupsList: cleanGroups
   };
 
+  broadcastWorkerAccountStateEvent(eventPayload);
+  await persistRateLimitAccountsToCloud(accList, cleanGroups);
+}
+
+function broadcastWorkerAccountStateEvent(eventPayload) {
   try {
     if (chrome.tabs?.query) {
       chrome.tabs.query({}, tabs => {
@@ -8606,16 +8644,99 @@ async function isolateAccountForSpamRateLimit(accountId, reason = '') {
       });
     }
   } catch (_) {}
-
   try {
     chrome.runtime.sendMessage(eventPayload).catch(() => {});
   } catch (_) {}
-
   try {
     sendWorkerTelemetry(true).catch(() => {});
   } catch (_) {}
+}
 
+function clearReloginStateOnAccount(acc, now = Date.now()) {
+  if (!acc || typeof acc !== 'object') return false;
+  const wasFlagged = Boolean(acc.reloginRequired || acc.accountGroup === RELOGIN_ACCOUNT_GROUP);
+  if (!wasFlagged) return false;
+  const prevGroup = (acc.previousReloginGroup && acc.previousReloginGroup !== RELOGIN_ACCOUNT_GROUP && acc.previousReloginGroup !== 'Acc nuôi')
+    ? acc.previousReloginGroup
+    : '';
+  if (!isAccountRateLimitActive(acc, now) && acc.accountGroup === RELOGIN_ACCOUNT_GROUP) {
+    acc.accountGroup = prevGroup;
+  }
+  acc.reloginRequired = false;
+  acc.reloginResolvedAt = now;
+  delete acc.reloginFlaggedAt;
+  delete acc.reloginReason;
+  delete acc.previousReloginGroup;
+  return true;
+}
+
+async function flagAccountNeedsRelogin(accountId, reason = '') {
+  if (!accountId) return null;
+  const { accounts = [], accountGroupsList = [] } = await chrome.storage.local.get(['accounts', 'accountGroupsList']);
+  const accList = Array.isArray(accounts) ? [...accounts] : [];
+  let accIdx = accList.findIndex(a => a && a.id === accountId);
+  if (accIdx === -1) {
+    const strId = String(accountId).trim();
+    accIdx = accList.findIndex(a => a && (String(a.fbId || '') === strId || String(a.pageId || '') === strId));
+  }
+  if (accIdx === -1) return null;
+
+  const now = Date.now();
+  const targetIndices = new Set([accIdx]);
+  const primaryAcc = accList[accIdx];
+  if (primaryAcc?.type === 'fanpage' && primaryAcc.parentAccountId) {
+    const parentIdx = accList.findIndex(a => a && a.id === primaryAcc.parentAccountId);
+    if (parentIdx !== -1) targetIndices.add(parentIdx);
+  }
+
+  const flaggedNames = [];
+  for (const idx of targetIndices) {
+    const acc = { ...accList[idx] };
+    if (isAccountRateLimitActive(acc, now)) {
+      acc.reloginRequired = true;
+      acc.reloginFlaggedAt = now;
+      acc.reloginReason = String(reason || 'Tài khoản Facebook hết phiên đăng nhập').slice(0, 300);
+      delete acc.reloginResolvedAt;
+      accList[idx] = acc;
+      continue;
+    }
+    if (acc.accountGroup !== RELOGIN_ACCOUNT_GROUP && acc.accountGroup !== 'Acc nuôi') {
+      acc.previousReloginGroup = acc.accountGroup || '';
+    }
+    acc.accountGroup = RELOGIN_ACCOUNT_GROUP;
+    acc.reloginRequired = true;
+    acc.reloginFlaggedAt = now;
+    acc.reloginReason = String(reason || 'Tài khoản Facebook hết phiên đăng nhập').slice(0, 300);
+    delete acc.reloginResolvedAt;
+    accList[idx] = acc;
+    if (acc.name) flaggedNames.push(acc.name);
+  }
+
+  await chrome.storage.local.set({ accounts: accList });
+
+  const cleanGroups = Array.isArray(accountGroupsList) ? [...accountGroupsList] : [];
+  if (!cleanGroups.includes(RELOGIN_ACCOUNT_GROUP)) {
+    cleanGroups.push(RELOGIN_ACCOUNT_GROUP);
+    await chrome.storage.local.set({ accountGroupsList: cleanGroups });
+  }
+
+  const updatedPrimary = accList[accIdx];
+  const displayName = updatedPrimary?.name || flaggedNames[0] || String(accountId);
+  broadcastWarmupLog(`🔑 Tài khoản "${displayName}" bị hết phiên đăng nhập! Đã tự động chuyển vào nhóm "${RELOGIN_ACCOUNT_GROUP}" để kiểm tra & đăng nhập lại.`, '🔑');
+
+  const eventPayload = {
+    type: 'ACCOUNT_RELOGIN_REQUIRED',
+    accountId: updatedPrimary?.id || accountId,
+    accountName: displayName,
+    reason: updatedPrimary?.reloginReason || reason || '',
+    account: updatedPrimary,
+    accounts: accList,
+    accountGroupsList: cleanGroups
+  };
+
+  broadcastWorkerAccountStateEvent(eventPayload);
   await persistRateLimitAccountsToCloud(accList, cleanGroups);
+  return updatedPrimary;
 }
 
 // ── Global alarm: tick all running campaigns ──────────────────────────────────
@@ -9619,6 +9740,14 @@ async function performFacebookLogin(m) {
         targetAcc.status = 'active';
         targetAcc.errorMsg = null;
         targetAcc.lastCookieSync = Date.now();
+        clearReloginStateOnAccount(targetAcc);
+        for (const a of accList) {
+          if (a && a.type === 'fanpage' && a.parentAccountId === targetAcc.id) {
+            a.cookies = cookieStr;
+            a.lastCookieSync = targetAcc.lastCookieSync;
+            clearReloginStateOnAccount(a);
+          }
+        }
         await chrome.storage.local.set({ accounts: accList });
       }
     } else if (m.autoSaveNewAccount) {
@@ -9654,6 +9783,7 @@ async function performFacebookLogin(m) {
         cur.lastCookieSync = nowTs;
         cur.addedAt = cur.addedAt || nowTs;
         cur.readdedAt = nowTs;
+        clearReloginStateOnAccount(cur, nowTs);
         savedAccountId = cur.id;
       } else {
         const newAcc = {
@@ -12128,13 +12258,15 @@ function handleRuntimeMessage(m, sender, reply) {
             } catch (reloginErr) {
               const errCampaigns = await readCampaigns();
               const ec = errCampaigns[accountId] || c;
+              const errMsg = reloginErr?.message || m.note || 'Tài khoản Facebook hết phiên đăng nhập.';
               if (ec.jobs?.[ec.index]) {
                 ec.jobs[ec.index].status = 'error';
-                ec.jobs[ec.index].note = reloginErr?.message || m.note || 'Tài khoản Facebook hết phiên đăng nhập.';
+                ec.jobs[ec.index].note = errMsg;
                 ec.jobs[ec.index].doneAt = Date.now();
               }
+              await flagAccountNeedsRelogin(accountId, errMsg).catch(() => {});
               await pauseCampaignAndWakeNext(accountId, { ...errCampaigns, [accountId]: ec }, {
-                breakNote: '🔑 ' + (reloginErr?.message || 'Hết phiên đăng nhập Facebook.'),
+                breakNote: '🔑 ' + errMsg,
                 zaloKind: 'stopped',
                 groupUrl: ec.jobs?.[ec.index]?.url,
                 postedCount: ec.postedCount || 0,
@@ -12144,13 +12276,15 @@ function handleRuntimeMessage(m, sender, reply) {
             }
           }
 
+          const finalExpiredNote = String(m.note || 'Tài khoản Facebook chưa đăng nhập hoặc Cookie đã hết hạn.').slice(0, 500);
           if (currentJob) {
             currentJob.status = 'error';
-            currentJob.note = String(m.note || 'Tài khoản Facebook chưa đăng nhập hoặc Cookie đã hết hạn.').slice(0, 500);
+            currentJob.note = finalExpiredNote;
             currentJob.doneAt = Date.now();
           }
+          await flagAccountNeedsRelogin(accountId, finalExpiredNote).catch(() => {});
           await pauseCampaignAndWakeNext(accountId, campaigns, {
-            breakNote: '🔑 Phiên đăng nhập Facebook đã hết hạn. Hãy bấm "Đăng nhập FB" hoặc dán Cookie mới cho nick này.',
+            breakNote: '🔑 Phiên đăng nhập Facebook đã hết hạn. Đã tự động chuyển vào nhóm "ACC ĐĂNG NHẬP LẠI". Hãy bấm "Đăng nhập FB" hoặc dán Cookie mới cho nick này.',
             zaloKind: 'stopped',
             groupUrl: currentJob?.url,
             postedCount: c.postedCount || 0,
@@ -12466,12 +12600,21 @@ async function applySyncDataToExtension(requestData, allowClearLicense = false, 
     }
     sanitized.accounts = nextAccounts;
     const hasRestrictedInMerged = sanitized.accounts.some(a => a?.accountGroup === 'Acc nuôi' || isAccountRateLimitActive(a));
-    if (hasRestrictedInMerged) {
+    const hasReloginInMerged = sanitized.accounts.some(a => a?.accountGroup === RELOGIN_ACCOUNT_GROUP || isAccountReloginRequired(a));
+    if (hasRestrictedInMerged || hasReloginInMerged) {
       const baseGroups = Array.isArray(sanitized.accountGroupsList)
         ? [...sanitized.accountGroupsList]
         : [...((await chrome.storage.local.get('accountGroupsList')).accountGroupsList || [])];
-      if (!baseGroups.includes('Acc nuôi')) {
+      let groupsChanged = false;
+      if (hasRestrictedInMerged && !baseGroups.includes('Acc nuôi')) {
         baseGroups.push('Acc nuôi');
+        groupsChanged = true;
+      }
+      if (hasReloginInMerged && !baseGroups.includes(RELOGIN_ACCOUNT_GROUP)) {
+        baseGroups.push(RELOGIN_ACCOUNT_GROUP);
+        groupsChanged = true;
+      }
+      if (groupsChanged) {
         sanitized.accountGroupsList = baseGroups;
       }
     }

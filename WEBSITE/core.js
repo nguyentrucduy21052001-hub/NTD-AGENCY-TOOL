@@ -1709,6 +1709,28 @@ export function isRateLimitErrorPayload(status, note = '', rateLimited = false, 
   return false;
 }
 
+export const RELOGIN_ACCOUNT_GROUP = 'ACC ĐĂNG NHẬP LẠI';
+
+export const FACEBOOK_AUTH_EXPIRED_RE = /(?:hết hạn phiên|phiên đăng nhập(?: facebook)?(?: đã)? hết hạn|chưa đăng nhập|chưa có đủ cookie|hết hạn.*cookie|cookie.*hết hạn|bị đăng xuất|tự động đăng nhập lại thất bại|không tìm thấy.*cookie|xác minh 2fa|hết thời gian chờ xác minh 2fa|checkpoint|đăng nhập lại|session.*expired|logged.?out)/i;
+
+export function isAuthExpiredFailureNote(note = '', authExpired = false) {
+  if (authExpired) return true;
+  const text = String(note || '');
+  if (!text) return false;
+  if (/proxy|407|err_proxy|err_tunnel|err_too_many_retries/i.test(text) && !FACEBOOK_AUTH_EXPIRED_RE.test(text)) {
+    return false;
+  }
+  return FACEBOOK_AUTH_EXPIRED_RE.test(text);
+}
+
+export function isAccountReloginRequired(acc) {
+  if (!acc || typeof acc !== 'object') return false;
+  const flaggedAt = Number(acc.reloginFlaggedAt) || 0;
+  const resolvedAt = Number(acc.reloginResolvedAt) || 0;
+  if (resolvedAt > 0 && resolvedAt >= flaggedAt) return false;
+  return acc.reloginRequired === true || acc.accountGroup === RELOGIN_ACCOUNT_GROUP;
+}
+
 export function isAccountRateLimitActive(acc, now = Date.now()) {
   if (!acc || typeof acc !== 'object') return false;
   const restrictedAt = Number(acc.rateLimitRestrictedAt) || 0;
@@ -1720,8 +1742,8 @@ export function isAccountRateLimitActive(acc, now = Date.now()) {
 }
 
 /**
- * Merge active rate-limit ("Acc nuôi") isolation from Extension/Worker state into Web accounts list
- * while respecting newer manual/auto releases (`rateLimitReleasedAt >= rateLimitRestrictedAt`).
+ * Merge active rate-limit ("Acc nuôi") and session-expired ("ACC ĐĂNG NHẬP LẠI") isolation
+ * from Extension/Worker state into Web accounts list while respecting newer manual/auto releases.
  */
 export function mergeIsolatedAccountsFromSource(targetAccounts, sourceAccounts, now = Date.now()) {
   const targetList = Array.isArray(targetAccounts) ? targetAccounts.map(a => ({ ...a })) : [];
@@ -1736,33 +1758,57 @@ export function mergeIsolatedAccountsFromSource(targetAccounts, sourceAccounts, 
 
   for (const srcAcc of sourceList) {
     if (!srcAcc || typeof srcAcc !== 'object') continue;
-    const srcRestrictedAt = Number(srcAcc.rateLimitRestrictedAt) || 0;
-    const srcActive = isAccountRateLimitActive(srcAcc, now);
-    if (!srcActive && srcAcc.accountGroup !== 'Acc nuôi') continue;
-
     const target = findTarget(srcAcc);
     if (!target) continue;
 
-    const targetReleasedAt = Number(target.rateLimitReleasedAt) || 0;
-    if (targetReleasedAt > 0 && targetReleasedAt >= srcRestrictedAt) {
+    // 1. Merge active Spam Rate Limit ("Acc nuôi") isolation
+    const srcRestrictedAt = Number(srcAcc.rateLimitRestrictedAt) || 0;
+    const srcActive = isAccountRateLimitActive(srcAcc, now);
+    if (srcActive || srcAcc.accountGroup === 'Acc nuôi') {
+      const targetReleasedAt = Number(target.rateLimitReleasedAt) || 0;
+      if (!(targetReleasedAt > 0 && targetReleasedAt >= srcRestrictedAt)) {
+        const needGroup = target.accountGroup !== 'Acc nuôi';
+        const needFlags = srcActive && (!target.rateLimitRestricted || Number(target.rateLimitRestrictedUntil || 0) < Number(srcAcc.rateLimitRestrictedUntil || 0));
+        if (needGroup || needFlags) {
+          if (!target.previousAccountGroup && target.accountGroup !== 'Acc nuôi' && target.accountGroup !== RELOGIN_ACCOUNT_GROUP) {
+            target.previousAccountGroup = target.accountGroup || '';
+          }
+          target.accountGroup = 'Acc nuôi';
+          if (srcActive) {
+            target.rateLimitRestricted = true;
+            target.rateLimitRestrictedAt = srcRestrictedAt || target.rateLimitRestrictedAt || now;
+            target.rateLimitRestrictedUntil = Math.max(Number(target.rateLimitRestrictedUntil || 0), Number(srcAcc.rateLimitRestrictedUntil || 0)) || (now + 3 * 24 * 60 * 60 * 1000);
+            target.rateLimitReason = srcAcc.rateLimitReason || target.rateLimitReason || 'Facebook cảnh báo Spam Rate Limit khi đăng bài';
+            delete target.rateLimitReleasedAt;
+          }
+          changed = true;
+        }
+      }
       continue;
     }
 
-    const needGroup = target.accountGroup !== 'Acc nuôi';
-    const needFlags = srcActive && (!target.rateLimitRestricted || Number(target.rateLimitRestrictedUntil || 0) < Number(srcAcc.rateLimitRestrictedUntil || 0));
-    if (needGroup || needFlags) {
-      if (!target.previousAccountGroup && target.accountGroup !== 'Acc nuôi') {
-        target.previousAccountGroup = target.accountGroup || '';
+    // 2. Merge active Relogin-required ("ACC ĐĂNG NHẬP LẠI") isolation when not rate-limited
+    const srcReloginActive = isAccountReloginRequired(srcAcc);
+    if (srcReloginActive && !isAccountRateLimitActive(target, now) && target.accountGroup !== 'Acc nuôi') {
+      const srcFlaggedAt = Number(srcAcc.reloginFlaggedAt) || 0;
+      const targetResolvedAt = Number(target.reloginResolvedAt) || 0;
+      if (!(targetResolvedAt > 0 && targetResolvedAt >= srcFlaggedAt)) {
+        const needGroup = target.accountGroup !== RELOGIN_ACCOUNT_GROUP;
+        const needFlags = !target.reloginRequired || (srcFlaggedAt > (Number(target.reloginFlaggedAt) || 0));
+        if (needGroup || needFlags) {
+          if (!target.previousReloginGroup && target.accountGroup && target.accountGroup !== RELOGIN_ACCOUNT_GROUP) {
+            target.previousReloginGroup = target.accountGroup;
+          } else if (!target.previousReloginGroup && srcAcc.previousReloginGroup && srcAcc.previousReloginGroup !== RELOGIN_ACCOUNT_GROUP) {
+            target.previousReloginGroup = srcAcc.previousReloginGroup;
+          }
+          target.accountGroup = RELOGIN_ACCOUNT_GROUP;
+          target.reloginRequired = true;
+          target.reloginFlaggedAt = srcFlaggedAt || target.reloginFlaggedAt || now;
+          target.reloginReason = srcAcc.reloginReason || target.reloginReason || 'Tài khoản Facebook hết phiên đăng nhập';
+          delete target.reloginResolvedAt;
+          changed = true;
+        }
       }
-      target.accountGroup = 'Acc nuôi';
-      if (srcActive) {
-        target.rateLimitRestricted = true;
-        target.rateLimitRestrictedAt = srcRestrictedAt || target.rateLimitRestrictedAt || now;
-        target.rateLimitRestrictedUntil = Math.max(Number(target.rateLimitRestrictedUntil || 0), Number(srcAcc.rateLimitRestrictedUntil || 0)) || (now + 3 * 24 * 60 * 60 * 1000);
-        target.rateLimitReason = srcAcc.rateLimitReason || target.rateLimitReason || 'Facebook cảnh báo Spam Rate Limit khi đăng bài';
-        delete target.rateLimitReleasedAt;
-      }
-      changed = true;
     }
   }
   return { changed, accounts: targetList };

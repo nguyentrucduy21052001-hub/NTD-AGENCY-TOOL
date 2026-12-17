@@ -1323,3 +1323,72 @@ test('detectAndHandleMessengerPinDomScript fills 6-box PIN inputs without maxLen
   const savedPinAcc = data.accounts.find(a => a.id === 'acc_pin');
   assert.equal(savedPinAcc?.messengerPin, '222222');
 });
+
+test('auth-expired RESULT without credentials moves account into ACC ĐĂNG NHẬP LẠI and stale sync cannot wipe it', async () => {
+  resetMockState();
+  data.accounts = [
+    {
+      id: 'acc_rl',
+      name: 'Trương Quân',
+      type: 'personal',
+      accountGroup: 'Đăng Bài',
+      cookies: 'c_user=1000123456; xs=valid_xs_cookie_value_123456',
+      groups: 'https://facebook.com/groups/a\nhttps://facebook.com/groups/b'
+    }
+  ];
+  data.accountGroupsList = ['Đăng Bài'];
+
+  await send('START_ONE', { accountId: 'acc_rl', data: baseConfig });
+  await chrome.alarms.onAlarm.fn({ name: 'tick_acc_rl' });
+  for (let i = 0; i < 200 && !data.campaigns?.acc_rl?.active?.tabId; i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  const active = structuredClone(data.campaigns.acc_rl.active);
+  assert.ok(active && active.token && active.tabId);
+
+  // Mark cookie-retry already done so the worker goes straight to the final expired branch
+  data.campaigns.acc_rl.jobs[data.campaigns.acc_rl.index]._cookieRetryDone = true;
+
+  await send(
+    'RESULT',
+    {
+      accountId: 'acc_rl',
+      token: active.token,
+      status: 'error',
+      authExpired: true,
+      note: 'Tài khoản Facebook chưa đăng nhập hoặc Cookie đã hết hạn.'
+    },
+    { id: 'test', tab: { id: active.tabId } }
+  );
+
+  for (let i = 0; i < 100 && data.accounts[0].accountGroup !== 'ACC ĐĂNG NHẬP LẠI'; i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+
+  assert.equal(data.campaigns.acc_rl.state, 'paused');
+  assert.equal(data.accounts[0].accountGroup, 'ACC ĐĂNG NHẬP LẠI');
+  assert.equal(data.accounts[0].previousReloginGroup, 'Đăng Bài');
+  assert.equal(data.accounts[0].reloginRequired, true);
+  assert.equal(data.accountGroupsList.includes('ACC ĐĂNG NHẬP LẠI'), true);
+
+  // Stale sync with old group must NOT wipe relogin flag
+  await send('SYNC_DATA_TO_EXTENSION', {
+    data: {
+      accounts: [{ id: 'acc_rl', name: 'Trương Quân', type: 'personal', accountGroup: 'Đăng Bài' }],
+      accountGroupsList: ['Đăng Bài']
+    }
+  });
+  assert.equal(data.accounts[0].accountGroup, 'ACC ĐĂNG NHẬP LẠI');
+  assert.equal(data.accounts[0].reloginRequired, true);
+  assert.equal(data.accountGroupsList.includes('ACC ĐĂNG NHẬP LẠI'), true);
+
+  // Explicit resolve (user re-logged in / moved out) is respected
+  await send('SYNC_DATA_TO_EXTENSION', {
+    data: {
+      accounts: [{ id: 'acc_rl', name: 'Trương Quân', type: 'personal', accountGroup: 'Đăng Bài', reloginRequired: false, reloginResolvedAt: Date.now() + 1000 }]
+    }
+  });
+  assert.equal(data.accounts[0].accountGroup, 'Đăng Bài');
+
+  await send('STOP_ALL');
+});

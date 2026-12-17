@@ -1,5 +1,5 @@
-import {validate, groups, spinText, getTodayDateStr, findBannedWords, highlightBannedWordsHtml, removeBannedWords, getGroupKey, getAllPostedGroupKeys, getAccountDailyLimit, normalizeAccountDailyLimits, FACEBOOK_RATE_LIMIT_NOTE_RE, mergeIsolatedAccountsFromSource} from './core.js';
-import {validateKey, getMachineId, checkCurrentLicense, enforceLicenseGate} from './license.js?v=20261217_0920';
+import {validate, groups, spinText, getTodayDateStr, findBannedWords, highlightBannedWordsHtml, removeBannedWords, getGroupKey, getAllPostedGroupKeys, getAccountDailyLimit, normalizeAccountDailyLimits, FACEBOOK_RATE_LIMIT_NOTE_RE, RELOGIN_ACCOUNT_GROUP, isAuthExpiredFailureNote, isAccountReloginRequired, mergeIsolatedAccountsFromSource} from './core.js';
+import {validateKey, getMachineId, checkCurrentLicense, enforceLicenseGate} from './license.js?v=20261217_1615';
 import {initSyncModal, parseJsonFile, applyRestoredData, exportJsonBackup} from './sync_helper.js';
 import {
   parseTimeSlotsInput,
@@ -50,7 +50,7 @@ let cachedCoordinator = null;
 let cachedDailyPostStats = {};
 let _renderQueued = false;
 let _renderInFlightPromise = null;
-const EXPECTED_WORKER_VERSION = '20261217_0920';
+const EXPECTED_WORKER_VERSION = '20261217_1615';
 let schedType = 'once';
 let schedDispatchMode = 'per_slot';
 let schedSlotPostChoiceMap = {};
@@ -3596,7 +3596,7 @@ async function _renderImpl() {
           await safeStorageSet({ scheduledPostJobs: extState.scheduledPostJobs });
         }
 
-        // Đồng bộ tài khoản và nhóm từ extension nếu extension có tài khoản cách ly / cập nhật
+        // Đồng bộ tài khoản và nhóm từ extension nếu extension có tài khoản cách ly / cần đăng nhập lại / cập nhật
         if (Array.isArray(extState.accounts) && extState.accounts.length > 0) {
           const currentWebAccs = (await chrome.storage.local.get('accounts')).accounts || [];
           const { changed: needUpdate, accounts: mergedWebAccs } = mergeIsolatedAccountsFromSource(currentWebAccs, extState.accounts);
@@ -3604,8 +3604,16 @@ async function _renderImpl() {
             await safeStorageSet({ accounts: mergedWebAccs });
             const { accountGroupsList = [] } = await chrome.storage.local.get('accountGroupsList');
             const cleanGrps = Array.isArray(accountGroupsList) ? [...accountGroupsList] : [];
-            if (!cleanGrps.includes('Acc nuôi')) {
+            let grpAdded = false;
+            if (mergedWebAccs.some(a => a?.accountGroup === 'Acc nuôi') && !cleanGrps.includes('Acc nuôi')) {
               cleanGrps.push('Acc nuôi');
+              grpAdded = true;
+            }
+            if (mergedWebAccs.some(a => a?.accountGroup === RELOGIN_ACCOUNT_GROUP) && !cleanGrps.includes(RELOGIN_ACCOUNT_GROUP)) {
+              cleanGrps.push(RELOGIN_ACCOUNT_GROUP);
+              grpAdded = true;
+            }
+            if (grpAdded) {
               await safeStorageSet({ accountGroupsList: cleanGrps });
             }
             try {
@@ -3674,15 +3682,17 @@ async function _renderImpl() {
   const cMap = hasExtState ? (extCampaigns || {}) : (campaigns || {});
   cachedCampaigns = cMap;
 
-  // Tự động kiểm tra nếu có campaign nào bị blocked do Spam Rate Limit thì cách ly và chuyển vào nhóm "Acc nuôi" ngay
+  // Tự động kiểm tra nếu có campaign bị blocked (Acc nuôi) hoặc hết phiên đăng nhập (ACC ĐĂNG NHẬP LẠI)
   let needStorageSync = false;
+  let needAccNuoiGroup = false;
+  let needReloginGroup = false;
   for (const [accId, camp] of Object.entries(cMap)) {
     const hasBlocked = camp?.jobs?.some(j => j.status === 'blocked' || FACEBOOK_RATE_LIMIT_NOTE_RE.test(j.note || '')) || (camp?.breakNote && FACEBOOK_RATE_LIMIT_NOTE_RE.test(camp.breakNote));
     if (hasBlocked) {
       const target = accs.find(a => a.id === accId);
       if (target && (!target.rateLimitRestricted || target.accountGroup !== 'Acc nuôi')) {
         const now = Date.now();
-        if (target.accountGroup !== 'Acc nuôi') {
+        if (target.accountGroup !== 'Acc nuôi' && target.accountGroup !== RELOGIN_ACCOUNT_GROUP) {
           target.previousAccountGroup = target.accountGroup || '';
         }
         target.accountGroup = 'Acc nuôi';
@@ -3692,6 +3702,30 @@ async function _renderImpl() {
         target.rateLimitReason = 'Facebook cảnh báo Spam Rate Limit khi đăng bài';
         delete target.rateLimitReleasedAt;
         needStorageSync = true;
+        needAccNuoiGroup = true;
+      }
+      continue;
+    }
+
+    const lastFailedAuthNote = (camp?.breakNote && isAuthExpiredFailureNote(camp.breakNote))
+      ? camp.breakNote
+      : (camp?.jobs?.slice().reverse().find(j => j?.status === 'error' && isAuthExpiredFailureNote(j.note || ''))?.note || '');
+    if (lastFailedAuthNote && camp?.state === 'paused') {
+      const target = accs.find(a => a.id === accId);
+      const lastSyncTs = Number(target?.lastCookieSync) || 0;
+      const lastPauseDoneAt = Number(camp?.jobs?.[camp?.index]?.doneAt || camp?.jobs?.[Math.max(0, (camp?.index || 0) - 1)]?.doneAt || 0);
+      const notReauthedAfterPause = !lastPauseDoneAt || lastSyncTs <= lastPauseDoneAt;
+      if (target && notReauthedAfterPause && !isAccountRateLimited(target) && target.accountGroup !== 'Acc nuôi' && target.accountGroup !== RELOGIN_ACCOUNT_GROUP && !Number(target.reloginResolvedAt)) {
+        if (target.accountGroup && target.accountGroup !== RELOGIN_ACCOUNT_GROUP) {
+          target.previousReloginGroup = target.accountGroup;
+        }
+        target.accountGroup = RELOGIN_ACCOUNT_GROUP;
+        target.reloginRequired = true;
+        target.reloginFlaggedAt = target.reloginFlaggedAt || Date.now();
+        target.reloginReason = String(lastFailedAuthNote).slice(0, 300);
+        delete target.reloginResolvedAt;
+        needStorageSync = true;
+        needReloginGroup = true;
       }
     }
   }
@@ -3700,8 +3734,16 @@ async function _renderImpl() {
     await chrome.storage.local.set({ accounts: accs });
     const { accountGroupsList = [] } = await chrome.storage.local.get('accountGroupsList');
     const cleanGrps = Array.isArray(accountGroupsList) ? [...accountGroupsList] : [];
-    if (!cleanGrps.includes('Acc nuôi')) {
+    let grpListChanged = false;
+    if (needAccNuoiGroup && !cleanGrps.includes('Acc nuôi')) {
       cleanGrps.push('Acc nuôi');
+      grpListChanged = true;
+    }
+    if (needReloginGroup && !cleanGrps.includes(RELOGIN_ACCOUNT_GROUP)) {
+      cleanGrps.push(RELOGIN_ACCOUNT_GROUP);
+      grpListChanged = true;
+    }
+    if (grpListChanged) {
       await chrome.storage.local.set({ accountGroupsList: cleanGrps });
     }
     if (isWebPlatform && window.chrome?.runtime?.sendToExtension) {
@@ -5367,7 +5409,7 @@ const debouncedRender = debounce(() => render().then(scheduleNextRender).catch((
 const debouncedRenderCategories = debounce(renderAccountCategoryAssignments, 200);
 
 chrome.runtime?.onMessage?.addListener(async (msg) => {
-  if (msg?.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED') {
+  if (msg?.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED' || msg?.type === 'ACCOUNT_RELOGIN_REQUIRED') {
     if (Array.isArray(msg.accounts)) {
       await chrome.storage.local.set({ accounts: msg.accounts });
       cachedAccounts = msg.accounts;
@@ -5379,7 +5421,11 @@ chrome.runtime?.onMessage?.addListener(async (msg) => {
       const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js');
       const username = await getActiveSyncUsername();
       if (username && Array.isArray(msg.accounts)) {
-        await pushLocalChangesToSupabase(username, ['accounts'], { allowReduce: false, accounts: msg.accounts });
+        await pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], {
+          allowReduce: false,
+          accounts: msg.accounts,
+          ...(Array.isArray(msg.accountGroupsList) ? { accountGroupsList: msg.accountGroupsList } : {})
+        });
       }
     } catch (_) {}
 

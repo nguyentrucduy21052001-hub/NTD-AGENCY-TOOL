@@ -2919,6 +2919,61 @@ function resolveMergedRateLimitState(localAcc, remoteAcc, now = Date.now()) {
   };
 }
 
+const SUPABASE_RELOGIN_GROUP_NAME = 'ACC ĐĂNG NHẬP LẠI';
+
+function isAccountActivelyReloginRequired(acc) {
+  if (!acc || typeof acc !== 'object') return false;
+  const flaggedAt = Number(acc.reloginFlaggedAt) || 0;
+  const resolvedAt = Number(acc.reloginResolvedAt) || 0;
+  if (resolvedAt > 0 && resolvedAt >= flaggedAt) return false;
+  return acc.reloginRequired === true || acc.accountGroup === SUPABASE_RELOGIN_GROUP_NAME;
+}
+
+function resolveMergedReloginState(localAcc, remoteAcc) {
+  const localFlaggedAt = Number(localAcc?.reloginFlaggedAt) || 0;
+  const remoteFlaggedAt = Number(remoteAcc?.reloginFlaggedAt) || 0;
+  const localResolvedAt = Number(localAcc?.reloginResolvedAt) || 0;
+  const remoteResolvedAt = Number(remoteAcc?.reloginResolvedAt) || 0;
+  const latestResolvedAt = Math.max(localResolvedAt, remoteResolvedAt);
+  const latestFlaggedAt = Math.max(localFlaggedAt, remoteFlaggedAt);
+
+  if (latestResolvedAt > 0 && latestResolvedAt >= latestFlaggedAt) {
+    const resolveSource = localResolvedAt >= remoteResolvedAt ? localAcc : remoteAcc;
+    return {
+      isActive: false,
+      isResolved: true,
+      accountGroup: (resolveSource?.accountGroup && resolveSource.accountGroup !== SUPABASE_RELOGIN_GROUP_NAME && resolveSource.accountGroup !== 'Acc nuôi')
+        ? resolveSource.accountGroup
+        : (localAcc?.previousReloginGroup || remoteAcc?.previousReloginGroup || ''),
+      reloginResolvedAt: latestResolvedAt
+    };
+  }
+
+  const localActive = isAccountActivelyReloginRequired(localAcc);
+  const remoteActive = isAccountActivelyReloginRequired(remoteAcc);
+  if (!localActive && !remoteActive) {
+    return { isActive: false, isResolved: false };
+  }
+
+  const primary = (remoteActive && (!localActive || remoteFlaggedAt >= localFlaggedAt)) ? remoteAcc : localAcc;
+  const secondary = primary === localAcc ? remoteAcc : localAcc;
+  const prevGroup = [
+    primary?.previousReloginGroup,
+    secondary?.previousReloginGroup,
+    (secondary?.accountGroup !== SUPABASE_RELOGIN_GROUP_NAME && secondary?.accountGroup !== 'Acc nuôi') ? secondary?.accountGroup : '',
+    (primary?.accountGroup !== SUPABASE_RELOGIN_GROUP_NAME && primary?.accountGroup !== 'Acc nuôi') ? primary?.accountGroup : ''
+  ].find(g => g && g !== SUPABASE_RELOGIN_GROUP_NAME && g !== 'Acc nuôi') || '';
+
+  return {
+    isActive: true,
+    isResolved: false,
+    accountGroup: SUPABASE_RELOGIN_GROUP_NAME,
+    previousReloginGroup: prevGroup,
+    reloginFlaggedAt: latestFlaggedAt || Date.now(),
+    reloginReason: primary?.reloginReason || secondary?.reloginReason || 'Tài khoản Facebook hết phiên đăng nhập'
+  };
+}
+
 function mergeAccountObjects(localAcc, remoteAcc) {
   if (!localAcc) return remoteAcc;
   if (!remoteAcc) return localAcc;
@@ -2936,6 +2991,15 @@ function mergeAccountObjects(localAcc, remoteAcc) {
   }
 
   const rlState = resolveMergedRateLimitState(localAcc, remoteAcc);
+  const reloginState = resolveMergedReloginState(localAcc, remoteAcc);
+  const resolvedAccountGroup = rlState.isActive
+    ? 'Acc nuôi'
+    : (reloginState.isActive
+      ? SUPABASE_RELOGIN_GROUP_NAME
+      : (reloginState.isResolved
+        ? reloginState.accountGroup
+        : (rlState.isReleased ? rlState.accountGroup : (localAcc.accountGroup || remoteAcc.accountGroup || ''))));
+
   const merged = {
     ...remoteAcc,
     ...localAcc,
@@ -2948,9 +3012,7 @@ function mergeAccountObjects(localAcc, remoteAcc) {
     token: localAcc.token || remoteAcc.token || '',
     fbId: localAcc.fbId || remoteAcc.fbId || '',
     groups: mergedGroups,
-    accountGroup: rlState.isActive
-      ? 'Acc nuôi'
-      : (rlState.isReleased ? rlState.accountGroup : (localAcc.accountGroup || remoteAcc.accountGroup || '')),
+    accountGroup: resolvedAccountGroup,
     status: (localAcc.status === 'active' || remoteAcc.status === 'active') ? 'active' : (localAcc.status || remoteAcc.status || 'active')
   };
 
@@ -2968,6 +3030,20 @@ function mergeAccountObjects(localAcc, remoteAcc) {
     delete merged.rateLimitRestrictedAt;
     delete merged.rateLimitReason;
     delete merged.previousAccountGroup;
+  }
+
+  if (reloginState.isActive) {
+    merged.reloginRequired = true;
+    merged.reloginFlaggedAt = reloginState.reloginFlaggedAt;
+    merged.reloginReason = reloginState.reloginReason;
+    merged.previousReloginGroup = reloginState.previousReloginGroup;
+    delete merged.reloginResolvedAt;
+  } else if (reloginState.isResolved) {
+    merged.reloginRequired = false;
+    merged.reloginResolvedAt = reloginState.reloginResolvedAt;
+    delete merged.reloginFlaggedAt;
+    delete merged.reloginReason;
+    delete merged.previousReloginGroup;
   }
 
   return merged;
@@ -3116,15 +3192,17 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
     if (merged.length > localCats.length || force) toSet.groupCategories = merged;
   }
 
-  // 2.5. Danh sách nhóm tài khoản (accountGroupsList) — bảo đảm có 'Acc nuôi' nếu có tài khoản cách ly
+  // 2.5. Danh sách nhóm tài khoản (accountGroupsList) — bảo đảm có 'Acc nuôi' & 'ACC ĐĂNG NHẬP LẠI' khi có tài khoản tương ứng
   const remoteAccountGroups = wsMap.get('accountGroupsList');
   const localAccountGroups = Array.isArray(local.accountGroupsList) ? local.accountGroupsList : [];
   const mergedAccList = toSet.accounts || localAccs;
   const hasAccNuoiAccount = Array.isArray(mergedAccList) && mergedAccList.some(a => a?.accountGroup === 'Acc nuôi' || isAccountActivelyRateLimited(a));
+  const hasReloginAccount = Array.isArray(mergedAccList) && mergedAccList.some(a => a?.accountGroup === SUPABASE_RELOGIN_GROUP_NAME || isAccountActivelyReloginRequired(a));
   const combinedAccGroups = Array.from(new Set([
     ...localAccountGroups,
     ...(Array.isArray(remoteAccountGroups) ? remoteAccountGroups : []),
-    ...(hasAccNuoiAccount ? ['Acc nuôi'] : [])
+    ...(hasAccNuoiAccount ? ['Acc nuôi'] : []),
+    ...(hasReloginAccount ? [SUPABASE_RELOGIN_GROUP_NAME] : [])
   ].map(g => String(g || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'vi'));
   if (combinedAccGroups.length > 0 && (JSON.stringify(combinedAccGroups) !== JSON.stringify(localAccountGroups) || force)) {
     toSet.accountGroupsList = combinedAccGroups;

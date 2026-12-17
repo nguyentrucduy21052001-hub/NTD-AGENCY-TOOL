@@ -121,3 +121,27 @@ test('removeGroupUrlFromCollectionData cleans accounts, categories, draft, and s
   assert.equal(res.scheduledPostJobs[0].payloadSnapshot.accountGroups.acc1, '');
   assert.equal(removeGroupUrlFromLines(`${keep}\n${target}`, target).nextText, keep);
 });
+
+test('RELOGIN helpers detect auth-expired notes and merge ACC ĐĂNG NHẬP LẠI isolation respecting resolves', async () => {
+  const { RELOGIN_ACCOUNT_GROUP, isAuthExpiredFailureNote, isAccountReloginRequired, mergeIsolatedAccountsFromSource } = await import('../core.js');
+  assert.equal(RELOGIN_ACCOUNT_GROUP, 'ACC ĐĂNG NHẬP LẠI');
+  assert.equal(isAuthExpiredFailureNote('Tài khoản "Trương Quân" hết hạn phiên và tự động đăng nhập lại thất bại: Đăng nhập quá thời gian'), true);
+  assert.equal(isAuthExpiredFailureNote('Hết thời gian chờ xác minh 2FA. Tab Facebook vẫn giữ mở'), true);
+  assert.equal(isAuthExpiredFailureNote('', true), true);
+  assert.equal(isAuthExpiredFailureNote('Nhóm yêu cầu duyệt bài'), false);
+  assert.equal(isAuthExpiredFailureNote('Proxy lỗi 407 ERR_TUNNEL_CONNECTION_FAILED'), false);
+
+  assert.equal(isAccountReloginRequired({ reloginRequired: true, reloginFlaggedAt: 100 }), true);
+  assert.equal(isAccountReloginRequired({ reloginRequired: true, reloginFlaggedAt: 100, reloginResolvedAt: 200 }), false);
+
+  const src = [{ id: 'a1', accountGroup: RELOGIN_ACCOUNT_GROUP, reloginRequired: true, reloginFlaggedAt: 1000, reloginReason: 'hết hạn phiên', previousReloginGroup: 'Đăng Bài' }];
+  const merged = mergeIsolatedAccountsFromSource([{ id: 'a1', accountGroup: 'Đăng Bài' }], src, 5000);
+  assert.equal(merged.changed, true);
+  assert.equal(merged.accounts[0].accountGroup, RELOGIN_ACCOUNT_GROUP);
+  assert.equal(merged.accounts[0].previousReloginGroup, 'Đăng Bài');
+  assert.equal(merged.accounts[0].reloginRequired, true);
+
+  const resolved = mergeIsolatedAccountsFromSource([{ id: 'a1', accountGroup: 'Đăng Bài', reloginResolvedAt: 2000 }], src, 5000);
+  assert.equal(resolved.changed, false);
+  assert.equal(resolved.accounts[0].accountGroup, 'Đăng Bài');
+});
