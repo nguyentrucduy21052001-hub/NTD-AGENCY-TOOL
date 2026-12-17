@@ -1,5 +1,5 @@
 import {validate, groups, spinText, getTodayDateStr, findBannedWords, highlightBannedWordsHtml, removeBannedWords, getGroupKey, getAllPostedGroupKeys, getAccountDailyLimit, normalizeAccountDailyLimits, FACEBOOK_RATE_LIMIT_NOTE_RE, mergeIsolatedAccountsFromSource} from './core.js';
-import {validateKey, getMachineId, checkCurrentLicense, enforceLicenseGate} from './license.js?v=20261217_0905';
+import {validateKey, getMachineId, checkCurrentLicense, enforceLicenseGate} from './license.js?v=20261217_0920';
 import {initSyncModal, parseJsonFile, applyRestoredData, exportJsonBackup} from './sync_helper.js';
 import {
   parseTimeSlotsInput,
@@ -50,7 +50,7 @@ let cachedCoordinator = null;
 let cachedDailyPostStats = {};
 let _renderQueued = false;
 let _renderInFlightPromise = null;
-const EXPECTED_WORKER_VERSION = '20261217_0905';
+const EXPECTED_WORKER_VERSION = '20261217_0920';
 let schedType = 'once';
 let schedDispatchMode = 'per_slot';
 let schedSlotPostChoiceMap = {};

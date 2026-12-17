@@ -50,7 +50,10 @@ const {
   supabaseCreateUser,
   supabaseUpdateRole,
   supabaseLogin,
-  supabaseCheckLicense
+  supabaseCheckLicense,
+  supabaseListShareableWebappUsers,
+  supabaseListContactShares,
+  supabaseSaveContactShare
 } = await import('../supabase.js');
 
 test('fetchSharedContentLibrary uses metadata check and avoids re-downloading payload when unchanged', async () => {
@@ -695,4 +698,65 @@ test('supabaseCreateUser and supabaseUpdateRole fall back cleanly on 23514 ntd_u
   assert.equal(backToIntern.role, 'intern');
   assert.equal(backToIntern.usedRoleFallback, true);
   assert.equal(createdRow.note, 'TTS tuần 1 [Role: intern]');
+});
+
+test('supabaseListShareableWebappUsers, supabaseSaveContactShare, and supabaseListContactShares work cleanly', async () => {
+  store = {
+    ntd_supabase_url: 'https://example.supabase.co',
+    ntd_supabase_key: 'sb_publishable_r6WLubmJTN-dRmSvAMQZ3Q_RW02M_WE'
+  };
+
+  let savedShareRow = null;
+  let deleteCalled = false;
+  mockHandler = async (url, opts) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    if (method === 'GET' && url.includes('ntd_users?select=username,role,status,note')) {
+      return new Response(JSON.stringify([
+        { username: 'dng_hoangdtm3', role: 'member', status: 'active', note: 'Hoàng' },
+        { username: 'thuctapsinhbb7_1', role: 'member', status: 'active', note: 'TTS [Role: intern]' },
+        { username: 'locked_acc', role: 'member', status: 'locked', note: 'Đã khóa' }
+      ]), { status: 200 });
+    }
+    if (method === 'POST' && url.includes('ntd_workspaces')) {
+      savedShareRow = JSON.parse(opts.body);
+      return new Response(JSON.stringify([savedShareRow]), { status: 201 });
+    }
+    if (method === 'GET' && url.includes('ntd_workspaces') && url.includes('__global_contact_share__')) {
+      return new Response(JSON.stringify(savedShareRow ? [savedShareRow] : []), { status: 200 });
+    }
+    if (method === 'DELETE' && url.includes('ntd_workspaces') && url.includes('__global_contact_share__')) {
+      deleteCalled = true;
+      savedShareRow = null;
+      return new Response('[]', { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  const users = await supabaseListShareableWebappUsers();
+  assert.deepEqual(users.map(u => u.username), ['dng_hoangdtm3', 'thuctapsinhbb7_1']);
+  assert.equal(users[1].role, 'intern');
+  assert.equal(users[1].note, 'TTS');
+
+  const saved = await supabaseSaveContactShare({
+    contactKey: 'batch-101',
+    sharedWith: ['dng_hoangdtm3'],
+    sharedBy: 'dng_linhpna',
+    phone: '0905123456',
+    name: 'Khách test'
+  });
+  assert.equal(saved.ok, true);
+  assert.deepEqual(saved.share.sharedWith, ['dng_hoangdtm3']);
+
+  const listed = await supabaseListContactShares();
+  assert.deepEqual(listed['batch-101'].sharedWith, ['dng_hoangdtm3']);
+  assert.equal(listed['batch-101'].sharedBy, 'dng_linhpna');
+
+  const cleared = await supabaseSaveContactShare({
+    contactKey: 'batch-101',
+    sharedWith: [],
+    sharedBy: 'dng_linhpna'
+  });
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.share, null);
+  assert.equal(deleteCalled, true);
 });

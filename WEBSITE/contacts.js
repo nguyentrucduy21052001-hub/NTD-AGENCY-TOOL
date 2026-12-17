@@ -1,7 +1,7 @@
 /**
  * NTD Agency - Danh bạ Khách hàng Realtime Controller (contacts.js)
  */
-import { enforceLicenseGate } from './license.js?v=20261217_0905';
+import { enforceLicenseGate } from './license.js?v=20261217_0920';
 await enforceLicenseGate();
 
 import { downloadXlsx } from './maps_export.js';
@@ -14,8 +14,11 @@ import {
   supabaseListDeletedContacts,
   supabaseDeleteContactRecord,
   supabaseListContactEdits,
-  supabaseSaveContactEdit
-} from './supabase.js?v=20261216_0930';
+  supabaseSaveContactEdit,
+  supabaseListContactShares,
+  supabaseSaveContactShare,
+  supabaseListShareableWebappUsers
+} from './supabase.js?v=20261217_0920';
 import {
   CONTACTS_SHEET_ID,
   CONTACTS_SHEET_GID,
@@ -34,8 +37,12 @@ import {
   filterDeletedContacts,
   applyContactEdits,
   canEditContact,
-  canDeleteContact
-} from './contacts_helper.js?v=20261216_0930';
+  canDeleteContact,
+  canShareContact,
+  isSameOwnerAccount,
+  getContactShareRecipients,
+  isContactSharedWithUser
+} from './contacts_helper.js?v=20261217_0920';
 
 const $ = id => document.getElementById(id);
 
@@ -43,6 +50,8 @@ const CACHE_STORAGE_KEY = 'ntd_contacts_sheet_cache_v1';
 const CLAIMS_CACHE_KEY = 'ntd_contacts_claims_cache_v1';
 const DELETED_CACHE_KEY = 'ntd_contacts_deleted_cache_v1';
 const EDITS_CACHE_KEY = 'ntd_contacts_edits_cache_v1';
+const SHARES_CACHE_KEY = 'ntd_contacts_shares_cache_v1';
+const SHARE_USERS_CACHE_KEY = 'ntd_contacts_share_users_cache_v1';
 const POLL_INTERVAL_MS = 8000;
 
 let runtimeLicense = null;
@@ -75,6 +84,9 @@ let allContacts = [];
 let claimsMap = {};
 let deletedMap = {};
 let editsMap = {};
+let sharesMap = {};
+let shareableUsers = [];
+let sharingDraft = { contactKey: '', selectedRecipient: '', isSaving: false };
 let claimingKeys = new Set();
 let deletingKeys = new Set();
 let isSavingEdit = false;
@@ -89,7 +101,7 @@ let toastTimer = null;
 function getVisibleContacts() {
   const activeOnly = filterDeletedContacts(allContacts, deletedMap);
   const edited = applyContactEdits(activeOnly, editsMap);
-  return filterContactsByPermission(edited, resolveActiveActor());
+  return filterContactsByPermission(edited, resolveActiveActor(), sharesMap);
 }
 
 function hashColor(str) {
@@ -277,6 +289,38 @@ function loadEditsCache() {
   }
 }
 
+function saveSharesCache(map) {
+  try {
+    localStorage.setItem(SHARES_CACHE_KEY, JSON.stringify(map || {}));
+  } catch (_) {}
+}
+
+function loadSharesCache() {
+  try {
+    const raw = localStorage.getItem(SHARES_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveShareUsersCache(users) {
+  try {
+    localStorage.setItem(SHARE_USERS_CACHE_KEY, JSON.stringify(Array.isArray(users) ? users : []));
+  } catch (_) {}
+}
+
+function loadShareUsersCache() {
+  try {
+    const raw = localStorage.getItem(SHARE_USERS_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
 function formatClaimTime(isoStr) {
   if (!isoStr) return '';
   try {
@@ -375,9 +419,11 @@ async function handleDeleteContact(contactKey) {
       deletedAt: new Date().toISOString()
     };
     delete claimsMap[contactKey];
+    delete sharesMap[contactKey];
     allContacts = allContacts.filter(c => c.key !== contactKey);
     saveDeletedCache(deletedMap);
     saveClaimsCache(claimsMap);
+    saveSharesCache(sharesMap);
     saveContactsCache(lastSig, allContacts);
 
     $('ctDetailModal')?.classList.remove('open');
@@ -409,8 +455,9 @@ function openEditModal(contact) {
   if (!contact) return;
   const actor = resolveActiveActor();
   const claim = claimsMap[contact.key];
-  if (!canEditContact(contact, actor, claim)) {
-    showToast('⛔ Bạn chỉ có quyền chỉnh sửa data do mình nhập hoặc đã nhận!');
+  const share = sharesMap[contact.key];
+  if (!canEditContact(contact, actor, claim, share)) {
+    showToast('⛔ Bạn chỉ có quyền chỉnh sửa data do mình nhập, được chia sẻ hoặc đã nhận!');
     return;
   }
 
@@ -466,7 +513,8 @@ async function handleSaveContactEdit(event) {
 
   const actor = resolveActiveActor();
   const claim = claimsMap[contactKey];
-  if (!canEditContact(contact, actor, claim)) {
+  const share = sharesMap[contactKey];
+  if (!canEditContact(contact, actor, claim, share)) {
     showToast('⛔ Bạn không có quyền chỉnh sửa data này.');
     return;
   }
@@ -554,6 +602,192 @@ async function handleSaveContactEdit(event) {
   }
 }
 
+function getRoleTagMeta(role) {
+  const r = String(role || '').toLowerCase();
+  if (r === 'admin') return { label: 'Admin', cls: 'admin' };
+  if (r === 'intern') return { label: 'Thực tập sinh', cls: 'intern' };
+  return { label: 'Member', cls: 'member' };
+}
+
+function renderShareModalUsers(contact) {
+  const listEl = $('ctShareUserList');
+  const barEl = $('ctShareSelectedBar');
+  const clearBtn = $('ctShareClearBtn');
+  if (!listEl || !contact) return;
+
+  const actor = resolveActiveActor();
+  const existingRecipients = getContactShareRecipients(sharesMap[contact.key]);
+  if (clearBtn) {
+    clearBtn.style.display = existingRecipients.length > 0 ? 'inline-flex' : 'none';
+  }
+
+  if (barEl) {
+    barEl.innerHTML = sharingDraft.selectedRecipient
+      ? `✅ Người được chọn chia sẻ: <span style="color:#818cf8">${escapeHtml(sharingDraft.selectedRecipient)}</span>`
+      : `⬜ Tích chọn <strong>1 tài khoản</strong> bên dưới để chia sẻ data này.`;
+  }
+
+  const q = ($('ctShareSearchInput')?.value || '').trim().toLowerCase();
+  const filtered = (Array.isArray(shareableUsers) ? shareableUsers : []).filter(u => {
+    const uname = String(u?.username || '').trim();
+    if (!uname) return false;
+    const isSelfOrOwner = isSameOwnerAccount(uname, actor.username) || isSameOwnerAccount(uname, contact.enteredBy);
+    if (isSelfOrOwner && uname.toLowerCase() !== sharingDraft.selectedRecipient.toLowerCase()) return false;
+    if (!q) return true;
+    return `${uname} ${u.note || ''} ${u.role || ''}`.toLowerCase().includes(q);
+  });
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--ct-muted);font-size:12.5px">Không tìm thấy tài khoản webapp phù hợp.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(u => {
+    const isSelected = sharingDraft.selectedRecipient.toLowerCase() === u.username.toLowerCase();
+    const roleMeta = getRoleTagMeta(u.role);
+    return `
+      <button type="button" class="ct-share-user-row ${isSelected ? 'selected' : ''}" data-share-user="${escapeHtml(u.username)}">
+        <span class="ct-share-user-main">
+          <span class="ct-share-tick">${isSelected ? '✓' : ''}</span>
+          <span style="min-width:0;display:grid">
+            <span class="ct-share-user-name">${escapeHtml(u.username)}</span>
+            ${u.note ? `<span class="ct-share-user-note">${escapeHtml(u.note)}</span>` : ''}
+          </span>
+        </span>
+        <span class="ct-share-role-tag ${roleMeta.cls}">${escapeHtml(roleMeta.label)}</span>
+      </button>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('[data-share-user]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const targetUser = btn.getAttribute('data-share-user') || '';
+      if (!targetUser) return;
+      sharingDraft.selectedRecipient = (sharingDraft.selectedRecipient.toLowerCase() === targetUser.toLowerCase())
+        ? ''
+        : targetUser;
+      renderShareModalUsers(contact);
+    });
+  });
+}
+
+async function openShareModal(contact) {
+  if (!contact) return;
+  const actor = resolveActiveActor();
+  if (!canShareContact(contact, actor)) {
+    showToast('⛔ Bạn chỉ có quyền chia sẻ data do tài khoản của mình nhập!');
+    return;
+  }
+
+  const modal = $('ctShareModal');
+  if (!modal) return;
+
+  const existingRecipients = getContactShareRecipients(sharesMap[contact.key]);
+  sharingDraft = {
+    contactKey: contact.key,
+    selectedRecipient: existingRecipients[0] || '',
+    isSaving: false
+  };
+
+  if ($('ctShareKeyInput')) $('ctShareKeyInput').value = contact.key;
+  if ($('ctShareSearchInput')) $('ctShareSearchInput').value = '';
+  if ($('ctShareModalSub')) {
+    $('ctShareModalSub').textContent = `${contact.name} · ${contact.phoneFormatted || contact.rawPhone || 'Chưa có SĐT'}`;
+  }
+
+  if (shareableUsers.length === 0) {
+    shareableUsers = loadShareUsersCache();
+  }
+  renderShareModalUsers(contact);
+  if (shareableUsers.length === 0 && $('ctShareUserList')) {
+    $('ctShareUserList').innerHTML = `<div style="padding:20px;text-align:center;color:var(--ct-muted);font-size:12.5px">⏳ Đang tải danh sách tài khoản webapp...</div>`;
+  }
+  modal.classList.add('open');
+
+  try {
+    const remoteUsers = await supabaseListShareableWebappUsers();
+    if (Array.isArray(remoteUsers) && remoteUsers.length > 0) {
+      shareableUsers = remoteUsers;
+      saveShareUsersCache(shareableUsers);
+      if (sharingDraft.contactKey === contact.key && modal.classList.contains('open')) {
+        renderShareModalUsers(contact);
+      }
+    }
+  } catch (_) {}
+}
+
+async function commitShareSelection(clearAll = false) {
+  if (sharingDraft.isSaving) return;
+  const contactKey = $('ctShareKeyInput')?.value || sharingDraft.contactKey;
+  const contact = getVisibleContacts().find(c => c.key === contactKey);
+  if (!contact) return;
+
+  const actor = resolveActiveActor();
+  if (!canShareContact(contact, actor)) {
+    showToast('⛔ Bạn không có quyền chia sẻ data này.');
+    return;
+  }
+
+  const nextRecipients = clearAll
+    ? []
+    : (sharingDraft.selectedRecipient ? [sharingDraft.selectedRecipient] : []);
+
+  if (!clearAll && nextRecipients.length === 0) {
+    showToast('⚠️ Vui lòng tích chọn 1 tài khoản để chia sẻ.');
+    return;
+  }
+
+  const saveBtn = $('ctShareSaveBtn');
+  const clearBtn = $('ctShareClearBtn');
+  const origSaveText = saveBtn ? saveBtn.textContent : '';
+  sharingDraft.isSaving = true;
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = '⏳ Đang lưu...';
+  }
+  if (clearBtn) clearBtn.disabled = true;
+
+  try {
+    const res = await supabaseSaveContactShare({
+      contactKey,
+      sharedWith: nextRecipients,
+      sharedBy: actor.username || contact.enteredBy || 'admin',
+      phone: contact.phone || contact.rawPhone || '',
+      name: contact.name || ''
+    });
+
+    if (res?.share) {
+      sharesMap[contactKey] = res.share;
+    } else {
+      delete sharesMap[contactKey];
+    }
+    saveSharesCache(sharesMap);
+
+    $('ctShareModal')?.classList.remove('open');
+    renderAll();
+
+    if ($('ctDetailModal')?.classList.contains('open')) {
+      const updated = getVisibleContacts().find(c => c.key === contactKey);
+      if (updated) openDetailModal(updated);
+    }
+
+    if (nextRecipients.length > 0) {
+      showToast(`🤝 Đã chia sẻ data "${contact.name}" cho ${nextRecipients.join(', ')}!`);
+    } else {
+      showToast(`🔓 Đã hủy chia sẻ data "${contact.name}".`);
+    }
+  } catch (err) {
+    showToast(`⚠️ Lỗi chia sẻ data: ${err?.message || err}`);
+  } finally {
+    sharingDraft.isSaving = false;
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = origSaveText || '🤝 Xác nhận chia sẻ';
+    }
+    if (clearBtn) clearBtn.disabled = false;
+  }
+}
+
 function getCurrentFilters() {
   const { username, isAdmin } = resolveActiveActor();
   return {
@@ -562,6 +796,7 @@ function getCurrentFilters() {
     claimStatus: $('ctClaimFilter')?.value || 'all',
     leadStatus: $('ctStatusFilter')?.value || 'all',
     currentUser: username,
+    isAdmin,
     fanpage: $('ctFanpageFilter')?.value || 'all',
     province: $('ctProvinceFilter')?.value || 'all',
     carrier: $('ctCarrierFilter')?.value || 'all',
@@ -579,9 +814,11 @@ function renderFilterOptions(summary, visibleContacts) {
     if (!isAdmin) {
       selectedContributor = 'all';
       const labelName = username || 'tài khoản của bạn';
+      const sharedInCount = visibleContacts.filter(c => !isSameOwnerAccount(c.enteredBy, username)).length;
+      const scopeSuffix = sharedInCount > 0 ? ` (+${sharedInCount} được chia sẻ)` : '';
       chipsWrap.innerHTML = `
         <span class="ct-chips-label">Phạm vi xem:</span>
-        <span class="ct-chip active">🔒 Chỉ data của ${escapeHtml(labelName)} <span class="ct-chip-count">${visibleContacts.length}</span></span>
+        <span class="ct-chip active">🔒 Data của ${escapeHtml(labelName)}${escapeHtml(scopeSuffix)} <span class="ct-chip-count">${visibleContacts.length}</span></span>
       `;
     } else {
       const entries = Object.entries(summary.contributorCounts).sort((a, b) => b[1] - a[1]);
@@ -681,8 +918,11 @@ function openDetailModal(contact) {
   if (!contact) return;
   const modal = $('ctDetailModal');
   if (!modal) return;
+  const actor = resolveActiveActor();
   const claim = claimsMap[contact.key];
-  const { isAdmin } = resolveActiveActor();
+  const share = sharesMap[contact.key];
+  const shareRecipients = getContactShareRecipients(share);
+  const { isAdmin } = actor;
   if ($('ctModalName')) $('ctModalName').textContent = contact.name;
   if ($('ctModalSub')) $('ctModalSub').textContent = `STT #${contact.stt} • Nhập bởi ${contact.enteredBy}`;
 
@@ -714,8 +954,18 @@ function openDetailModal(contact) {
         </button>
       `;
 
+    const shareBoxHtml = shareRecipients.length > 0
+      ? `
+        <div class="ct-detail-item" style="border-color:rgba(99,102,241,0.45);background:rgba(99,102,241,0.1)">
+          <div class="ct-detail-lbl">Chia sẻ data</div>
+          <div class="ct-detail-val" style="color:#818cf8">🤝 Đã chia sẻ tới: ${escapeHtml(shareRecipients.join(', '))}${share?.sharedBy ? ` <span style="font-size:11.5px;color:var(--ct-muted)">(bởi ${escapeHtml(share.sharedBy)})</span>` : ''}</div>
+        </div>
+      `
+      : '';
+
     $('ctModalBody').innerHTML = `
       ${claimBoxHtml}
+      ${shareBoxHtml}
       <div class="ct-detail-item">
         <div class="ct-detail-lbl">Số điện thoại (${escapeHtml(contact.carrier || 'Di động')})</div>
         <div class="ct-detail-val" style="color:#38bdf8;font-size:17px">${escapeHtml(contact.phoneFormatted || contact.rawPhone)}</div>
@@ -761,12 +1011,13 @@ function openDetailModal(contact) {
 
   if ($('ctModalActions')) {
     const cleanPhone = contact.phone || '';
-    const actor = resolveActiveActor();
-    const allowEdit = canEditContact(contact, actor, claim);
+    const allowEdit = canEditContact(contact, actor, claim, share);
+    const allowShare = canShareContact(contact, actor);
     const allowDelete = canDeleteContact(contact, actor);
     const isDeleting = deletingKeys.has(contact.key);
     $('ctModalActions').innerHTML = `
       ${allowEdit ? `<button type="button" class="ct-act-link edit" id="ctModalEditBtn">✏️ Sửa / Tình trạng</button>` : ''}
+      ${allowShare ? `<button type="button" class="ct-act-link" id="ctModalShareBtn" style="color:#818cf8;border-color:rgba(99,102,241,0.45)">🤝 ${shareRecipients.length > 0 ? 'Đổi chia sẻ' : 'Chia sẻ'}</button>` : ''}
       ${cleanPhone ? `<a class="ct-act-link zalo" href="https://zalo.me/${encodeURIComponent(cleanPhone)}" target="_blank" rel="noopener">💬 Nhắn Zalo</a>` : ''}
       ${cleanPhone ? `<a class="ct-act-link call" href="tel:${encodeURIComponent(cleanPhone)}">📞 Gọi ngay</a>` : ''}
       <button type="button" class="ct-act-link" id="ctModalCopyPhoneBtn">📋 Copy SĐT</button>
@@ -775,6 +1026,7 @@ function openDetailModal(contact) {
       ${allowDelete ? `<button type="button" class="ct-act-link danger" id="ctModalDeleteBtn" ${isDeleting ? 'disabled' : ''}>${isDeleting ? '⏳ Đang xóa...' : '🗑️ Xóa data'}</button>` : ''}
     `;
     $('ctModalEditBtn')?.addEventListener('click', () => openEditModal(contact));
+    $('ctModalShareBtn')?.addEventListener('click', () => openShareModal(contact));
     $('ctModalCopyPhoneBtn')?.addEventListener('click', async () => {
       if (await copyText(contact.phone || contact.rawPhone)) {
         showToast(`✅ Đã copy SĐT: ${contact.phone || contact.rawPhone}`);
@@ -815,6 +1067,40 @@ function renderClaimCardBlock(contact) {
   `;
 }
 
+function renderShareCardBlock(contact, actor) {
+  const share = sharesMap[contact.key];
+  const recipients = getContactShareRecipients(share);
+  const allowShare = canShareContact(contact, actor);
+
+  if (allowShare) {
+    const isShared = recipients.length > 0;
+    const labelText = isShared ? `Chia sẻ: ${recipients.join(', ')}` : 'Chia sẻ data';
+    const titleText = isShared
+      ? `Đang chia sẻ cho ${recipients.join(', ')}. Bấm để đổi hoặc hủy chia sẻ.`
+      : 'Tích chọn tài khoản webapp khác để chia sẻ data này';
+    return `
+      <button type="button" class="ct-share-btn ${isShared ? 'is-shared' : ''}" data-share-key="${escapeHtml(contact.key)}" title="${escapeHtml(titleText)}">
+        <span class="ct-share-btn-left">
+          <span class="ct-share-check-box">${isShared ? '✓' : ''}</span>
+          <span class="ct-share-btn-text">${escapeHtml(labelText)}</span>
+        </span>
+      </button>
+    `;
+  }
+
+  if (isContactSharedWithUser(share, actor.username)) {
+    const sender = share?.sharedBy || contact.enteredBy || 'Đồng nghiệp';
+    return `
+      <div class="ct-share-incoming-badge" title="Data này được tài khoản ${escapeHtml(sender)} chia sẻ cho bạn">
+        <span>📩</span>
+        <span>Chia sẻ từ ${escapeHtml(sender)}</span>
+      </div>
+    `;
+  }
+
+  return '';
+}
+
 function renderContactsList(list, todayIso) {
   const cardsEl = $('ctCardsView');
   const emptyEl = $('ctEmptyState');
@@ -832,6 +1118,7 @@ function renderContactsList(list, todayIso) {
   const actor = resolveActiveActor();
   cardsEl.innerHTML = list.map(c => {
     const claim = claimsMap[c.key];
+    const share = sharesMap[c.key];
     const isClaimed = Boolean(claim?.claimedBy);
     const isNew = newlyArrivedKeys.has(c.key) || (c.dateIso && c.dateIso === todayIso);
     const ageDays = getContactAgeDays(c, todayIso);
@@ -841,7 +1128,7 @@ function renderContactsList(list, todayIso) {
     const overdueClass = isOverdue ? 'ct-overdue' : '';
     const cleanPhone = c.phone || '';
     const shortDate = c.dateDisplay ? c.dateDisplay.slice(0, 5) : '--';
-    const allowEdit = canEditContact(c, actor, claim);
+    const allowEdit = canEditContact(c, actor, claim, share);
     const allowDelete = canDeleteContact(c, actor);
     const isDeleting = deletingKeys.has(c.key);
     const statusMeta = getContactStatusMeta(c.leadStatus);
@@ -891,6 +1178,7 @@ function renderContactsList(list, todayIso) {
         ` : ''}
 
         ${renderClaimCardBlock(c)}
+        ${renderShareCardBlock(c, actor)}
 
         <div class="ct-card-meta">
           <span title="Người nhập: ${escapeHtml(c.enteredBy)}">👤 <strong>${escapeHtml(c.enteredBy)}</strong></span>
@@ -947,6 +1235,14 @@ function renderContactsList(list, todayIso) {
     });
   });
 
+  cardsEl.querySelectorAll('[data-share-key]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-share-key');
+      const contact = getVisibleContacts().find(x => x.key === key);
+      if (contact) openShareModal(contact);
+    });
+  });
+
   cardsEl.querySelectorAll('[data-delete-key]').forEach(btn => {
     btn.addEventListener('click', () => {
       const key = btn.getAttribute('data-delete-key');
@@ -960,7 +1256,7 @@ function renderAll() {
   const visibleContacts = getVisibleContacts();
   const summary = buildContactsSummary(visibleContacts, todayIso, claimsMap);
   renderFilterOptions(summary, visibleContacts);
-  const filtered = filterContacts(visibleContacts, getCurrentFilters(), claimsMap);
+  const filtered = filterContacts(visibleContacts, getCurrentFilters(), claimsMap, sharesMap);
   renderKPIs(summary, filtered.length);
   renderContactsList(filtered, todayIso);
 }
@@ -1002,11 +1298,13 @@ async function syncContactsFromSheet({ manual = false } = {}) {
     const prevClaimsSig = JSON.stringify(claimsMap);
     const prevDeletedSig = JSON.stringify(deletedMap);
     const prevEditsSig = JSON.stringify(editsMap);
-    const [sheetResult, remoteClaims, remoteDeleted, remoteEdits] = await Promise.all([
+    const prevSharesSig = JSON.stringify(sharesMap);
+    const [sheetResult, remoteClaims, remoteDeleted, remoteEdits, remoteShares] = await Promise.all([
       fetchGoogleSheetContacts(),
       supabaseListContactClaims().catch(() => null),
       supabaseListDeletedContacts().catch(() => null),
-      supabaseListContactEdits().catch(() => null)
+      supabaseListContactEdits().catch(() => null),
+      supabaseListContactShares().catch(() => null)
     ]);
     const { sig, contacts } = sheetResult;
     const isInitialLoad = allContacts.length === 0 && prevVisibleKeys.size === 0;
@@ -1014,6 +1312,7 @@ async function syncContactsFromSheet({ manual = false } = {}) {
     const claimsChanged = remoteClaims !== null && JSON.stringify(remoteClaims) !== prevClaimsSig;
     const deletedChanged = remoteDeleted !== null && JSON.stringify(remoteDeleted) !== prevDeletedSig;
     const editsChanged = remoteEdits !== null && JSON.stringify(remoteEdits) !== prevEditsSig;
+    const sharesChanged = remoteShares !== null && JSON.stringify(remoteShares) !== prevSharesSig;
 
     if (remoteClaims !== null) {
       claimsMap = remoteClaims;
@@ -1027,14 +1326,19 @@ async function syncContactsFromSheet({ manual = false } = {}) {
       editsMap = remoteEdits;
       saveEditsCache(editsMap);
     }
+    if (remoteShares !== null) {
+      sharesMap = remoteShares;
+      saveSharesCache(sharesMap);
+    }
 
-    if (sheetChanged || claimsChanged || deletedChanged || editsChanged) {
+    if (sheetChanged || claimsChanged || deletedChanged || editsChanged || sharesChanged) {
       const actor = resolveActiveActor();
       const nextVisible = filterContactsByPermission(
         applyContactEdits(filterDeletedContacts(contacts, deletedMap), editsMap),
-        actor
+        actor,
+        sharesMap
       );
-      if (!isInitialLoad && (sheetChanged || deletedChanged)) {
+      if (!isInitialLoad && (sheetChanged || deletedChanged || sharesChanged)) {
         const added = nextVisible.filter(c => !prevVisibleKeys.has(c.key));
         if (added.length > 0) {
           added.forEach(c => newlyArrivedKeys.add(c.key));
@@ -1096,7 +1400,7 @@ function bindEvents() {
   });
 
   $('ctCopyFilteredPhonesBtn')?.addEventListener('click', async () => {
-    const list = filterContacts(getVisibleContacts(), getCurrentFilters(), claimsMap);
+    const list = filterContacts(getVisibleContacts(), getCurrentFilters(), claimsMap, sharesMap);
     const phones = Array.from(new Set(list.map(c => c.phone).filter(Boolean)));
     if (phones.length === 0) {
       showToast('⚠️ Không có SĐT nào trong danh sách đang lọc.');
@@ -1108,14 +1412,15 @@ function bindEvents() {
   });
 
   $('ctExportExcelBtn')?.addEventListener('click', () => {
-    const list = filterContacts(getVisibleContacts(), getCurrentFilters(), claimsMap);
+    const list = filterContacts(getVisibleContacts(), getCurrentFilters(), claimsMap, sharesMap);
     if (list.length === 0) {
       showToast('⚠️ Không có dữ liệu để xuất Excel.');
       return;
     }
-    const headers = ['STT', 'Họ và tên', 'Số điện thoại', 'Nhà mạng', 'Địa chỉ', 'Khu vực', 'Fanpage', 'Tình trạng', 'Ghi chú', 'Người nhận data', 'Thời gian nhận', 'Người nhập', 'Ngày nhập', 'Mã lần lưu'];
+    const headers = ['STT', 'Họ và tên', 'Số điện thoại', 'Nhà mạng', 'Địa chỉ', 'Khu vực', 'Fanpage', 'Tình trạng', 'Ghi chú', 'Người nhận data', 'Thời gian nhận', 'Chia sẻ tới', 'Người nhập', 'Ngày nhập', 'Mã lần lưu'];
     const rows = list.map(c => {
       const cl = claimsMap[c.key];
+      const sharedRecipients = getContactShareRecipients(sharesMap[c.key]);
       return [
         c.stt,
         c.name,
@@ -1128,6 +1433,7 @@ function bindEvents() {
         c.note || '',
         cl?.claimedBy || 'Chưa nhận',
         cl?.claimedAt ? formatClaimTime(cl.claimedAt) : '',
+        sharedRecipients.join(', '),
         c.enteredBy,
         c.dateDisplay,
         c.batchId
@@ -1150,6 +1456,19 @@ function bindEvents() {
   });
   $('ctEditForm')?.addEventListener('submit', handleSaveContactEdit);
 
+  $('ctShareCloseBtn')?.addEventListener('click', () => $('ctShareModal')?.classList.remove('open'));
+  $('ctShareCancelBtn')?.addEventListener('click', () => $('ctShareModal')?.classList.remove('open'));
+  $('ctShareModal')?.addEventListener('click', (e) => {
+    if (e.target === $('ctShareModal')) $('ctShareModal').classList.remove('open');
+  });
+  $('ctShareSearchInput')?.addEventListener('input', () => {
+    const cKey = $('ctShareKeyInput')?.value || sharingDraft.contactKey;
+    const contact = getVisibleContacts().find(c => c.key === cKey);
+    if (contact) renderShareModalUsers(contact);
+  });
+  $('ctShareSaveBtn')?.addEventListener('click', () => commitShareSelection(false));
+  $('ctShareClearBtn')?.addEventListener('click', () => commitShareSelection(true));
+
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       syncContactsFromSheet({ manual: false });
@@ -1166,6 +1485,8 @@ function bindEvents() {
   claimsMap = loadClaimsCache();
   deletedMap = loadDeletedCache();
   editsMap = loadEditsCache();
+  sharesMap = loadSharesCache();
+  shareableUsers = loadShareUsersCache();
   const cached = loadContactsCache();
   if (cached) {
     allContacts = filterDeletedContacts(cached.contacts, deletedMap);

@@ -30,8 +30,8 @@
     })();
   </script>
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="sidebar.css?v=20261217_0905">
-  <link rel="stylesheet" href="contacts.css?v=20261216_0930">
+  <link rel="stylesheet" href="sidebar.css?v=20261217_0920">
+  <link rel="stylesheet" href="contacts.css?v=20261217_0920">
 </head>
 <body class="contacts-page ntd-dark-theme">
   <main class="ct-main">
@@ -111,6 +111,8 @@
           <option value="unclaimed">⬜ Chưa có người nhận</option>
           <option value="claimed">✅ Đã có người nhận</option>
           <option value="mine">🙋 Tôi đã nhận</option>
+          <option value="shared_in">📩 Được chia sẻ với tôi</option>
+          <option value="shared_out">🤝 Tôi đã chia sẻ</option>
           <option value="overdue">🔴 Quá 3 ngày</option>
         </select>
         <select class="ct-select ct-filter-select" id="ctStatusFilter">
@@ -208,9 +210,33 @@
     </div>
   </div>
 
+  <!-- Contact Share Modal -->
+  <div class="ct-modal-backdrop" id="ctShareModal" role="dialog" aria-modal="true">
+    <div class="ct-modal ct-share-modal">
+      <div class="ct-modal-head">
+        <div>
+          <h2 style="margin:0;font-size:18px;font-weight:900">🤝 Chia sẻ data khách hàng</h2>
+          <div id="ctShareModalSub" style="font-size:12px;color:var(--ct-muted);margin-top:2px"></div>
+        </div>
+        <button type="button" class="ct-modal-close" id="ctShareCloseBtn">✕</button>
+      </div>
+      <div class="ct-share-body">
+        <input type="hidden" id="ctShareKeyInput">
+        <input type="text" class="ct-input" id="ctShareSearchInput" placeholder="🔍 Tìm tên tài khoản webapp để chia sẻ...">
+        <div class="ct-share-selected-bar" id="ctShareSelectedBar"></div>
+        <div class="ct-share-user-list" id="ctShareUserList"></div>
+      </div>
+      <div class="ct-card-actions" style="margin-top:14px">
+        <button type="button" class="ct-act-link" id="ctShareCancelBtn" style="flex:0 0 86px">Hủy</button>
+        <button type="button" class="ct-act-link danger" id="ctShareClearBtn" style="flex:0 0 auto;display:none">🔓 Hủy chia sẻ</button>
+        <button type="button" class="ct-btn primary" id="ctShareSaveBtn" style="flex:1;justify-content:center">🤝 Xác nhận chia sẻ</button>
+      </div>
+    </div>
+  </div>
+
   <div class="ct-toast" id="ctToast"></div>
 
-  <script type="module" src="contacts.js?v=20261216_0930"></script>
-  <script type="module" src="sidebar.js?v=20261217_0905"></script>
+  <script type="module" src="contacts.js?v=20261217_0920"></script>
+  <script type="module" src="sidebar.js?v=20261217_0920"></script>
 </body>
 </html>

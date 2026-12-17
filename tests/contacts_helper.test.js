@@ -13,6 +13,9 @@ import {
   filterContactsByPermission,
   canEditContact,
   canDeleteContact,
+  canShareContact,
+  getContactShareRecipients,
+  isContactSharedWithUser,
   applyContactEdits,
   getContactStatusMeta,
   filterDeletedContacts,
@@ -222,4 +225,53 @@ test('canEditContact, applyContactEdits, status metadata, and status filtering w
   assert.equal(filterContacts(edited, { query: 'hẹn lịch' }, claimsMap).length, 1);
   assert.equal(getContactStatusMeta('Đã chốt đơn').tone, 'won');
   assert.equal(getContactStatusMeta('').tone, 'unset');
+});
+
+test('contact sharing permissions, visibility, edit rights, and shared filters work accurately', () => {
+  const { contacts } = parseGvizResponseText(SAMPLE_GVIZ);
+  // contacts[0] enteredBy: 'TRUC DUY', contacts[1] enteredBy: 'dng_rinnd2'
+  const sharesMap = {
+    [contacts[1].key]: {
+      contactKey: contacts[1].key,
+      sharedWith: ['hoangdtm3'],
+      sharedBy: 'dng_rinnd2',
+      sharedAt: '2026-12-17T02:00:00Z'
+    }
+  };
+
+  assert.deepEqual(getContactShareRecipients(sharesMap[contacts[1].key]), ['hoangdtm3']);
+  assert.equal(isContactSharedWithUser(sharesMap[contacts[1].key], 'dng_hoangdtm3'), true);
+  assert.equal(isContactSharedWithUser(sharesMap[contacts[1].key], 'other_user'), false);
+
+  const recipientActor = { username: 'dng_hoangdtm3', isAdmin: false };
+  const ownerActor = { username: 'rinnd2', isAdmin: false };
+  const outsiderActor = { username: 'dng_other', isAdmin: false };
+  const adminActor = { username: 'dng_duynt121', isAdmin: true };
+
+  // Recipient sees shared contact; outsider sees none; owner sees own
+  assert.deepEqual(filterContactsByPermission(contacts, recipientActor, sharesMap).map(c => c.key), [contacts[1].key]);
+  assert.equal(filterContactsByPermission(contacts, outsiderActor, sharesMap).length, 0);
+  assert.deepEqual(filterContactsByPermission(contacts, ownerActor, sharesMap).map(c => c.key), [contacts[1].key]);
+
+  // Share authority belongs only to owner or admin
+  assert.equal(canShareContact(contacts[1], ownerActor), true);
+  assert.equal(canShareContact(contacts[1], adminActor), true);
+  assert.equal(canShareContact(contacts[1], recipientActor), false);
+
+  // Shared recipient can edit status/note, but cannot delete owner's data
+  assert.equal(canEditContact(contacts[1], recipientActor, null, sharesMap[contacts[1].key]), true);
+  assert.equal(canEditContact(contacts[1], outsiderActor, null, sharesMap[contacts[1].key]), false);
+  assert.equal(canDeleteContact(contacts[1], recipientActor), false);
+
+  // Filter shared_in, shared_out, and search by shared recipient name
+  assert.deepEqual(
+    filterContacts(contacts, { claimStatus: 'shared_in', currentUser: 'dng_hoangdtm3' }, {}, sharesMap).map(c => c.key),
+    [contacts[1].key]
+  );
+  assert.equal(filterContacts(contacts, { claimStatus: 'shared_in', currentUser: 'dng_rinnd2' }, {}, sharesMap).length, 0);
+  assert.deepEqual(
+    filterContacts(contacts, { claimStatus: 'shared_out', currentUser: 'rinnd2' }, {}, sharesMap).map(c => c.key),
+    [contacts[1].key]
+  );
+  assert.equal(filterContacts(contacts, { query: 'hoangdtm3' }, {}, sharesMap).length, 1);
 });

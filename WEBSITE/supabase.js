@@ -3705,6 +3705,13 @@ export async function supabaseDeleteContactRecord({ contactKey, deletedBy, phone
       { method: 'DELETE' }
     ).catch(() => {});
   }
+  const shareKey = buildContactShareDataKey(contactKey);
+  if (shareKey) {
+    await supabaseRequest(
+      `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_SHARE_OWNER)}&data_key=eq.${encodeURIComponent(shareKey)}`,
+      { method: 'DELETE' }
+    ).catch(() => {});
+  }
   return { ok: true, deleted: payload };
 }
 
@@ -3797,6 +3804,125 @@ export async function supabaseSaveContactEdit({
   });
 
   return { ok: true, edit: payload };
+}
+
+// ─── MODULE DANH BẠ: CHIA SẺ DATA KHÁCH CHO TÀI KHOẢN KHÁC ─────────────────
+
+export const CONTACT_SHARE_OWNER = '__global_contact_share__';
+
+export function buildContactShareDataKey(contactKey) {
+  const clean = String(contactKey || '').trim().replace(/\s+/g, '_').slice(0, 140);
+  return clean ? `share_${clean}` : '';
+}
+
+export async function supabaseListShareableWebappUsers() {
+  if (!(await isSupabaseConfigured())) return [];
+  try {
+    const rows = await supabaseRequest('ntd_users?select=username,role,status,note&order=username.asc');
+    if (!Array.isArray(rows)) return [];
+    return rows
+      .filter(u => {
+        const uname = String(u?.username || '').trim();
+        const st = String(u?.status || 'active').trim().toLowerCase();
+        return Boolean(uname) && st !== 'locked' && st !== 'khoa';
+      })
+      .map(u => ({
+        username: String(u.username || '').trim(),
+        role: normalizeSupabaseRole(u.role, u.note),
+        note: stripRoleNoteTag(u.note || '')
+      }));
+  } catch (err) {
+    console.warn('[Supabase] Lỗi tải danh sách tài khoản webapp để chia sẻ:', err?.message || err);
+    return [];
+  }
+}
+
+export async function supabaseListContactShares() {
+  if (!(await isSupabaseConfigured())) return {};
+  try {
+    const rows = await supabaseFetchAllPaged(
+      `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_SHARE_OWNER)}&select=data_key,payload,updated_at&order=updated_at.desc`,
+      { pageSize: 1000, maxPages: 15, timeout: 10000 }
+    );
+    const map = {};
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        const p = row?.payload;
+        if (!p || typeof p !== 'object') continue;
+        const cKey = String(p.contactKey || String(row?.data_key || '').replace(/^share_/, '')).trim();
+        const rawList = Array.isArray(p.sharedWith) ? p.sharedWith : (p.sharedTo ? [p.sharedTo] : []);
+        const sharedWith = Array.from(new Set(rawList.map(u => String(u || '').trim()).filter(Boolean)));
+        if (cKey && sharedWith.length > 0) {
+          map[cKey] = {
+            contactKey: cKey,
+            sharedWith,
+            sharedBy: String(p.sharedBy || ''),
+            sharedAt: p.sharedAt || row?.updated_at || new Date().toISOString(),
+            phone: String(p.phone || ''),
+            name: String(p.name || '')
+          };
+        }
+      }
+    }
+    return map;
+  } catch (err) {
+    console.warn('[Supabase] Lỗi tải danh sách data đã chia sẻ:', err?.message || err);
+    return {};
+  }
+}
+
+export async function supabaseSaveContactShare({
+  contactKey,
+  sharedWith = [],
+  sharedBy = '',
+  phone = '',
+  name = ''
+}) {
+  const dataKey = buildContactShareDataKey(contactKey);
+  const actor = String(sharedBy || '').trim();
+  const recipients = Array.from(new Set(
+    (Array.isArray(sharedWith) ? sharedWith : [sharedWith])
+      .map(u => String(u || '').trim())
+      .filter(Boolean)
+  ));
+  if (!dataKey || !actor) {
+    throw new Error('Thiếu mã liên hệ hoặc tên tài khoản chia sẻ.');
+  }
+  if (!(await isSupabaseConfigured())) {
+    throw new Error('Chưa kết nối cơ sở dữ liệu Supabase để lưu chia sẻ data.');
+  }
+
+  if (recipients.length === 0) {
+    await supabaseRequest(
+      `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_SHARE_OWNER)}&data_key=eq.${encodeURIComponent(dataKey)}`,
+      { method: 'DELETE' }
+    );
+    return { ok: true, share: null };
+  }
+
+  const nowIso = new Date().toISOString();
+  const payload = {
+    contactKey: String(contactKey),
+    sharedWith: recipients,
+    sharedBy: actor,
+    sharedAt: nowIso,
+    phone: String(phone || ''),
+    name: String(name || '')
+  };
+
+  await supabaseRequest(`ntd_workspaces?on_conflict=${encodeURIComponent('owner_username,data_key')}`, {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+    body: JSON.stringify({
+      owner_username: CONTACT_SHARE_OWNER,
+      data_key: dataKey,
+      payload,
+      item_count: recipients.length,
+      updated_at: nowIso
+    })
+  });
+
+  return { ok: true, share: payload };
 }
 
 // ─── MODULE REMOTE CONTROL: DEVICES, REMOTE TASKS & TASK LOGS ─────────────────

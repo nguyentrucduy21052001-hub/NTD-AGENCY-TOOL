@@ -1047,6 +1047,180 @@ html.ntd-dark-theme .ct-act-link.edit { color: #fbbf24; }
   color: #ffffff;
 }
 
+/* ── Share Data Button & Modal ── */
+.ct-share-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  border: 1px dashed rgba(99, 102, 241, 0.52);
+  background: rgba(99, 102, 241, 0.08);
+  color: var(--ct-text);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all .16s ease;
+  font-family: inherit;
+  min-width: 0;
+}
+.ct-share-btn:hover {
+  border-style: solid;
+  border-color: #6366f1;
+  background: rgba(99, 102, 241, 0.16);
+  transform: translateY(-1px);
+}
+.ct-share-btn.is-shared {
+  border-style: solid;
+  border-color: rgba(129, 140, 248, 0.65);
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.2) 0%, rgba(168, 85, 247, 0.12) 100%);
+}
+.ct-share-btn-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.ct-share-check-box {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1.8px solid #6366f1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--ct-surface);
+  font-size: 9.5px;
+  font-weight: 900;
+  color: #ffffff;
+}
+.ct-share-btn.is-shared .ct-share-check-box {
+  background: #6366f1;
+  border-color: #6366f1;
+}
+.ct-share-btn-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ct-share-incoming-badge {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.18) 0%, rgba(59, 130, 246, 0.12) 100%);
+  border: 1px solid rgba(168, 85, 247, 0.5);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #c4b5fd;
+  min-width: 0;
+}
+html:not(.ntd-dark-theme) .ct-share-incoming-badge { color: #6d28d9; }
+.ct-share-incoming-badge span:last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ct-share-modal { max-width: 480px; }
+.ct-share-body { display: grid; gap: 10px; }
+.ct-share-selected-bar {
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(99, 102, 241, 0.12);
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ct-text);
+}
+.ct-share-user-list {
+  display: grid;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.ct-share-user-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--ct-border);
+  background: var(--ct-surface-2);
+  color: var(--ct-text);
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: all .14s ease;
+}
+.ct-share-user-row:hover {
+  border-color: rgba(99, 102, 241, 0.55);
+}
+.ct-share-user-row.selected {
+  border-color: #6366f1;
+  background: rgba(99, 102, 241, 0.16);
+}
+.ct-share-user-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+.ct-share-tick {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 2px solid #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 900;
+  color: #ffffff;
+  flex-shrink: 0;
+  background: var(--ct-surface);
+}
+.ct-share-user-row.selected .ct-share-tick {
+  background: #6366f1;
+  border-color: #6366f1;
+}
+.ct-share-user-name {
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ct-share-user-note {
+  font-size: 11px;
+  color: var(--ct-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ct-share-role-tag {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--ct-border);
+  background: var(--ct-surface);
+  color: var(--ct-muted);
+  flex-shrink: 0;
+}
+.ct-share-role-tag.admin { color: #fbbf24; border-color: rgba(245, 158, 11, 0.4); }
+.ct-share-role-tag.intern { color: #38bdf8; border-color: rgba(56, 189, 248, 0.4); }
+
 /* ── Toast ── */
 .ct-toast {
   position: fixed;

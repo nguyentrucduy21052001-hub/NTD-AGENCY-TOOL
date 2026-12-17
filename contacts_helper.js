@@ -200,12 +200,48 @@ export function isSameOwnerAccount(a, b) {
   return na.raw === nb.raw || (na.stripped && na.stripped === nb.stripped);
 }
 
-export function filterContactsByPermission(contacts = [], actor = {}) {
+export function getContactShareRecipients(share) {
+  if (!share || typeof share !== 'object') return [];
+  const rawList = Array.isArray(share.sharedWith)
+    ? share.sharedWith
+    : (share.sharedTo ? [share.sharedTo] : []);
+  const out = [];
+  const seen = new Set();
+  for (const item of rawList) {
+    const clean = String(item || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function isContactSharedWithUser(share, username) {
+  const target = String(username || '').trim();
+  if (!target) return false;
+  return getContactShareRecipients(share).some(u => isSameOwnerAccount(u, target));
+}
+
+export function filterContactsByPermission(contacts = [], actor = {}, sharesMap = {}) {
   const list = Array.isArray(contacts) ? contacts : [];
   if (actor && actor.isAdmin) return list;
   const actorUser = String(actor?.username || '').trim();
   if (!actorUser) return [];
-  return list.filter(c => isSameOwnerAccount(c?.enteredBy, actorUser));
+  const shares = sharesMap && typeof sharesMap === 'object' ? sharesMap : {};
+  return list.filter(c => (
+    isSameOwnerAccount(c?.enteredBy, actorUser) ||
+    isContactSharedWithUser(shares[c?.key], actorUser)
+  ));
+}
+
+export function canShareContact(contact, actor = {}) {
+  if (!contact) return false;
+  if (actor && actor.isAdmin) return true;
+  const actorUser = String(actor?.username || '').trim();
+  if (!actorUser) return false;
+  return isSameOwnerAccount(contact.enteredBy, actorUser);
 }
 
 export function canDeleteContact(contact, actor = {}) {
@@ -216,13 +252,14 @@ export function canDeleteContact(contact, actor = {}) {
   return isSameOwnerAccount(contact.enteredBy, actorUser);
 }
 
-export function canEditContact(contact, actor = {}, claim = null) {
+export function canEditContact(contact, actor = {}, claim = null, share = null) {
   if (!contact) return false;
   if (actor && actor.isAdmin) return true;
   const actorUser = String(actor?.username || '').trim();
   if (!actorUser) return false;
   if (isSameOwnerAccount(contact.enteredBy, actorUser)) return true;
   if (claim?.claimedBy && isSameOwnerAccount(claim.claimedBy, actorUser)) return true;
+  if (isContactSharedWithUser(share, actorUser)) return true;
   return false;
 }
 
@@ -402,8 +439,9 @@ export function buildContactsSummary(contacts = [], todayIso = '', claimsMap = {
   };
 }
 
-export function filterContacts(contacts = [], filters = {}, claimsMap = {}) {
+export function filterContacts(contacts = [], filters = {}, claimsMap = {}, sharesMap = {}) {
   const claims = claimsMap && typeof claimsMap === 'object' ? claimsMap : {};
+  const shares = sharesMap && typeof sharesMap === 'object' ? sharesMap : {};
   const q = String(filters.query || '').trim().toLowerCase();
   const qDigits = q.replace(/\D/g, '');
   const contributor = String(filters.contributor || 'all');
@@ -413,16 +451,24 @@ export function filterContacts(contacts = [], filters = {}, claimsMap = {}) {
   const carrier = String(filters.carrier || 'all');
   const claimStatus = String(filters.claimStatus || 'all');
   const currentUser = String(filters.currentUser || '').trim().toLowerCase();
+  const isAdmin = Boolean(filters.isAdmin);
   const dateFrom = String(filters.dateFrom || '');
   const dateTo = String(filters.dateTo || '');
   const todayIso = String(filters.todayIso || new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10));
 
   const out = contacts.filter(c => {
     const claim = claims[c.key];
+    const share = shares[c.key];
+    const shareRecipients = getContactShareRecipients(share);
     const claimantLower = String(claim?.claimedBy || '').trim().toLowerCase();
     if (claimStatus === 'unclaimed' && claim) return false;
     if (claimStatus === 'claimed' && !claim) return false;
     if (claimStatus === 'mine' && (!claim || !currentUser || claimantLower !== currentUser)) return false;
+    if (claimStatus === 'shared_in' && (!currentUser || !isContactSharedWithUser(share, currentUser) || isSameOwnerAccount(c.enteredBy, currentUser))) return false;
+    if (claimStatus === 'shared_out') {
+      if (shareRecipients.length === 0) return false;
+      if (!isAdmin && currentUser && !isSameOwnerAccount(c.enteredBy, currentUser) && !isSameOwnerAccount(share?.sharedBy, currentUser)) return false;
+    }
     if (claimStatus === 'overdue' && !isContactOverdue(c, todayIso)) return false;
 
     if (contributor !== 'all' && c.enteredBy !== contributor) return false;
@@ -437,7 +483,7 @@ export function filterContacts(contacts = [], filters = {}, claimsMap = {}) {
     if (dateTo && !c.dateIso) return false;
 
     if (q) {
-      const hay = `${c.name} ${c.phone} ${c.rawPhone} ${c.address} ${c.province} ${c.fanpage || ''} ${c.note || ''} ${c.leadStatus || ''} ${c.enteredBy} ${c.batchId} ${claim?.claimedBy || ''}`.toLowerCase();
+      const hay = `${c.name} ${c.phone} ${c.rawPhone} ${c.address} ${c.province} ${c.fanpage || ''} ${c.note || ''} ${c.leadStatus || ''} ${c.enteredBy} ${c.batchId} ${claim?.claimedBy || ''} ${shareRecipients.join(' ')} ${share?.sharedBy || ''}`.toLowerCase();
       const hitText = hay.includes(q);
       const hitPhoneDigits = qDigits.length >= 3 && c.phone.includes(qDigits);
       if (!hitText && !hitPhoneDigits) return false;
