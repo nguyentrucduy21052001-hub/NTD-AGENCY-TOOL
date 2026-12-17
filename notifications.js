@@ -3,10 +3,11 @@
  * Tổng hợp tin nhắn Messenger & bình luận bài viết theo từng nick Facebook,
  * đồng bộ Zalo Bot và mở đúng phiên nick để trả lời chỉ bằng 1 bấm.
  */
-import { enforceLicenseGate } from './license.js?v=20261217_1630';
+import { enforceLicenseGate } from './license.js?v=20261217_1645';
 const activeLicenseInfo = await enforceLicenseGate();
 
 import {
+  ENABLE_FB_MESSENGER_SCAN,
   countUnreadNotifications,
   filterFacebookNotifications,
   filterNotificationsByViewerAccess,
@@ -25,7 +26,7 @@ import {
   isNotificationWithinLast24Hours,
   dedupeDailyNotifications,
   pruneExpiredNotifications
-} from './fb_notifications_helper.js?v=20261217_1630';
+} from './fb_notifications_helper.js?v=20261217_1645';
 
 const $ = id => document.getElementById(id);
 
@@ -250,6 +251,9 @@ function isDedupeDailyEnabled() {
 
 function getRelevantBaseNotifications() {
   let active = notifications.filter(x => x && !x.deleted);
+  if (!ENABLE_FB_MESSENGER_SCAN) {
+    active = active.filter(x => x.type !== 'message' && x.type !== 'pin');
+  }
   if (isLast24hFilterEnabled()) {
     const now = Date.now();
     active = active.filter(x => isNotificationWithinLast24Hours(x, now));
@@ -382,7 +386,7 @@ function getCurrentFilters() {
     trackedPostIdsByAccount,
     ownerUsername: viewerActor.isAdmin ? selectedOwner : 'all',
     accountId: selectedAccountId,
-    type: $('nfTypeFilter')?.value || 'all',
+    type: ENABLE_FB_MESSENGER_SCAN ? ($('nfTypeFilter')?.value || 'all') : 'comment',
     status: $('nfStatusFilter')?.value || 'all',
     phoneOnly: Boolean($('nfPhoneOnlyCheck')?.checked),
     query: $('nfSearchInput')?.value || ''
@@ -975,9 +979,43 @@ chrome.runtime?.onMessage?.addListener((msg) => {
     const found = msg.status.foundCount || 0;
     const skipped = msg.status.skippedCount || 0;
     showToast(skipped > 0
-      ? `🎉 Đã quét xong! Thêm ${found} mục mới (tự động bỏ qua ${skipped} mục trùng).`
-      : `🎉 Đã quét xong! Phát hiện ${found} tin nhắn/bình luận mới.`);
+      ? `🎉 Đã quét xong! Thêm ${found} thông báo mới (tự động bỏ qua ${skipped} mục trùng).`
+      : (ENABLE_FB_MESSENGER_SCAN
+        ? `🎉 Đã quét xong! Phát hiện ${found} tin nhắn/bình luận mới.`
+        : `🎉 Đã quét xong! Phát hiện ${found} thông báo bình luận mới.`));
   }
 });
 
+function syncMessengerFeatureVisibilityUI() {
+  const showMsg = Boolean(ENABLE_FB_MESSENGER_SCAN);
+  const kpiGrid = $('nfKpiGrid');
+  const msgCard = $('nfKpiMessagesCard');
+  const typeSel = $('nfTypeFilter');
+  if (msgCard) msgCard.hidden = !showMsg;
+  if (typeSel) typeSel.hidden = !showMsg;
+  if (kpiGrid) kpiGrid.classList.toggle('cols-3', !showMsg);
+  if ($('nfPageHeading')) {
+    $('nfPageHeading').textContent = showMsg ? 'Thông báo Tin nhắn & Bình luận' : 'Thông báo Bình luận';
+  }
+  if ($('nfScanBtn')) {
+    $('nfScanBtn').textContent = showMsg ? '🔄 Quét tin nhắn & bình luận' : '🔄 Quét thông báo';
+  }
+  if ($('nfSearchInput')) {
+    $('nfSearchInput').placeholder = showMsg
+      ? '🔍 Tìm tên khách, tên nick FB, SĐT, nội dung bình luận/tin nhắn...'
+      : '🔍 Tìm tên khách, tên nick FB, SĐT, nội dung bình luận...';
+  }
+  if ($('nfEmptyTitle')) {
+    $('nfEmptyTitle').textContent = showMsg
+      ? 'Chưa có thông báo tin nhắn hoặc bình luận nào'
+      : 'Chưa có thông báo bình luận nào';
+  }
+  if ($('nfEmptyDesc')) {
+    $('nfEmptyDesc').innerHTML = showMsg
+      ? 'Hệ thống tự kiểm tra cuối mỗi đợt Đăng bài / Nuôi nick, hoặc bạn có thể bấm <b>🔄 Quét tin nhắn &amp; bình luận</b> để thu thập ngay.'
+      : 'Hệ thống tự kiểm tra cuối mỗi đợt Đăng bài / Nuôi nick, hoặc bạn có thể bấm <b>🔄 Quét thông báo</b> để thu thập ngay.';
+  }
+}
+
+syncMessengerFeatureVisibilityUI();
 loadStateAndRender();

@@ -30,6 +30,7 @@ import {
 } from './supabase.js';
 import { initRemoteWorker, logRemoteStep, syncCampaignProgressToSupabase } from './remote_worker.js';
 import {
+  ENABLE_FB_MESSENGER_SCAN,
   mergeFacebookNotifications,
   filterNotificationsByViewerAccess,
   normalizeNotificationOwner,
@@ -56,7 +57,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261217_1630';
+const WORKER_VERSION = '20261217_1645';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -4403,7 +4404,8 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
     }
   }
 
-  if (!(await shouldAbortForBusyFb()) && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
+  // Tạm dừng quét tin nhắn Messenger khi ENABLE_FB_MESSENGER_SCAN = false (vẫn giữ nguyên source code để phát triển sau)
+  if (ENABLE_FB_MESSENGER_SCAN && !(await shouldAbortForBusyFb()) && !fbNotifyScanStop && (await doesActiveFbCookieMatch(expectedCUser))) {
     await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/messages/', active: false }).catch(() => {});
     const readyMsg = await waitForTabCompleteAndSettle(tabId, 16000, 2600);
     const parentAcc = (acc.type === 'fanpage' && acc.parentAccountId)

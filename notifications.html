@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#070b14">
   <title>Thông báo Facebook – NTD Agency</title>
-  <script src="web_adapter.js?v=20261217_1630"></script>
+  <script src="web_adapter.js?v=20261217_1645"></script>
   <script>
     (function() {
       var t = localStorage.getItem('ntd_theme') || 'dark';
@@ -30,8 +30,8 @@
     })();
   </script>
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="sidebar.css?v=20261217_1630">
-  <link rel="stylesheet" href="notifications.css?v=20261216_1035">
+  <link rel="stylesheet" href="sidebar.css?v=20261217_1645">
+  <link rel="stylesheet" href="notifications.css?v=20261217_1645">
 </head>
 <body class="notif-page ntd-dark-theme">
   <main class="nf-main">
@@ -45,15 +45,15 @@
           </svg>
         </div>
         <div class="nf-brand-title-row">
-          <h1>Thông báo Tin nhắn &amp; Bình luận</h1>
+          <h1 id="nfPageHeading">Thông báo Bình luận</h1>
           <span class="nf-role-pill" id="nfRoleBadge" hidden></span>
           <span class="nf-role-pill" title="Hệ thống tự động xóa vĩnh viễn các thông báo quá 7 ngày">🧹 Tự xóa &gt;7 ngày</span>
-          <span class="nf-role-pill" id="nfAutoScanPill" title="Tự động quét tin nhắn & bình luận mỗi 1 giờ khi không có tiến trình Facebook nào khác đang chạy">⏰ Tự quét 1h: Bật</span>
+          <span class="nf-role-pill" id="nfAutoScanPill" title="Tự động quét thông báo bình luận mỗi 1 giờ khi không có tiến trình Facebook nào khác đang chạy">⏰ Tự quét 1h: Bật</span>
         </div>
       </div>
 
       <div class="nf-header-actions">
-        <button type="button" class="nf-btn primary" id="nfScanBtn">🔄 Quét tin nhắn &amp; bình luận</button>
+        <button type="button" class="nf-btn primary" id="nfScanBtn">🔄 Quét thông báo</button>
         <button type="button" class="nf-btn danger" id="nfStopScanBtn" style="display:none">⏹️ Dừng quét</button>
         <button type="button" class="nf-btn" id="nfMarkAllReadBtn">✓ Đánh dấu tất cả đã đọc</button>
         <button type="button" class="nf-btn" id="nfClearHandledBtn">🧹 Xóa mục đã xử lý</button>
@@ -73,7 +73,7 @@
     </section>
 
     <!-- KPI Cards -->
-    <section class="nf-kpi-grid">
+    <section class="nf-kpi-grid cols-3" id="nfKpiGrid">
       <div class="nf-kpi-card">
         <div>
           <div class="nf-kpi-lbl">Chưa xử lý</div>
@@ -82,7 +82,7 @@
         </div>
         <div class="nf-kpi-icon" style="background:rgba(239,68,68,0.16);color:#f87171">🔔</div>
       </div>
-      <div class="nf-kpi-card">
+      <div class="nf-kpi-card" id="nfKpiMessagesCard" hidden>
         <div>
           <div class="nf-kpi-lbl">Tin nhắn Messenger</div>
           <div class="nf-kpi-val" id="nfKpiMessages" style="color:#38bdf8">0</div>
@@ -118,8 +118,8 @@
       </div>
 
       <div class="nf-controls-row">
-        <input type="text" class="nf-input" id="nfSearchInput" placeholder="🔍 Tìm tên khách, tên nick FB, SĐT, nội dung bình luận/tin nhắn...">
-        <select class="nf-select" id="nfTypeFilter">
+        <input type="text" class="nf-input" id="nfSearchInput" placeholder="🔍 Tìm tên khách, tên nick FB, SĐT, nội dung bình luận...">
+        <select class="nf-select" id="nfTypeFilter" hidden>
           <option value="all">📋 Tất cả loại (Tin nhắn &amp; CMT)</option>
           <option value="message">💬 Chỉ Tin nhắn Messenger</option>
           <option value="comment">💭 Chỉ Bình luận bài viết</option>
@@ -161,16 +161,16 @@
 
     <div id="nfEmptyState" class="nf-empty" hidden>
       <div style="font-size:34px;margin-bottom:8px">🔕</div>
-      <div style="font-size:15px;font-weight:800;color:var(--nf-text)">Chưa có thông báo tin nhắn hoặc bình luận nào</div>
-      <p style="margin:6px 0 0;font-size:13px;color:var(--nf-muted)">
-        Hệ thống tự kiểm tra cuối mỗi đợt Đăng bài / Nuôi nick, hoặc bạn có thể bấm <b>🔄 Quét tin nhắn &amp; bình luận</b> để thu thập ngay.
+      <div id="nfEmptyTitle" style="font-size:15px;font-weight:800;color:var(--nf-text)">Chưa có thông báo bình luận nào</div>
+      <p id="nfEmptyDesc" style="margin:6px 0 0;font-size:13px;color:var(--nf-muted)">
+        Hệ thống tự kiểm tra cuối mỗi đợt Đăng bài / Nuôi nick, hoặc bạn có thể bấm <b>🔄 Quét thông báo</b> để thu thập ngay.
       </p>
     </div>
   </main>
 
   <div class="nf-toast" id="nfToast"></div>
 
-  <script type="module" src="notifications.js?v=20261216_2025"></script>
-  <script type="module" src="sidebar.js?v=20261217_1630"></script>
+  <script type="module" src="notifications.js?v=20261217_1645"></script>
+  <script type="module" src="sidebar.js?v=20261217_1645"></script>
 </body>
 </html>

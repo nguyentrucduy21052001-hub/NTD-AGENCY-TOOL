@@ -168,8 +168,16 @@ body.notif-page {
   gap: 12px;
   margin-bottom: 16px;
 }
+.nf-kpi-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.nf-kpi-card[hidden],
+.nf-select[hidden] {
+  display: none !important;
+}
 @media (max-width: 980px) {
-  .nf-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nf-kpi-grid,
+  .nf-kpi-grid.cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 560px) {
   .nf-kpi-grid { grid-template-columns: 1fr; }

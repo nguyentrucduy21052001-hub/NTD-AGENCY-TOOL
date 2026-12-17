@@ -7,6 +7,8 @@
 export const MAX_FB_NOTIFICATIONS = 300;
 export const NOTIFICATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const NOTIFICATION_AUTO_DELETE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+// Tạm dừng & ẩn phần quét tin nhắn Messenger (giữ nguyên toàn bộ source code; đổi thành true khi cần bật lại)
+export const ENABLE_FB_MESSENGER_SCAN = false;
 
 export function extractPhonesFromText(text) {
   const raw = String(text || '');
