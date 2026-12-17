@@ -44,7 +44,10 @@ const {
   mergeAccountLists,
   supabaseFetchAllPaged,
   sanitizeWorkspacePayload,
-  supabaseRenameUser
+  supabaseRenameUser,
+  normalizeSupabaseRole,
+  supabaseCreateUser,
+  supabaseUpdateRole
 } = await import('../supabase.js');
 
 test('fetchSharedContentLibrary uses metadata check and avoids re-downloading payload when unchanged', async () => {
@@ -576,4 +579,37 @@ test('sanitizeWorkspacePayload caps oversized history arrays and supabaseRenameU
   for (const table of ['ntd_users', 'ntd_workspaces', 'ntd_scanned_phones', 'ntd_scanned_groups', 'ntd_devices', 'ntd_remote_tasks', 'zalo_accounts', 'zalo_sim_cards', 'zalo_employee_groups']) {
     assert.ok(patchedEndpoints.some(u => u.includes(`/${table}?`)), `Expected rename cascade on ${table}`);
   }
+});
+
+test('normalizeSupabaseRole, supabaseCreateUser, and supabaseUpdateRole support intern role cleanly', async () => {
+  assert.equal(normalizeSupabaseRole('intern'), 'intern');
+  assert.equal(normalizeSupabaseRole('Thực tập sinh'), 'intern');
+  assert.equal(normalizeSupabaseRole('ADMIN'), 'admin');
+  assert.equal(normalizeSupabaseRole('unknown'), 'member');
+
+  store = {
+    ntd_supabase_url: 'https://example.supabase.co',
+    ntd_supabase_key: 'sb_publishable_r6WLubmJTN-dRmSvAMQZ3Q_RW02M_WE'
+  };
+  let lastPostBody = null;
+  let lastPatchBody = null;
+  mockHandler = async (url, opts) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    if (method === 'POST' && url.includes('ntd_users')) {
+      lastPostBody = JSON.parse(opts.body);
+      return new Response(JSON.stringify([lastPostBody]), { status: 201 });
+    }
+    if (method === 'PATCH' && url.includes('ntd_users')) {
+      lastPatchBody = JSON.parse(opts.body);
+      return new Response(JSON.stringify([lastPatchBody]), { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  await supabaseCreateUser({ username: 'tts_an', password: '123', role: 'intern', expiryDate: '2027-01-01' });
+  assert.equal(lastPostBody.role, 'intern');
+
+  const upd = await supabaseUpdateRole('tts_an', 'intern');
+  assert.equal(upd.role, 'intern');
+  assert.equal(lastPatchBody.role, 'intern');
 });

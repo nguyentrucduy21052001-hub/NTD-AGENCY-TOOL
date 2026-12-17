@@ -1,6 +1,7 @@
 // ─── license.js - NTD Agency Account & License Management ────────────────────
 // Quản lý xác thực tài khoản (Username + Password) và thời hạn bản quyền qua Supabase & Google Sheets
-import { isSupabaseConfigured, supabaseLogin, supabaseCheckLicense } from './supabase.js?v=20261214_2130';
+import { isSupabaseConfigured, supabaseLogin, supabaseCheckLicense } from './supabase.js?v=20261217_0845';
+import { normalizeUserRole, canRoleAccessPage, resolveActivePageKey } from './workspace_nav.js?v=20261217_0845';
 
 // SECRET giữ nguyên để tương thích giải mã sync_helper.js
 export const SECRET = 'DuyPosterHmac@2025#ChangeThisSecret!';
@@ -322,8 +323,8 @@ export async function loginWithAccount(username, password, options = {}) {
       };
     }
 
-    // Xác định vai trò: Nếu username là admin/admin_test hoặc data có role admin
-    const userRole = (data.role || (['admin', 'admin_test'].includes(u.toLowerCase()) ? 'admin' : 'member')).toLowerCase();
+    // Xác định vai trò: hỗ trợ 'admin' | 'member' | 'intern'
+    const userRole = normalizeUserRole(data.role, u);
 
     // Đăng nhập thành công -> Lưu thông tin phiên đăng nhập vào chrome.storage.local
     const expiryDate = new Date(data.expiry);
@@ -497,9 +498,7 @@ export async function checkCurrentLicense(forceOnline = false) {
     if (currentExpiry < new Date()) return null;
 
     // Xác định vai trò: kiểm tra role từ Supabase hoặc nhận diện các tài khoản admin chính thức
-    const usernameLower = (license.username || '').toLowerCase();
-    const isKnownAdmin = ['admin', 'admin_test'].includes(usernameLower) || usernameLower.startsWith('nguyentrucduy');
-    const userRole = (license.role || (isKnownAdmin ? 'admin' : 'member')).toLowerCase();
+    const userRole = normalizeUserRole(license.role, license.username);
 
     return {
       username: license.username,
@@ -530,7 +529,7 @@ export async function isCurrentUserAdmin() {
 }
 
 /**
- * Lấy vai trò của tài khoản hiện tại ('admin' | 'member')
+ * Lấy vai trò của tài khoản hiện tại ('admin' | 'member' | 'intern')
  * @returns {Promise<string>}
  */
 export async function getCurrentUserRole() {
@@ -572,6 +571,16 @@ export async function enforceLicenseGate() {
       window.location.replace(chrome.runtime.getURL('activate.html'));
     }
     return null;
+  }
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    const activeKey = resolveActivePageKey(window.location?.pathname || '');
+    if (!canRoleAccessPage(info.role, activeKey)) {
+      try {
+        if (document.documentElement) document.documentElement.style.display = 'none';
+      } catch (e) {}
+      window.location.replace(chrome.runtime.getURL('panel.html'));
+      return null;
+    }
   }
   return info;
 }

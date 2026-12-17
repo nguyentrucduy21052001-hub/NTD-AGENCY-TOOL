@@ -56,7 +56,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261216_2025';
+const WORKER_VERSION = '20261217_0845';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -4532,8 +4532,9 @@ function shouldTriggerPassiveInteractionCheck(accountId) {
 async function runPassiveInteractionCheckForAccount(accountId) {
   _passiveInteractionCheckedAt.set(accountId, Date.now());
   try {
-    const st = await chrome.storage.local.get('fbNotifyAutoScanEnabled').catch(() => ({}));
+    const st = await chrome.storage.local.get(['fbNotifyAutoScanEnabled', 'license']).catch(() => ({}));
     if (st?.fbNotifyAutoScanEnabled === false) return;
+    if (String(st?.license?.role || '').toLowerCase() === 'intern') return;
   } catch (_) {}
   const activeFb = await getActiveFacebookProcessStatus();
   if (activeFb.busy) return;
@@ -5892,10 +5893,14 @@ export async function runAutoFbNotificationScanIfIdle({ trigger = 'alarm' } = {}
     const st = await chrome.storage.local.get([
       'fbNotifyAutoScanEnabled',
       'fbNotifyAutoScanLastRunAt',
-      'fbNotifyAutoScanDeferred'
+      'fbNotifyAutoScanDeferred',
+      'license'
     ]);
     if (st?.fbNotifyAutoScanEnabled === false) {
       return { ok: false, skipped: true, reason: 'disabled' };
+    }
+    if (String(st?.license?.role || '').toLowerCase() === 'intern') {
+      return { ok: false, skipped: true, reason: 'intern_role' };
     }
 
     const now = Date.now();

@@ -659,6 +659,12 @@ body.sidebar-collapsed .ntd-sb-item::before {
   color: var(--sb-text-muted);
 }
 
+.ntd-sb-role-tag.intern {
+  background: rgba(14, 165, 233, 0.18);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
 .ntd-sb-user-expiry {
   display: flex;
   align-items: center;
@@ -3327,6 +3333,10 @@ html.ntd-dark-theme .inline-editor {
 #ntdSidebar .ntd-sb-nav .ntd-sb-item.ntd-sb-hidden,
 #ntdRightSidebar .ntd-sb-nav .ntd-sb-item[hidden],
 #ntdSidebar .ntd-sb-nav .ntd-sb-item[hidden],
+#ntdRightSidebar .ntd-sb-nav .ntd-sb-section-divider.ntd-sb-hidden,
+#ntdSidebar .ntd-sb-nav .ntd-sb-section-divider.ntd-sb-hidden,
+#ntdRightSidebar .ntd-sb-nav .ntd-sb-section-label.ntd-sb-hidden,
+#ntdSidebar .ntd-sb-nav .ntd-sb-section-label.ntd-sb-hidden,
 body.sidebar-collapsed #ntdRightSidebar .ntd-sb-nav .ntd-sb-item.ntd-sb-hidden,
 body.has-sidebar #ntdRightSidebar .ntd-sb-nav .ntd-sb-item.ntd-sb-hidden {
   display: none !important;

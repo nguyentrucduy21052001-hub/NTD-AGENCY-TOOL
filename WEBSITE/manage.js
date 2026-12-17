@@ -3,7 +3,7 @@
  * Quản lý tài khoản, phân quyền Admin/Member và cấu hình cơ sở dữ liệu Supabase.
  */
 
-import { checkCurrentLicense, getGoogleScriptUrl, setGoogleScriptUrl } from './license.js';
+import { checkCurrentLicense, getGoogleScriptUrl, setGoogleScriptUrl } from './license.js?v=20261217_0845';
 import {
   getSupabaseConfig,
   setSupabaseConfig,
@@ -29,7 +29,7 @@ import {
   pushLocalChangesToSupabase,
   hydrateLocalFromSupabase,
   SUPABASE_SETUP_SQL
-} from './supabase.js?v=20261214_2130';
+} from './supabase.js?v=20261217_0845';
 
 const $ = id => document.getElementById(id);
 const DEFAULT_PASS = 'DuyAdmin@2025';
@@ -464,7 +464,8 @@ $('createUserBtn')?.addEventListener('click', async () => {
         note
       });
       msgEl.className = 'msg-box ok';
-      msgEl.textContent = `Tạo tài khoản "${username}" thành công với vai trò: ${role === 'admin' ? 'Quản trị viên (Admin)' : 'Thành viên'} trên Supabase!`;
+      const roleLabel = role === 'admin' ? 'Quản trị viên (Admin)' : (role === 'intern' ? 'Thực tập sinh' : 'Thành viên (Member)');
+      msgEl.textContent = `Tạo tài khoản "${username}" thành công với vai trò: ${roleLabel} trên Supabase!`;
     } else {
       // 2. Dự phòng: Lưu vào Google Sheets
       const scriptUrl = await getGoogleScriptUrl();
@@ -551,11 +552,13 @@ async function loadUserList() {
 
       if (data && data.ok && Array.isArray(data.users)) {
         cachedUsers = data.users.map(u => {
-          const isAdm = u.username.toLowerCase() === 'admin' || (u.note && u.note.includes('Role: admin'));
+          const noteLower = (u.note || '').toLowerCase();
+          const isAdm = u.username.toLowerCase() === 'admin' || noteLower.includes('role: admin');
+          const isIntern = !isAdm && noteLower.includes('role: intern');
           return {
             username: u.username,
             password: u.password,
-            role: isAdm ? 'admin' : 'member',
+            role: isAdm ? 'admin' : (isIntern ? 'intern' : 'member'),
             expiry: u.expiry,
             isExpired: u.isExpired,
             status: u.status || 'active',
@@ -1169,6 +1172,14 @@ function openManageMachineModal(username) {
   };
 }
 
+function getRoleBadgeHtml(role, compact = false) {
+  const r = String(role || 'member').toLowerCase();
+  const extraStyle = compact ? ' style="font-size:9.5px;padding:1px 5px"' : '';
+  if (r === 'admin') return `<span class="badge-role-admin"${extraStyle}>👑 Admin</span>`;
+  if (r === 'intern') return `<span class="badge-role-intern"${extraStyle}>🎓 Thực tập sinh</span>`;
+  return `<span class="badge-role-member"${extraStyle}>👤 Member</span>`;
+}
+
 function renderUserTable() {
   const container = $('userListContainer');
   if (!container) return;
@@ -1176,8 +1187,10 @@ function renderUserTable() {
   let filtered = cachedUsers;
   if (currentRoleFilter === 'admin') {
     filtered = cachedUsers.filter(u => u.role === 'admin');
+  } else if (currentRoleFilter === 'intern') {
+    filtered = cachedUsers.filter(u => u.role === 'intern');
   } else if (currentRoleFilter === 'member') {
-    filtered = cachedUsers.filter(u => u.role !== 'admin');
+    filtered = cachedUsers.filter(u => u.role === 'member');
   }
 
   if (filtered.length === 0) {
@@ -1211,10 +1224,8 @@ function renderUserTable() {
   `;
 
   filtered.forEach(u => {
-    const isAdmin = u.role === 'admin';
-    const roleBadge = isAdmin
-      ? '<span class="badge-role-admin">👑 Admin</span>'
-      : '<span class="badge-role-member">👤 Member</span>';
+    const userRoleVal = ['admin', 'intern', 'member'].includes(String(u.role || '').toLowerCase()) ? String(u.role).toLowerCase() : 'member';
+    const roleBadge = getRoleBadgeHtml(userRoleVal, false);
 
     const isLocked = u.status === 'locked' || u.status === 'khoa';
     const statusBadge = isLocked
@@ -1272,10 +1283,13 @@ function renderUserTable() {
       ? `<span class="metric-badge badge-orange" title="${mapsCount} cơ sở Maps quét hôm nay">🗺️ ${mapsCount}</span>`
       : `<span class="metric-badge badge-zero">0</span>`;
 
-    // Role toggle button text
-    const roleToggleBtn = isAdmin
-      ? `<button type="button" class="action-btn-sm btn-role-toggle" data-user="${escapeHtml(u.username)}" data-next="member" style="background:#334155;color:#cbd5e1" title="Hạ cấp xuống Thành viên thường">👤 Đặt Member</button>`
-      : `<button type="button" class="action-btn-sm btn-role-toggle" data-user="${escapeHtml(u.username)}" data-next="admin" style="background:#ea580c;color:#fff" title="Thăng cấp tài khoản này thành Quản trị viên">⭐ Lên Admin</button>`;
+    // Role selector dropdown (Member / Thực tập sinh / Admin)
+    const roleToggleBtn = `
+      <select class="action-role-select" data-user="${escapeHtml(u.username)}" data-prev="${userRoleVal}" title="Đổi vai trò phân quyền (Member / Thực tập sinh / Admin)">
+        <option value="member" ${userRoleVal === 'member' ? 'selected' : ''}>👤 Member</option>
+        <option value="intern" ${userRoleVal === 'intern' ? 'selected' : ''}>🎓 Thực tập sinh</option>
+        <option value="admin" ${userRoleVal === 'admin' ? 'selected' : ''}>⭐ Admin</option>
+      </select>`;
 
     // Lock toggle button
     const lockBtn = isLocked
@@ -1364,26 +1378,42 @@ function attachTableEventListeners(container) {
     });
   });
 
-  // 1. Đổi vai trò (Phân quyền Admin/Member)
-  container.querySelectorAll('.btn-role-toggle').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const u = btn.getAttribute('data-user');
-      const nextRole = btn.getAttribute('data-next');
-      const label = nextRole === 'admin' ? 'Quản trị viên (Admin)' : 'Thành viên (Member)';
+  // 1. Đổi vai trò (Phân quyền Admin / Thành viên / Thực tập sinh)
+  container.querySelectorAll('.action-role-select').forEach(sel => {
+    sel.addEventListener('change', async () => {
+      const u = sel.getAttribute('data-user');
+      const prevRole = sel.getAttribute('data-prev') || 'member';
+      const nextRole = sel.value;
+      if (nextRole === prevRole) return;
 
-      if (!confirm(`Bạn có chắc muốn đổi vai trò của "${u}" thành [${label}]?`)) return;
+      const labelMap = {
+        admin: 'Quản trị viên (Admin)',
+        intern: 'Thực tập sinh',
+        member: 'Thành viên (Member)'
+      };
+      const label = labelMap[nextRole] || 'Thành viên (Member)';
+
+      if (!confirm(`Bạn có chắc muốn đổi vai trò của "${u}" thành [${label}]?`)) {
+        sel.value = prevRole;
+        return;
+      }
 
       try {
+        sel.disabled = true;
         if (await isSupabaseConfigured()) {
           await supabaseUpdateRole(u, nextRole);
         } else {
           alert('Chức năng đổi vai trò tức thì yêu cầu cơ sở dữ liệu Supabase. Hãy thiết lập Supabase ở Tab 2.');
+          sel.value = prevRole;
+          sel.disabled = false;
           return;
         }
         alert(`Đã cập nhật vai trò của "${u}" thành: ${label}`);
         loadUserList();
       } catch (err) {
         alert('Lỗi cập nhật vai trò: ' + err.message);
+        sel.value = prevRole;
+        sel.disabled = false;
       }
     });
   });
@@ -1577,8 +1607,11 @@ function filterDashUsers(users) {
     if (dashFilter === 'admin') {
       return u.role === 'admin';
     }
+    if (dashFilter === 'intern') {
+      return u.role === 'intern';
+    }
     if (dashFilter === 'member') {
-      return u.role !== 'admin';
+      return u.role === 'member';
     }
 
     return true;
@@ -1605,7 +1638,6 @@ function renderDashboardTable() {
   }
 
   tbody.innerHTML = filtered.map((u, idx) => {
-    const isAdmin = u.role === 'admin';
     const firstLetter = (u.username || 'U').charAt(0).toUpperCase();
     const loginInfo = formatRelativeTime(u.rawLastLogin);
 
@@ -1659,7 +1691,7 @@ function renderDashboardTable() {
                 <span>${escapeHtml(u.username)}</span>
                 <button type="button" class="btn-rename-user-icon" data-user="${escapeHtml(u.username)}" title="Đổi tên đăng nhập tài khoản này" style="background:none;border:none;cursor:pointer;font-size:11px;opacity:0.75;padding:1px 3px;color:var(--text-sub)">✏️</button>
                 <button type="button" class="btn-manage-mid-icon" data-user="${escapeHtml(u.username)}" title="Quản lý mã máy tính (thêm máy thủ công hoặc đổi máy)" style="background:none;border:none;cursor:pointer;font-size:11.5px;padding:1px 3px;color:#38bdf8">💻</button>
-                ${isAdmin ? '<span class="badge-role-admin" style="font-size:9.5px;padding:1px 5px">👑 Admin</span>' : '<span class="badge-role-member" style="font-size:9.5px;padding:1px 5px">👤 Member</span>'}
+                ${getRoleBadgeHtml(u.role, true)}
               </div>
               <div style="font-size:11.5px;color:var(--text-sub);margin-top:2px" title="${escapeHtml(u.note)}">${escapeHtml(u.note || 'Không có ghi chú')}</div>
             </div>

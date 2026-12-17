@@ -86,6 +86,16 @@ export async function isSupabaseConfigured() {
 }
 
 /**
+ * Chuẩn hóa vai trò người dùng ('admin' | 'member' | 'intern')
+ */
+export function normalizeSupabaseRole(role = '') {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'admin') return 'admin';
+  if (r === 'intern' || r === 'thuc_tap_sinh' || r === 'thực tập sinh') return 'intern';
+  return 'member';
+}
+
+/**
  * Helper thực hiện REST request tới Supabase
  */
 export async function supabaseRequest(endpoint, options = {}) {
@@ -342,7 +352,7 @@ export async function supabaseLogin(username, password, machineId, options = {})
     }).catch(() => {});
   }
 
-  const role = (user.role || 'member').toLowerCase() === 'admin' ? 'admin' : 'member';
+  const role = normalizeSupabaseRole(user.role);
 
   return {
     ok: true,
@@ -377,7 +387,7 @@ export async function supabaseCheckLicense(username, currentMachineId = null) {
     const user = users[0];
     const canonicalUsername = user.username;
     const expiryDate = new Date(user.expiry_date || user.expiry);
-    const role = (user.role || 'member').toLowerCase() === 'admin' ? 'admin' : 'member';
+    const role = normalizeSupabaseRole(user.role);
 
     const allowedMids = parseMachineIds(user.machine_id);
     let machineMismatch = false;
@@ -832,7 +842,7 @@ export async function supabaseListUsers() {
     return {
       username: u.username,
       password: u.password,
-      role: (u.role || 'member').toLowerCase() === 'admin' ? 'admin' : 'member',
+      role: normalizeSupabaseRole(u.role),
       expiry: isNaN(exp.getTime()) ? u.expiry_date : exp.toLocaleDateString('vi-VN'),
       rawExpiry: u.expiry_date,
       isExpired,
@@ -1478,25 +1488,32 @@ export async function supabaseResetUserAccountCounts(username, fbCount = 0, fanp
 export async function supabaseCreateUser({ username, password, role = 'member', expiryDate, note = '' }) {
   const u = (username || '').trim().toLowerCase();
   const p = (password || '').trim();
-  const r = (role || 'member').toLowerCase() === 'admin' ? 'admin' : 'member';
+  const r = normalizeSupabaseRole(role);
 
   if (!u) throw new Error('Vui lòng nhập Tên tài khoản.');
   if (!p) throw new Error('Vui lòng nhập Mật khẩu.');
 
-  const res = await supabaseRequest('ntd_users', {
-    method: 'POST',
-    body: JSON.stringify({
-      username: u,
-      password: p,
-      role: r,
-      expiry_date: expiryDate,
-      status: 'active',
-      note: note,
-      created_at: new Date().toISOString()
-    })
-  });
+  try {
+    const res = await supabaseRequest('ntd_users', {
+      method: 'POST',
+      body: JSON.stringify({
+        username: u,
+        password: p,
+        role: r,
+        expiry_date: expiryDate,
+        status: 'active',
+        note: note,
+        created_at: new Date().toISOString()
+      })
+    });
 
-  return { ok: true, data: res };
+    return { ok: true, data: res };
+  } catch (err) {
+    if (err?.code === '23514' || String(err?.message || '').includes('ntd_users_role_check')) {
+      throw new Error('Cơ sở dữ liệu Supabase chưa cập nhật quyền "intern" (Thực tập sinh). Vui lòng vào Tab "Cấu hình Supabase" -> chép & chạy đoạn SQL mới nhất để cập nhật ràng buộc role.');
+    }
+    throw err;
+  }
 }
 
 /**
@@ -1511,7 +1528,7 @@ export async function supabaseUpsertUsers(usersArray) {
   const sanitized = usersArray.map(u => ({
     username: (u.username || '').trim().toLowerCase(),
     password: String(u.password || '123456').trim(),
-    role: (u.role || 'member').toLowerCase() === 'admin' ? 'admin' : 'member',
+    role: normalizeSupabaseRole(u.role),
     expiry_date: u.expiryDate || u.expiry_date,
     status: u.status || 'active',
     machine_id: u.machineId || u.machine_id || null,
@@ -1535,19 +1552,26 @@ export async function supabaseUpsertUsers(usersArray) {
 }
 
 /**
- * [ADMIN] Phân quyền người dùng (Đổi vai trò giữa admin và member)
+ * [ADMIN] Phân quyền người dùng (Đổi vai trò giữa admin / member / intern)
  */
 export async function supabaseUpdateRole(username, newRole) {
   const u = (username || '').trim().toLowerCase();
-  const r = (newRole || 'member').toLowerCase() === 'admin' ? 'admin' : 'member';
+  const r = normalizeSupabaseRole(newRole);
 
-  await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-    method: 'PATCH',
-    body: JSON.stringify({
-      role: r,
-      updated_at: new Date().toISOString()
-    })
-  });
+  try {
+    await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        role: r,
+        updated_at: new Date().toISOString()
+      })
+    });
+  } catch (err) {
+    if (err?.code === '23514' || String(err?.message || '').includes('ntd_users_role_check')) {
+      throw new Error('Cơ sở dữ liệu Supabase chưa cập nhật quyền "intern" (Thực tập sinh). Vui lòng vào Tab "Cấu hình Supabase" -> chép & chạy đoạn SQL mới nhất để cập nhật ràng buộc role.');
+    }
+    throw err;
+  }
 
   return { ok: true, role: r };
 }
@@ -4075,12 +4099,12 @@ export const SUPABASE_SETUP_SQL = `-- ==========================================
 -- Chạy đoạn mã này trong: Supabase Dashboard -> SQL Editor -> Run
 -- ====================================================================
 
--- 1. Bảng ntd_users (Tài khoản tool, phân quyền Admin/Member & thống kê)
+-- 1. Bảng ntd_users (Tài khoản tool, phân quyền Admin/Member/Intern & thống kê)
 create table if not exists public.ntd_users (
     id uuid default gen_random_uuid() primary key,
     username text unique not null,
     password text not null,
-    role text not null default 'member' check (role in ('admin', 'member')),
+    role text not null default 'member' check (role in ('admin', 'member', 'intern')),
     expiry_date date not null default (current_date + interval '30 days'),
     status text not null default 'active' check (status in ('active', 'locked')),
     machine_id text,
@@ -4095,6 +4119,12 @@ create table if not exists public.ntd_users (
     created_at timestamptz default now(),
     updated_at timestamptz default now()
 );
+
+alter table public.ntd_users
+drop constraint if exists ntd_users_role_check;
+
+alter table public.ntd_users
+add constraint ntd_users_role_check check (role in ('admin', 'member', 'intern'));
 
 alter table public.ntd_users
 add column if not exists fb_count integer default 0,

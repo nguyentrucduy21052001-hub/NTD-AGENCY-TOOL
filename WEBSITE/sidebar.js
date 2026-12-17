@@ -6,17 +6,22 @@
  * 3. Quản lý Fanpage (fanpages.html)
  * 4. Quản lý danh sách nhóm (groups.html)
  */
-import { logoutAccount, checkCurrentLicense } from './license.js';
+import { logoutAccount, checkCurrentLicense } from './license.js?v=20261217_0845';
 import { applyTheme, mountThemeToggle, getCurrentTheme } from './theme_toggle.js';
 import { initSyncModal } from './sync_helper.js';
-import { filterNotificationsByViewerAccess, normalizeNotificationOwner, isNotificationRelevantToOwnPosts, isNotificationWithinLast24Hours } from './fb_notifications_helper.js?v=20261216_1200';
+import { filterNotificationsByViewerAccess, normalizeNotificationOwner, isNotificationRelevantToOwnPosts, isNotificationWithinLast24Hours } from './fb_notifications_helper.js?v=20261216_2025';
 import {
   WORKSPACES,
   getWorkspaceConfig,
+  getAvailableWorkspaces,
+  canRoleAccessPage,
+  normalizeUserRole,
+  getUserRoleDisplay,
   resolveActivePageKey,
   resolveWorkspaceForPage,
+  resolveWorkspaceForRole,
   getVisibleNavItems
-} from './workspace_nav.js';
+} from './workspace_nav.js?v=20261217_0845';
 
 // 0. Khởi tạo Chế độ Ban đêm / Ban ngày & Nút chuyển đổi góc trên bên phải NGAY TỨC THÌ
 applyTheme(getCurrentTheme());
@@ -73,11 +78,20 @@ if (!activeLicense) {
     document.body.classList.add('sidebar-collapsed');
   }
 
-  // 2. Xác định trang hiện tại & phân hệ (Workspace) đang hoạt động
+  // 2. Xác định trang hiện tại, quyền truy cập & phân hệ (Workspace) đang hoạt động
   const currentPath = window.location.pathname.toLowerCase();
   const activeKey = resolveActivePageKey(currentPath);
+  let userRole = normalizeUserRole(activeLicense?.role, activeLicense?.username);
+  let isAdmin = userRole === 'admin';
+
+  if (activeLicense && !canRoleAccessPage(userRole, activeKey)) {
+    const fallbackUrl = chrome.runtime?.getURL ? chrome.runtime.getURL('panel.html') : 'panel.html';
+    window.location.replace(fallbackUrl);
+    return;
+  }
+
   const storedWorkspace = localStorage.getItem('ntd_active_workspace') || 'facebook';
-  let currentWorkspaceId = resolveWorkspaceForPage(activeKey, storedWorkspace);
+  let currentWorkspaceId = resolveWorkspaceForRole(userRole, activeKey, storedWorkspace);
   try {
     localStorage.setItem('ntd_active_workspace', currentWorkspaceId);
   } catch (_) { }
@@ -98,11 +112,7 @@ if (!activeLicense) {
   const urlSettings = chrome.runtime?.getURL ? chrome.runtime.getURL('settings.html') : 'settings.html';
   const urlManage = chrome.runtime?.getURL ? chrome.runtime.getURL('manage.html') : 'manage.html';
 
-  // 4. Kiểm tra quyền Admin & Giao diện Dark / Light để áp dụng style hòa hợp
-  const uName = (activeLicense?.username || '').toLowerCase();
-  const isAdmin = (activeLicense?.role || '').toLowerCase() === 'admin' ||
-    uName.startsWith('nguyentrucduy') ||
-    ['admin', 'admin_test'].includes(uName);
+  // 4. Kiểm tra quyền & Giao diện Dark / Light để áp dụng style hòa hợp
   const currentThemeMode = localStorage.getItem('ntd_theme') || 'dark';
   const isDarkPage = currentThemeMode === 'dark' ||
     document.documentElement.classList.contains('ntd-dark-theme') ||
@@ -115,11 +125,13 @@ if (!activeLicense) {
   const daysLeft = activeLicense?.daysLeft !== undefined ? activeLicense.daysLeft : (expDateObj ? Math.ceil((expDateObj - new Date()) / 86400000) : 0);
   const daysText = daysLeft > 0 ? `còn ${daysLeft} ngày` : 'Hết hạn';
 
-  // 4c. Cấu hình hiển thị ban đầu theo phân hệ đang chọn
-  const initialNavPlan = getVisibleNavItems(currentWorkspaceId, isAdmin);
+  // 4c. Cấu hình hiển thị ban đầu theo phân hệ & vai trò đang chọn
+  const initialNavPlan = getVisibleNavItems(currentWorkspaceId, userRole);
   const isItemVisible = (key) => initialNavPlan.primaryKeys.includes(key);
-  const workspacePopoverItemsHtml = WORKSPACES.map(ws => `
-    <button type="button" class="ntd-ws-option ${ws.id === currentWorkspaceId ? 'active' : ''}" data-ws-id="${ws.id}" role="menuitemradio" aria-checked="${ws.id === currentWorkspaceId ? 'true' : 'false'}">
+  const isSysVisible = (key) => initialNavPlan.systemKeys.includes(key);
+  const hasSystemSection = initialNavPlan.systemKeys.length > 0;
+  const buildWorkspacePopoverHtml = (roleVal, selectedWsId) => getAvailableWorkspaces(roleVal).map(ws => `
+    <button type="button" class="ntd-ws-option ${ws.id === selectedWsId ? 'active' : ''}" data-ws-id="${ws.id}" role="menuitemradio" aria-checked="${ws.id === selectedWsId ? 'true' : 'false'}">
       <div class="ntd-ws-opt-main">
         <span class="ntd-ws-opt-title">${ws.label}</span>
         <span class="ntd-ws-opt-desc">${ws.description}</span>
@@ -127,6 +139,11 @@ if (!activeLicense) {
       <span class="ntd-ws-opt-check" aria-hidden="true">✓</span>
     </button>
   `).join('');
+  const workspacePopoverItemsHtml = buildWorkspacePopoverHtml(userRole, currentWorkspaceId);
+  const renderRoleBadgeHtml = (roleVal) => {
+    const info = getUserRoleDisplay(roleVal);
+    return `<span class="ntd-sb-role-tag ${info.role}">${info.shortLabel}</span>`;
+  };
 
   // 5. Template HTML của Sidebar
   const sidebarHtml = `
@@ -293,12 +310,12 @@ if (!activeLicense) {
         <span class="ntd-sb-item-badge" id="sbBadgeContacts" style="display:inline-flex;background:rgba(16,185,129,0.16);color:#10b981;border:1px solid rgba(16,185,129,0.35)">Live</span>
       </a>
 
-      <!-- Nhóm 2: Hệ thống (Luôn hiển thị ở mọi phân hệ) -->
-      <div class="ntd-sb-section-divider"></div>
-      <div class="ntd-sb-section-label">HỆ THỐNG</div>
+      <!-- Nhóm 2: Hệ thống (Ẩn hoàn toàn với tài khoản Thực tập sinh) -->
+      <div class="ntd-sb-section-divider ${hasSystemSection ? '' : 'ntd-sb-hidden'}" id="ntdSbSystemDivider" ${hasSystemSection ? '' : 'hidden'} style="display:${hasSystemSection ? 'block' : 'none'}"></div>
+      <div class="ntd-sb-section-label ${hasSystemSection ? '' : 'ntd-sb-hidden'}" id="ntdSbSystemLabel" ${hasSystemSection ? '' : 'hidden'} style="display:${hasSystemSection ? 'block' : 'none'}">HỆ THỐNG</div>
 
       <!-- Cài đặt (Bao gồm Cài đặt hệ thống & Quản lý thiết bị) -->
-      <a href="${urlSettings}" data-page="settings.html" data-nav-key="settings" class="ntd-sb-item ${(activeKey === 'settings' || activeKey === 'devices') ? 'active' : ''}" id="sbItemSettings" data-tooltip="Cài đặt &amp; Quản lý thiết bị">
+      <a href="${urlSettings}" data-page="settings.html" data-nav-key="settings" class="ntd-sb-item ${(activeKey === 'settings' || activeKey === 'devices') ? 'active' : ''} ${isSysVisible('settings') ? '' : 'ntd-sb-hidden'}" id="sbItemSettings" data-tooltip="Cài đặt &amp; Quản lý thiết bị" ${isSysVisible('settings') ? '' : 'hidden'} style="display:${isSysVisible('settings') ? 'flex' : 'none'}">
         <div class="ntd-sb-item-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
@@ -312,7 +329,7 @@ if (!activeLicense) {
       </a>
 
       <!-- Quản trị & Phân quyền (ADMIN - Xuất hiện đồng thời ở tất cả các phân hệ) -->
-      <a href="${urlManage}" data-page="manage.html" data-nav-key="manage" class="ntd-sb-item ${activeKey === 'manage' ? 'active' : ''} ${isAdmin ? '' : 'ntd-sb-hidden'}" id="sbItemManage" data-tooltip="Quản trị &amp; Phân quyền" ${isAdmin ? '' : 'hidden'} style="display:${isAdmin ? 'flex' : 'none'}">
+      <a href="${urlManage}" data-page="manage.html" data-nav-key="manage" class="ntd-sb-item ${activeKey === 'manage' ? 'active' : ''} ${isSysVisible('manage') ? '' : 'ntd-sb-hidden'}" id="sbItemManage" data-tooltip="Quản trị &amp; Phân quyền" ${isSysVisible('manage') ? '' : 'hidden'} style="display:${isSysVisible('manage') ? 'flex' : 'none'}">
         <div class="ntd-sb-item-icon" style="color:#f97316">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
@@ -343,7 +360,7 @@ if (!activeLicense) {
         <div class="ntd-sb-user-info">
           <div class="ntd-sb-user-name" id="ntdSbUsername" title="${username}">
             <span class="ntd-sb-uname-text">${username}</span>
-            ${isAdmin ? '<span class="ntd-sb-role-tag admin">Admin</span>' : '<span class="ntd-sb-role-tag member">Thành viên</span>'}
+            ${renderRoleBadgeHtml(userRole)}
           </div>
           <div class="ntd-sb-user-expiry" id="ntdSbExpiry">
             <span class="ntd-sb-expiry-date">Hạn: ${expiryFormatted}</span>
@@ -497,7 +514,8 @@ if (!activeLicense) {
     }
 
     function applyWorkspaceSelection(nextWsId) {
-      const wsCfg = getWorkspaceConfig(nextWsId);
+      const safeId = resolveWorkspaceForRole(userRole, 'settings', nextWsId);
+      const wsCfg = getWorkspaceConfig(safeId);
       currentWorkspaceId = wsCfg.id;
       try {
         localStorage.setItem('ntd_active_workspace', wsCfg.id);
@@ -507,7 +525,7 @@ if (!activeLicense) {
       if (wsBtnLabel) wsBtnLabel.textContent = wsCfg.label;
       if (wsBtn) wsBtn.setAttribute('data-tooltip', `Chuyển phân hệ (${wsCfg.label})`);
 
-      const plan = getVisibleNavItems(wsCfg.id, isAdmin);
+      const plan = getVisibleNavItems(wsCfg.id, userRole);
       sidebarEl.querySelectorAll('.ntd-sb-item[data-workspace]').forEach(el => {
         const key = el.getAttribute('data-nav-key');
         const visible = plan.primaryKeys.includes(key);
@@ -520,6 +538,29 @@ if (!activeLicense) {
         el.style.display = visible ? 'flex' : 'none';
       });
 
+      const hasSys = plan.systemKeys.length > 0;
+      const sysDiv = document.getElementById('ntdSbSystemDivider');
+      const sysLbl = document.getElementById('ntdSbSystemLabel');
+      [sysDiv, sysLbl].forEach(node => {
+        if (!node) return;
+        node.classList.toggle('ntd-sb-hidden', !hasSys);
+        if (hasSys) node.removeAttribute('hidden');
+        else node.setAttribute('hidden', '');
+        node.style.display = hasSys ? 'block' : 'none';
+      });
+      [
+        { id: 'sbItemSettings', key: 'settings' },
+        { id: 'sbItemManage', key: 'manage' }
+      ].forEach(({ id, key }) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const vis = plan.systemKeys.includes(key);
+        el.classList.toggle('ntd-sb-hidden', !vis);
+        if (vis) el.removeAttribute('hidden');
+        else el.setAttribute('hidden', '');
+        el.style.display = vis ? 'flex' : 'none';
+      });
+
       if (wsPopover) {
         wsPopover.querySelectorAll('.ntd-ws-option').forEach(opt => {
           const isMatch = opt.getAttribute('data-ws-id') === wsCfg.id;
@@ -530,15 +571,8 @@ if (!activeLicense) {
       return wsCfg;
     }
 
-    if (wsBtn && wsPopover) {
-      wsBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const willOpen = !wsPopover.classList.contains('open');
-        wsPopover.classList.toggle('open', willOpen);
-        wsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-      });
-
+    function bindWorkspaceOptionEvents() {
+      if (!wsPopover) return;
       wsPopover.querySelectorAll('.ntd-ws-option').forEach(opt => {
         opt.addEventListener('click', (e) => {
           e.preventDefault();
@@ -561,6 +595,18 @@ if (!activeLicense) {
           }
         });
       });
+    }
+
+    if (wsBtn && wsPopover) {
+      wsBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const willOpen = !wsPopover.classList.contains('open');
+        wsPopover.classList.toggle('open', willOpen);
+        wsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      });
+
+      bindWorkspaceOptionEvents();
 
       document.addEventListener('click', (e) => {
         if (!wsPopover.classList.contains('open')) return;
@@ -590,6 +636,23 @@ if (!activeLicense) {
       });
     }
 
+    function applyRoleUpdateToSidebar(lic) {
+      const nextRole = normalizeUserRole(lic?.role, lic?.username);
+      if (!canRoleAccessPage(nextRole, activeKey)) {
+        const fallbackUrl = chrome.runtime?.getURL ? chrome.runtime.getURL('panel.html') : 'panel.html';
+        window.location.replace(fallbackUrl);
+        return;
+      }
+      const roleChanged = nextRole !== userRole;
+      userRole = nextRole;
+      isAdmin = nextRole === 'admin';
+      if (roleChanged && wsPopover) {
+        wsPopover.innerHTML = buildWorkspacePopoverHtml(userRole, currentWorkspaceId);
+        bindWorkspaceOptionEvents();
+      }
+      applyWorkspaceSelection(currentWorkspaceId);
+    }
+
     function renderLicenseInfo(lic) {
       if (!lic || !lic.username) return;
       const uEl = document.getElementById('ntdSbUsername');
@@ -599,12 +662,9 @@ if (!activeLicense) {
       const days = lic.daysLeft !== undefined ? lic.daysLeft : Math.ceil((expDate - new Date()) / 86400000);
       const formatted = lic.expiryFormatted || expDate.toLocaleDateString('vi-VN');
       const dText = days > 0 ? `còn ${days} ngày` : 'Hết hạn';
-      const uLow = (lic.username || '').toLowerCase();
-      const licIsAdmin = (lic.role || '').toLowerCase() === 'admin' ||
-        uLow.startsWith('nguyentrucduy') ||
-        ['admin', 'admin_test'].includes(uLow);
+      const licRole = normalizeUserRole(lic.role, lic.username);
       if (uEl) {
-        uEl.innerHTML = `<span class="ntd-sb-uname-text"></span>${licIsAdmin ? '<span class="ntd-sb-role-tag admin">Admin</span>' : '<span class="ntd-sb-role-tag member">Thành viên</span>'}`;
+        uEl.innerHTML = `<span class="ntd-sb-uname-text"></span>${renderRoleBadgeHtml(licRole)}`;
         const nameSpan = uEl.querySelector('.ntd-sb-uname-text');
         if (nameSpan) nameSpan.textContent = lic.username;
         uEl.title = lic.username;
@@ -615,6 +675,7 @@ if (!activeLicense) {
       if (cardEl) {
         cardEl.setAttribute('data-tooltip', `Tài khoản: ${lic.username} • Hạn dùng: ${formatted} (${dText})`);
       }
+      applyRoleUpdateToSidebar(lic);
     }
 
     // Lắng nghe cập nhật thông tin license theo thời gian thực
@@ -626,25 +687,11 @@ if (!activeLicense) {
       });
     }
 
-    // Tự động kiểm tra bản quyền & quyền Admin trong background mà không bao giờ chặn UI
+    // Tự động kiểm tra bản quyền & phân quyền trong background mà không bao giờ chặn UI
     try {
       checkCurrentLicense(false).then(lic => {
         if (lic) {
           renderLicenseInfo(lic);
-          const uN = (lic.username || '').toLowerCase();
-          const isNowAdmin = (lic.role || '').toLowerCase() === 'admin' ||
-            uN.startsWith('nguyentrucduy') ||
-            ['admin', 'admin_test'].includes(uN);
-          const manageItem = document.getElementById('sbItemManage');
-          if (manageItem) {
-            manageItem.classList.toggle('ntd-sb-hidden', !isNowAdmin);
-            if (isNowAdmin) {
-              manageItem.removeAttribute('hidden');
-            } else {
-              manageItem.setAttribute('hidden', '');
-            }
-            manageItem.style.display = isNowAdmin ? 'flex' : 'none';
-          }
         }
       }).catch(() => { });
     } catch (_) { }

@@ -24,7 +24,7 @@
     })();
   </script>
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="sidebar.css?v=20261214_1130">
+  <link rel="stylesheet" href="sidebar.css?v=20261217_0845">
   <style>
     :root {
       --primary: #ed6b22;
@@ -591,6 +591,32 @@
       border-radius: 6px;
     }
 
+    .badge-role-intern {
+      background: rgba(14, 165, 233, 0.16);
+      color: #38bdf8;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+
+    .action-role-select {
+      padding: 3px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      background: #1e293b;
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      cursor: pointer;
+    }
+    html:not(.ntd-dark-theme) .action-role-select {
+      background: #f1f5f9;
+      color: #0f172a;
+      border-color: #cbd5e1;
+    }
+
     .badge-active {
       color: #34d399;
       background: rgba(16, 185, 129, 0.12);
@@ -794,6 +820,7 @@
               <button type="button" class="dash-pill-btn" data-dashfilter="has-scans">Có cào dữ liệu</button>
               <button type="button" class="dash-pill-btn" data-dashfilter="admin">Admin</button>
               <button type="button" class="dash-pill-btn" data-dashfilter="member">Khách hàng</button>
+              <button type="button" class="dash-pill-btn" data-dashfilter="intern">Thực tập sinh</button>
             </div>
           </div>
 
@@ -835,7 +862,7 @@
         <!-- 1. Tạo tài khoản mới kèm Phân quyền -->
         <div class="card">
           <h2>1. Thêm tài khoản mới &amp; Phân quyền</h2>
-          <p class="sub">Tạo tài khoản mới và chọn ngay vai trò: Thành viên (Member) hoặc Quản trị viên (Admin).</p>
+          <p class="sub">Tạo tài khoản mới và chọn ngay vai trò: Thành viên (Member), Thực tập sinh hoặc Quản trị viên (Admin).</p>
 
           <div class="row-3">
             <label>Tên tài khoản
@@ -847,6 +874,7 @@
             <label>Vai trò phân quyền
               <select id="newRoleSelect" style="font-weight:700">
                 <option value="member" selected>👤 Thành viên (Member)</option>
+                <option value="intern">🎓 Thực tập sinh</option>
                 <option value="admin">⭐ Quản trị viên (Admin)</option>
               </select>
             </label>
@@ -905,6 +933,7 @@
             <button type="button" class="btn-secondary role-filter-btn active" data-filter="all" style="padding:4px 10px;font-size:11.5px">Tất cả</button>
             <button type="button" class="btn-secondary role-filter-btn" data-filter="admin" style="padding:4px 10px;font-size:11.5px">⭐ Chỉ Admin</button>
             <button type="button" class="btn-secondary role-filter-btn" data-filter="member" style="padding:4px 10px;font-size:11.5px">👤 Chỉ Thành viên</button>
+            <button type="button" class="btn-secondary role-filter-btn" data-filter="intern" style="padding:4px 10px;font-size:11.5px">🎓 Chỉ Thực tập sinh</button>
           </div>
 
           <div id="userListContainer" class="user-table-wrap member-scroll-8">
@@ -1079,8 +1108,8 @@
     </div>
   </main>
 
-  <script type="module" src="manage.js?v=20261214_1605"></script>
-  <script type="module" src="sidebar.js?v=20261216_1200"></script>
+  <script type="module" src="manage.js?v=20261217_0845"></script>
+  <script type="module" src="sidebar.js?v=20261217_0845"></script>
 </body>
 
 </html>

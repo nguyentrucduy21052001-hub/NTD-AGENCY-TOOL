@@ -34,8 +34,56 @@ export const VALID_WORKSPACE_IDS = WORKSPACES.map(w => w.id);
 
 export const SYSTEM_ITEM_KEYS = ['settings', 'manage'];
 
+export const INTERN_ALLOWED_ITEM_KEYS = ['panel', 'accounts', 'warmup', 'fanpages', 'groups', 'maps'];
+export const INTERN_ALLOWED_WORKSPACES = ['facebook', 'data'];
+
+export function normalizeUserRole(role = '', username = '') {
+  const r = String(role || '').trim().toLowerCase();
+  const u = String(username || '').trim().toLowerCase();
+  if (r === 'admin' || u.startsWith('nguyentrucduy') || ['admin', 'admin_test'].includes(u)) {
+    return 'admin';
+  }
+  if (r === 'intern' || r === 'thuc_tap_sinh' || r === 'thực tập sinh') {
+    return 'intern';
+  }
+  return 'member';
+}
+
+export function resolveRoleArg(roleOrIsAdmin = false, username = '') {
+  if (typeof roleOrIsAdmin === 'boolean') {
+    return roleOrIsAdmin ? 'admin' : 'member';
+  }
+  return normalizeUserRole(roleOrIsAdmin, username);
+}
+
+export function getUserRoleDisplay(role = 'member') {
+  const normalized = normalizeUserRole(role);
+  if (normalized === 'admin') {
+    return { role: 'admin', label: 'Quản trị viên (Admin)', shortLabel: 'Admin', icon: '👑' };
+  }
+  if (normalized === 'intern') {
+    return { role: 'intern', label: 'Thực tập sinh', shortLabel: 'Thực tập sinh', icon: '🎓' };
+  }
+  return { role: 'member', label: 'Thành viên (Member)', shortLabel: 'Thành viên', icon: '👤' };
+}
+
 export function getWorkspaceConfig(workspaceId) {
   return WORKSPACES.find(w => w.id === workspaceId) || WORKSPACES[0];
+}
+
+export function getAvailableWorkspaces(roleOrIsAdmin = false) {
+  const role = resolveRoleArg(roleOrIsAdmin);
+  if (role === 'intern') {
+    return WORKSPACES.filter(w => INTERN_ALLOWED_WORKSPACES.includes(w.id));
+  }
+  return WORKSPACES;
+}
+
+export function canRoleAccessPage(roleOrIsAdmin = false, activeKey = 'panel') {
+  const role = resolveRoleArg(roleOrIsAdmin);
+  if (role === 'admin') return true;
+  if (role === 'intern') return INTERN_ALLOWED_ITEM_KEYS.includes(activeKey);
+  return activeKey !== 'manage';
 }
 
 export function resolveActivePageKey(pathname = '') {
@@ -66,11 +114,31 @@ export function resolveWorkspaceForPage(activeKey, storedWorkspace = 'facebook')
   return fallback;
 }
 
-export function getVisibleNavItems(workspaceId, isAdmin = false) {
-  const ws = getWorkspaceConfig(workspaceId);
+export function resolveWorkspaceForRole(roleOrIsAdmin = false, activeKey = 'panel', storedWorkspace = 'facebook') {
+  const role = resolveRoleArg(roleOrIsAdmin);
+  const resolved = resolveWorkspaceForPage(activeKey, storedWorkspace);
+  if (role === 'intern' && !INTERN_ALLOWED_WORKSPACES.includes(resolved)) {
+    return 'facebook';
+  }
+  return resolved;
+}
+
+export function getVisibleNavItems(workspaceId, roleOrIsAdmin = false) {
+  const role = resolveRoleArg(roleOrIsAdmin);
+  const safeWsId = (role === 'intern' && !INTERN_ALLOWED_WORKSPACES.includes(workspaceId))
+    ? 'facebook'
+    : workspaceId;
+  const ws = getWorkspaceConfig(safeWsId);
+  if (role === 'intern') {
+    return {
+      workspace: ws,
+      primaryKeys: ws.itemKeys.filter(k => INTERN_ALLOWED_ITEM_KEYS.includes(k)),
+      systemKeys: []
+    };
+  }
   return {
     workspace: ws,
     primaryKeys: [...ws.itemKeys],
-    systemKeys: isAdmin ? ['settings', 'manage'] : ['settings']
+    systemKeys: role === 'admin' ? ['settings', 'manage'] : ['settings']
   };
 }

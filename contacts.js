@@ -1,7 +1,7 @@
 /**
  * NTD Agency - Danh bạ Khách hàng Realtime Controller (contacts.js)
  */
-import { enforceLicenseGate } from './license.js';
+import { enforceLicenseGate } from './license.js?v=20261217_0845';
 await enforceLicenseGate();
 
 import { downloadXlsx } from './maps_export.js';

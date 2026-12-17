@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 
 import {
   WORKSPACES,
+  normalizeUserRole,
+  getUserRoleDisplay,
+  getAvailableWorkspaces,
+  canRoleAccessPage,
   resolveActivePageKey,
   resolveWorkspaceForPage,
+  resolveWorkspaceForRole,
   getVisibleNavItems
 } from '../workspace_nav.js';
 
@@ -59,4 +64,45 @@ test('getVisibleNavItems filters per workspace and keeps manage visible to admin
 
   const fbMember = getVisibleNavItems('facebook', false);
   assert.deepEqual(fbMember.systemKeys, ['settings']);
+});
+
+test('intern role (Thực tập sinh) exposes only allowed Facebook & Data items and hides everything else', () => {
+  assert.equal(normalizeUserRole('intern', 'tts_01'), 'intern');
+  assert.equal(normalizeUserRole('Thực tập sinh', 'tts_01'), 'intern');
+  assert.equal(normalizeUserRole('intern', 'admin'), 'admin');
+  assert.equal(getUserRoleDisplay('intern').shortLabel, 'Thực tập sinh');
+
+  // Available workspaces exclude Zalo completely
+  assert.deepEqual(getAvailableWorkspaces('intern').map(w => w.id), ['facebook', 'data']);
+  assert.deepEqual(getAvailableWorkspaces('member').map(w => w.id), ['facebook', 'zalo', 'data']);
+
+  // Facebook workspace for intern: only Đăng bài, Quản lý tài khoản, Nuôi tài khoản, Quản lý Fanpage, Quản lý nhóm
+  const fbIntern = getVisibleNavItems('facebook', 'intern');
+  assert.deepEqual(fbIntern.primaryKeys, ['panel', 'accounts', 'warmup', 'fanpages', 'groups']);
+  assert.equal(fbIntern.primaryKeys.includes('comments'), false);
+  assert.equal(fbIntern.primaryKeys.includes('notifications'), false);
+  assert.deepEqual(fbIntern.systemKeys, []);
+
+  // Data workspace for intern: only Quét data (maps), no Danh bạ (contacts), no Settings/Manage
+  const dataIntern = getVisibleNavItems('data', 'intern');
+  assert.deepEqual(dataIntern.primaryKeys, ['maps']);
+  assert.equal(dataIntern.primaryKeys.includes('contacts'), false);
+  assert.deepEqual(dataIntern.systemKeys, []);
+
+  // Attempting to select Zalo workspace coerces back to Facebook allowed items
+  assert.equal(resolveWorkspaceForRole('intern', 'zalo', 'zalo'), 'facebook');
+  const zaloFallbackIntern = getVisibleNavItems('zalo', 'intern');
+  assert.equal(zaloFallbackIntern.workspace.id, 'facebook');
+  assert.deepEqual(zaloFallbackIntern.primaryKeys, ['panel', 'accounts', 'warmup', 'fanpages', 'groups']);
+
+  // Direct URL access guards
+  for (const allowed of ['panel', 'accounts', 'warmup', 'fanpages', 'groups', 'maps']) {
+    assert.equal(canRoleAccessPage('intern', allowed), true, `Expected intern access to ${allowed}`);
+  }
+  for (const blocked of ['comments', 'notifications', 'zalo', 'contacts', 'settings', 'devices', 'manage']) {
+    assert.equal(canRoleAccessPage('intern', blocked), false, `Expected intern blocked from ${blocked}`);
+  }
+  assert.equal(canRoleAccessPage('member', 'zalo'), true);
+  assert.equal(canRoleAccessPage('member', 'manage'), false);
+  assert.equal(canRoleAccessPage('admin', 'manage'), true);
 });
