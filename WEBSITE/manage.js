@@ -3,7 +3,7 @@
  * Quản lý tài khoản, phân quyền Admin/Member và cấu hình cơ sở dữ liệu Supabase.
  */
 
-import { checkCurrentLicense, getGoogleScriptUrl, setGoogleScriptUrl } from './license.js?v=20261217_0845';
+import { checkCurrentLicense, getGoogleScriptUrl, setGoogleScriptUrl } from './license.js?v=20261217_0905';
 import {
   getSupabaseConfig,
   setSupabaseConfig,
@@ -29,7 +29,7 @@ import {
   pushLocalChangesToSupabase,
   hydrateLocalFromSupabase,
   SUPABASE_SETUP_SQL
-} from './supabase.js?v=20261217_0845';
+} from './supabase.js?v=20261217_0905';
 
 const $ = id => document.getElementById(id);
 const DEFAULT_PASS = 'DuyAdmin@2025';
@@ -213,25 +213,40 @@ async function initAdminPage() {
 }
 
 // ── 4. LƯU & TEST SUPABASE ───────────────────────────────────────────────────
+function setManageMsgBox(el, kind = '', text = '', hideAfterMs = 0) {
+  if (!el) return;
+  if (el._msgHideTimer) {
+    clearTimeout(el._msgHideTimer);
+    el._msgHideTimer = null;
+  }
+  if (!kind) {
+    el.className = 'msg-box';
+    el.style.display = 'none';
+    el.textContent = '';
+    return;
+  }
+  el.style.display = '';
+  el.className = `msg-box ${kind}`;
+  el.textContent = text;
+  if (hideAfterMs > 0) {
+    el._msgHideTimer = setTimeout(() => {
+      el.style.display = 'none';
+    }, hideAfterMs);
+  }
+}
+
 $('saveSupabaseBtn')?.addEventListener('click', async () => {
   const url = $('sbUrlInput')?.value?.trim();
   const key = $('sbKeyInput')?.value?.trim();
   const msg = $('sbConfigMsg');
 
   if (!url || !key) {
-    if (msg) {
-      msg.className = 'msg-box err';
-      msg.textContent = 'Vui lòng nhập cả Supabase Project URL và Anon API Key.';
-    }
+    setManageMsgBox(msg, 'err', 'Vui lòng nhập cả Supabase Project URL và Anon API Key.');
     return;
   }
 
   await setSupabaseConfig(url, key);
-  if (msg) {
-    msg.className = 'msg-box ok';
-    msg.textContent = 'Đã lưu cấu hình Supabase thành công!';
-    setTimeout(() => { msg.style.display = 'none'; }, 3000);
-  }
+  setManageMsgBox(msg, 'ok', 'Đã lưu cấu hình Supabase thành công!', 3000);
   loadUserList();
 });
 
@@ -241,31 +256,19 @@ $('testSupabaseBtn')?.addEventListener('click', async () => {
   const msg = $('sbConfigMsg');
 
   if (!url || !key) {
-    if (msg) {
-      msg.className = 'msg-box err';
-      msg.textContent = 'Hãy nhập Supabase URL và Anon API Key trước khi kiểm tra.';
-    }
+    setManageMsgBox(msg, 'err', 'Hãy nhập Supabase URL và Anon API Key trước khi kiểm tra.');
     return;
   }
 
-  if (msg) {
-    msg.className = 'msg-box info';
-    msg.textContent = 'Đang kiểm tra kết nối tới Supabase...';
-  }
+  setManageMsgBox(msg, 'info', 'Đang kiểm tra kết nối tới Supabase...');
 
   const res = await testSupabaseConnection(url, key);
   if (res.ok) {
-    if (msg) {
-      msg.className = 'msg-box ok';
-      msg.textContent = res.message;
-    }
+    setManageMsgBox(msg, 'ok', res.message);
     await setSupabaseConfig(url, key);
     loadUserList();
   } else {
-    if (msg) {
-      msg.className = 'msg-box err';
-      msg.textContent = res.error;
-    }
+    setManageMsgBox(msg, 'err', res.error);
   }
 });
 
@@ -349,11 +352,7 @@ $('saveScriptUrlBtn')?.addEventListener('click', async () => {
   const msgEl = $('configMsg');
 
   await setGoogleScriptUrl(rawUrl);
-  if (msgEl) {
-    msgEl.className = 'msg-box ok';
-    msgEl.textContent = 'Đã lưu URL Google Sheets thành công!';
-    setTimeout(() => { msgEl.style.display = 'none'; }, 3000);
-  }
+  setManageMsgBox(msgEl, 'ok', 'Đã lưu URL Google Sheets thành công!', 3000);
   loadUserList();
 });
 
@@ -362,17 +361,11 @@ $('testConnectionBtn')?.addEventListener('click', async () => {
   const msgEl = $('configMsg');
 
   if (!rawUrl) {
-    if (msgEl) {
-      msgEl.className = 'msg-box err';
-      msgEl.textContent = 'Hãy nhập URL trước khi kiểm tra.';
-    }
+    setManageMsgBox(msgEl, 'err', 'Hãy nhập URL trước khi kiểm tra.');
     return;
   }
 
-  if (msgEl) {
-    msgEl.className = 'msg-box info';
-    msgEl.textContent = 'Đang kết nối tới Google Sheets…';
-  }
+  setManageMsgBox(msgEl, 'info', 'Đang kết nối tới Google Sheets…');
 
   try {
     const testUrl = new URL(rawUrl);
@@ -381,23 +374,14 @@ $('testConnectionBtn')?.addEventListener('click', async () => {
     const data = await res.json();
 
     if (data && data.ok) {
-      if (msgEl) {
-        msgEl.className = 'msg-box ok';
-        msgEl.textContent = 'Kết nối thành công tới Google Sheets!';
-      }
+      setManageMsgBox(msgEl, 'ok', 'Kết nối thành công tới Google Sheets!');
       await setGoogleScriptUrl(rawUrl);
       loadUserList();
     } else {
-      if (msgEl) {
-        msgEl.className = 'msg-box err';
-        msgEl.textContent = 'Lỗi: ' + (data?.error || 'Không xác định');
-      }
+      setManageMsgBox(msgEl, 'err', 'Lỗi: ' + (data?.error || 'Không xác định'));
     }
   } catch (err) {
-    if (msgEl) {
-      msgEl.className = 'msg-box err';
-      msgEl.textContent = 'Không thể kết nối tới Google Sheets: ' + err.message;
-    }
+    setManageMsgBox(msgEl, 'err', 'Không thể kết nối tới Google Sheets: ' + err.message);
   }
 });
 
@@ -409,6 +393,7 @@ $('quickDaysSelect')?.addEventListener('change', () => {
 });
 
 $('createUserBtn')?.addEventListener('click', async () => {
+  const btn = $('createUserBtn');
   const username = $('newUsername')?.value?.trim();
   const password = $('newPassword')?.value?.trim();
   const role = $('newRoleSelect')?.value || 'member';
@@ -418,18 +403,15 @@ $('createUserBtn')?.addEventListener('click', async () => {
   const msgEl = $('createUserMsg');
 
   if (!msgEl) return;
-  msgEl.className = 'msg-box';
-  msgEl.style.display = 'none';
+  setManageMsgBox(msgEl, '');
 
   if (!username) {
-    msgEl.className = 'msg-box err';
-    msgEl.textContent = 'Vui lòng nhập Tên tài khoản.';
+    setManageMsgBox(msgEl, 'err', 'Vui lòng nhập Tên tài khoản.');
     $('newUsername')?.focus();
     return;
   }
   if (!password) {
-    msgEl.className = 'msg-box err';
-    msgEl.textContent = 'Vui lòng nhập Mật khẩu.';
+    setManageMsgBox(msgEl, 'err', 'Vui lòng nhập Mật khẩu.');
     $('newPassword')?.focus();
     return;
   }
@@ -438,8 +420,7 @@ $('createUserBtn')?.addEventListener('click', async () => {
   const pad = n => String(n).padStart(2, '0');
   if (quickDays === 'custom') {
     if (!customDate) {
-      msgEl.className = 'msg-box err';
-      msgEl.textContent = 'Vui lòng chọn ngày hết hạn cụ thể.';
+      setManageMsgBox(msgEl, 'err', 'Vui lòng chọn ngày hết hạn cụ thể.');
       return;
     }
     finalExpiry = customDate;
@@ -450,8 +431,8 @@ $('createUserBtn')?.addEventListener('click', async () => {
     finalExpiry = `${targetDate.getFullYear()}-${pad(targetDate.getMonth() + 1)}-${pad(targetDate.getDate())}`;
   }
 
-  msgEl.className = 'msg-box info';
-  msgEl.textContent = 'Đang tạo và phân quyền tài khoản…';
+  if (btn) btn.disabled = true;
+  setManageMsgBox(msgEl, 'info', 'Đang tạo và phân quyền tài khoản…');
 
   try {
     // 1. Nếu có Supabase -> Lưu vào Supabase
@@ -463,9 +444,8 @@ $('createUserBtn')?.addEventListener('click', async () => {
         expiryDate: finalExpiry,
         note
       });
-      msgEl.className = 'msg-box ok';
       const roleLabel = role === 'admin' ? 'Quản trị viên (Admin)' : (role === 'intern' ? 'Thực tập sinh' : 'Thành viên (Member)');
-      msgEl.textContent = `Tạo tài khoản "${username}" thành công với vai trò: ${roleLabel} trên Supabase!`;
+      setManageMsgBox(msgEl, 'ok', `Tạo tài khoản "${username}" thành công với vai trò: ${roleLabel} trên Supabase!`);
     } else {
       // 2. Dự phòng: Lưu vào Google Sheets
       const scriptUrl = await getGoogleScriptUrl();
@@ -483,8 +463,7 @@ $('createUserBtn')?.addEventListener('click', async () => {
       const data = await res.json();
       if (!data || !data.ok) throw new Error(data?.error || 'Lỗi khi tạo tài khoản');
 
-      msgEl.className = 'msg-box ok';
-      msgEl.textContent = data.message;
+      setManageMsgBox(msgEl, 'ok', data.message);
     }
 
     $('newUsername').value = '';
@@ -492,8 +471,9 @@ $('createUserBtn')?.addEventListener('click', async () => {
     $('newNote').value = '';
     loadUserList();
   } catch (err) {
-    msgEl.className = 'msg-box err';
-    msgEl.textContent = 'Lỗi tạo tài khoản: ' + err.message;
+    setManageMsgBox(msgEl, 'err', 'Lỗi tạo tài khoản: ' + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 });
 
@@ -1975,11 +1955,7 @@ function initGoogleSheetSection() {
     if (extBtn) extBtn.href = val;
 
     const msg = $('sheetUrlMsg');
-    if (msg) {
-      msg.className = 'msg-box ok';
-      msg.textContent = 'Đã lưu và cập nhật Bảng tính Google Sheet thành công!';
-      setTimeout(() => { msg.style.display = 'none'; }, 3000);
-    }
+    setManageMsgBox(msg, 'ok', 'Đã lưu và cập nhật Bảng tính Google Sheet thành công!', 3000);
   });
 
   // Nút Tải lại khung iframe

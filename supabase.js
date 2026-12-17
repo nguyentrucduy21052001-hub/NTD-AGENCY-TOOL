@@ -85,13 +85,37 @@ export async function isSupabaseConfigured() {
   return Boolean(cfg.url && cfg.key && cfg.url.startsWith('http'));
 }
 
+const INTERN_ROLE_NOTE_MARKER = '[Role: intern]';
+const ROLE_NOTE_TAG_REGEX = /\s*\[Role:\s*(?:intern|thuc_tap_sinh|member|admin)\]/gi;
+
+export function stripRoleNoteTag(note = '') {
+  return String(note || '').replace(ROLE_NOTE_TAG_REGEX, '').trim();
+}
+
+function withRoleNoteTag(note = '', role = '') {
+  const clean = stripRoleNoteTag(note);
+  if (role === 'intern') {
+    return clean ? `${clean} ${INTERN_ROLE_NOTE_MARKER}` : INTERN_ROLE_NOTE_MARKER;
+  }
+  return clean;
+}
+
+function isRoleCheckConstraintError(err) {
+  return err?.code === '23514' || String(err?.message || '').includes('ntd_users_role_check');
+}
+
+function isDuplicateUserError(err) {
+  return err?.code === '23505' || err?.status === 409 || String(err?.message || '').toLowerCase().includes('duplicate key');
+}
+
 /**
  * Chuẩn hóa vai trò người dùng ('admin' | 'member' | 'intern')
  */
-export function normalizeSupabaseRole(role = '') {
+export function normalizeSupabaseRole(role = '', note = '') {
   const r = String(role || '').trim().toLowerCase();
   if (r === 'admin') return 'admin';
   if (r === 'intern' || r === 'thuc_tap_sinh' || r === 'thực tập sinh') return 'intern';
+  if (/\[Role:\s*(?:intern|thuc_tap_sinh)\]/i.test(String(note || ''))) return 'intern';
   return 'member';
 }
 
@@ -352,7 +376,7 @@ export async function supabaseLogin(username, password, machineId, options = {})
     }).catch(() => {});
   }
 
-  const role = normalizeSupabaseRole(user.role);
+  const role = normalizeSupabaseRole(user.role, user.note);
 
   return {
     ok: true,
@@ -364,7 +388,7 @@ export async function supabaseLogin(username, password, machineId, options = {})
       machineId: updatedMachine || machineId,
       allowedMids,
       status: user.status || 'active',
-      note: user.note || ''
+      note: stripRoleNoteTag(user.note || '')
     }
   };
 }
@@ -387,7 +411,7 @@ export async function supabaseCheckLicense(username, currentMachineId = null) {
     const user = users[0];
     const canonicalUsername = user.username;
     const expiryDate = new Date(user.expiry_date || user.expiry);
-    const role = normalizeSupabaseRole(user.role);
+    const role = normalizeSupabaseRole(user.role, user.note);
 
     const allowedMids = parseMachineIds(user.machine_id);
     let machineMismatch = false;
@@ -842,13 +866,13 @@ export async function supabaseListUsers() {
     return {
       username: u.username,
       password: u.password,
-      role: normalizeSupabaseRole(u.role),
+      role: normalizeSupabaseRole(u.role, u.note),
       expiry: isNaN(exp.getTime()) ? u.expiry_date : exp.toLocaleDateString('vi-VN'),
       rawExpiry: u.expiry_date,
       isExpired,
       status: u.status || 'active',
       machineId: u.machine_id || '',
-      note: u.note || '',
+      note: stripRoleNoteTag(u.note || ''),
       fbCount,
       accNuoiCount,
       fanpageCount,
@@ -1488,11 +1512,13 @@ export async function supabaseResetUserAccountCounts(username, fbCount = 0, fanp
 export async function supabaseCreateUser({ username, password, role = 'member', expiryDate, note = '' }) {
   const u = (username || '').trim().toLowerCase();
   const p = (password || '').trim();
-  const r = normalizeSupabaseRole(role);
+  const r = normalizeSupabaseRole(role, note);
+  const cleanNote = stripRoleNoteTag(note);
 
   if (!u) throw new Error('Vui lòng nhập Tên tài khoản.');
   if (!p) throw new Error('Vui lòng nhập Mật khẩu.');
 
+  const nowIso = new Date().toISOString();
   try {
     const res = await supabaseRequest('ntd_users', {
       method: 'POST',
@@ -1502,14 +1528,41 @@ export async function supabaseCreateUser({ username, password, role = 'member', 
         role: r,
         expiry_date: expiryDate,
         status: 'active',
-        note: note,
-        created_at: new Date().toISOString()
+        note: cleanNote,
+        created_at: nowIso
       })
     });
 
-    return { ok: true, data: res };
+    return { ok: true, data: res, role: r, usedRoleFallback: false };
   } catch (err) {
-    if (err?.code === '23514' || String(err?.message || '').includes('ntd_users_role_check')) {
+    if (isDuplicateUserError(err)) {
+      throw new Error(`Tài khoản "${u}" đã tồn tại trên hệ thống. Vui lòng chọn tên tài khoản khác hoặc chỉnh sửa tài khoản cũ.`);
+    }
+    if (r === 'intern' && isRoleCheckConstraintError(err)) {
+      // Fallback tương thích khi constraint ntd_users_role_check trên DB chỉ cho phép ('admin', 'member')
+      const fallbackNote = withRoleNoteTag(cleanNote, 'intern');
+      try {
+        const fallbackRes = await supabaseRequest('ntd_users', {
+          method: 'POST',
+          body: JSON.stringify({
+            username: u,
+            password: p,
+            role: 'member',
+            expiry_date: expiryDate,
+            status: 'active',
+            note: fallbackNote,
+            created_at: nowIso
+          })
+        });
+        return { ok: true, data: fallbackRes, role: 'intern', usedRoleFallback: true };
+      } catch (fallbackErr) {
+        if (isDuplicateUserError(fallbackErr)) {
+          throw new Error(`Tài khoản "${u}" đã tồn tại trên hệ thống. Vui lòng chọn tên tài khoản khác hoặc chỉnh sửa tài khoản cũ.`);
+        }
+        throw fallbackErr;
+      }
+    }
+    if (isRoleCheckConstraintError(err)) {
       throw new Error('Cơ sở dữ liệu Supabase chưa cập nhật quyền "intern" (Thực tập sinh). Vui lòng vào Tab "Cấu hình Supabase" -> chép & chạy đoạn SQL mới nhất để cập nhật ràng buộc role.');
     }
     throw err;
@@ -1525,30 +1578,53 @@ export async function supabaseUpsertUsers(usersArray) {
   }
 
   // Chuẩn hóa dữ liệu từng user
-  const sanitized = usersArray.map(u => ({
-    username: (u.username || '').trim().toLowerCase(),
-    password: String(u.password || '123456').trim(),
-    role: normalizeSupabaseRole(u.role),
-    expiry_date: u.expiryDate || u.expiry_date,
-    status: u.status || 'active',
-    machine_id: u.machineId || u.machine_id || null,
-    note: u.note || '',
-    updated_at: new Date().toISOString()
-  })).filter(u => Boolean(u.username));
+  const sanitized = usersArray.map(u => {
+    const cleanNote = stripRoleNoteTag(u.note || '');
+    const r = normalizeSupabaseRole(u.role, u.note);
+    return {
+      username: (u.username || '').trim().toLowerCase(),
+      password: String(u.password || '123456').trim(),
+      role: r,
+      expiry_date: u.expiryDate || u.expiry_date,
+      status: u.status || 'active',
+      machine_id: u.machineId || u.machine_id || null,
+      note: cleanNote,
+      updated_at: new Date().toISOString()
+    };
+  }).filter(u => Boolean(u.username));
 
   if (sanitized.length === 0) {
     return { ok: true, count: 0 };
   }
 
-  const res = await supabaseRequest('ntd_users', {
-    method: 'POST',
-    headers: {
-      'Prefer': 'resolution=merge-duplicates,return=representation'
-    },
-    body: JSON.stringify(sanitized)
-  });
+  try {
+    const res = await supabaseRequest('ntd_users', {
+      method: 'POST',
+      headers: {
+        'Prefer': 'resolution=merge-duplicates,return=representation'
+      },
+      body: JSON.stringify(sanitized)
+    });
 
-  return { ok: true, data: res, count: Array.isArray(res) ? res.length : sanitized.length };
+    return { ok: true, data: res, count: Array.isArray(res) ? res.length : sanitized.length };
+  } catch (err) {
+    if (isRoleCheckConstraintError(err) && sanitized.some(u => u.role === 'intern')) {
+      const fallbackPayload = sanitized.map(u => (
+        u.role === 'intern'
+          ? { ...u, role: 'member', note: withRoleNoteTag(u.note, 'intern') }
+          : u
+      ));
+      const fallbackRes = await supabaseRequest('ntd_users', {
+        method: 'POST',
+        headers: {
+          'Prefer': 'resolution=merge-duplicates,return=representation'
+        },
+        body: JSON.stringify(fallbackPayload)
+      });
+      return { ok: true, data: fallbackRes, count: Array.isArray(fallbackRes) ? fallbackRes.length : fallbackPayload.length, usedRoleFallback: true };
+    }
+    throw err;
+  }
 }
 
 /**
@@ -1557,23 +1633,58 @@ export async function supabaseUpsertUsers(usersArray) {
 export async function supabaseUpdateRole(username, newRole) {
   const u = (username || '').trim().toLowerCase();
   const r = normalizeSupabaseRole(newRole);
+  const nowIso = new Date().toISOString();
 
-  try {
-    await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        role: r,
-        updated_at: new Date().toISOString()
-      })
-    });
-  } catch (err) {
-    if (err?.code === '23514' || String(err?.message || '').includes('ntd_users_role_check')) {
-      throw new Error('Cơ sở dữ liệu Supabase chưa cập nhật quyền "intern" (Thực tập sinh). Vui lòng vào Tab "Cấu hình Supabase" -> chép & chạy đoạn SQL mới nhất để cập nhật ràng buộc role.');
+  if (r === 'intern') {
+    try {
+      await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          role: 'intern',
+          updated_at: nowIso
+        })
+      });
+      return { ok: true, role: 'intern', usedRoleFallback: false };
+    } catch (err) {
+      if (isRoleCheckConstraintError(err)) {
+        let existingNote = '';
+        try {
+          const rows = await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}&select=note`);
+          existingNote = Array.isArray(rows) && rows[0] ? (rows[0].note || '') : '';
+        } catch (_) {}
+        await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            role: 'member',
+            note: withRoleNoteTag(existingNote, 'intern'),
+            updated_at: nowIso
+          })
+        });
+        return { ok: true, role: 'intern', usedRoleFallback: true };
+      }
+      throw err;
     }
-    throw err;
   }
 
-  return { ok: true, role: r };
+  const patchBody = {
+    role: r,
+    updated_at: nowIso
+  };
+  try {
+    const rows = await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}&select=note`);
+    const existingNote = Array.isArray(rows) && rows[0] ? (rows[0].note || '') : '';
+    if (existingNote && ROLE_NOTE_TAG_REGEX.test(existingNote)) {
+      ROLE_NOTE_TAG_REGEX.lastIndex = 0;
+      patchBody.note = stripRoleNoteTag(existingNote);
+    }
+  } catch (_) {}
+
+  await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patchBody)
+  });
+
+  return { ok: true, role: r, usedRoleFallback: false };
 }
 
 /**

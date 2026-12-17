@@ -46,8 +46,11 @@ const {
   sanitizeWorkspacePayload,
   supabaseRenameUser,
   normalizeSupabaseRole,
+  stripRoleNoteTag,
   supabaseCreateUser,
-  supabaseUpdateRole
+  supabaseUpdateRole,
+  supabaseLogin,
+  supabaseCheckLicense
 } = await import('../supabase.js');
 
 test('fetchSharedContentLibrary uses metadata check and avoids re-downloading payload when unchanged', async () => {
@@ -612,4 +615,84 @@ test('normalizeSupabaseRole, supabaseCreateUser, and supabaseUpdateRole support 
   const upd = await supabaseUpdateRole('tts_an', 'intern');
   assert.equal(upd.role, 'intern');
   assert.equal(lastPatchBody.role, 'intern');
+});
+
+test('supabaseCreateUser and supabaseUpdateRole fall back cleanly on 23514 ntd_users_role_check and preserve intern role across reads', async () => {
+  assert.equal(normalizeSupabaseRole('member', 'Ghi chú [Role: intern]'), 'intern');
+  assert.equal(normalizeSupabaseRole('admin', 'Ghi chú [Role: intern]'), 'admin');
+  assert.equal(stripRoleNoteTag('TTS mới [Role: intern]'), 'TTS mới');
+
+  store = {
+    ntd_supabase_url: 'https://example.supabase.co',
+    ntd_supabase_key: 'sb_publishable_r6WLubmJTN-dRmSvAMQZ3Q_RW02M_WE'
+  };
+
+  let createdRow = null;
+  mockHandler = async (url, opts) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    if (method === 'POST' && url.includes('ntd_users')) {
+      const body = JSON.parse(opts.body);
+      if (body.role === 'intern') {
+        return new Response(JSON.stringify({
+          code: '23514',
+          message: 'new row for relation "ntd_users" violates check constraint "ntd_users_role_check"'
+        }), { status: 400 });
+      }
+      createdRow = { ...body, status: 'active' };
+      return new Response(JSON.stringify([createdRow]), { status: 201 });
+    }
+    if (method === 'GET' && url.includes('ntd_users') && url.includes('select=note')) {
+      return new Response(JSON.stringify([{ note: createdRow?.note || '' }]), { status: 200 });
+    }
+    if (method === 'GET' && url.includes('ntd_users')) {
+      return new Response(JSON.stringify(createdRow ? [createdRow] : []), { status: 200 });
+    }
+    if (method === 'PATCH' && url.includes('ntd_users')) {
+      const body = JSON.parse(opts.body);
+      if (body.role === 'intern') {
+        return new Response(JSON.stringify({
+          code: '23514',
+          message: 'new row for relation "ntd_users" violates check constraint "ntd_users_role_check"'
+        }), { status: 400 });
+      }
+      createdRow = { ...createdRow, ...body };
+      return new Response(JSON.stringify([createdRow]), { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  const createRes = await supabaseCreateUser({
+    username: 'thuctapsinhbb7_1',
+    password: 'ABC.12345',
+    role: 'intern',
+    expiryDate: '2027-01-16',
+    note: 'TTS tuần 1'
+  });
+  assert.equal(createRes.ok, true);
+  assert.equal(createRes.role, 'intern');
+  assert.equal(createRes.usedRoleFallback, true);
+  assert.equal(createdRow.role, 'member');
+  assert.equal(createdRow.note, 'TTS tuần 1 [Role: intern]');
+
+  const list = await supabaseListUsers();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].role, 'intern');
+  assert.equal(list[0].note, 'TTS tuần 1');
+
+  const loginRes = await supabaseLogin('thuctapsinhbb7_1', 'ABC.12345', '');
+  assert.equal(loginRes.ok, true);
+  assert.equal(loginRes.data.role, 'intern');
+  assert.equal(loginRes.data.note, 'TTS tuần 1');
+
+  const lic = await supabaseCheckLicense('thuctapsinhbb7_1', '');
+  assert.equal(lic.role, 'intern');
+
+  const toMember = await supabaseUpdateRole('thuctapsinhbb7_1', 'member');
+  assert.equal(toMember.role, 'member');
+  assert.equal(createdRow.note, 'TTS tuần 1');
+
+  const backToIntern = await supabaseUpdateRole('thuctapsinhbb7_1', 'intern');
+  assert.equal(backToIntern.role, 'intern');
+  assert.equal(backToIntern.usedRoleFallback, true);
+  assert.equal(createdRow.note, 'TTS tuần 1 [Role: intern]');
 });
