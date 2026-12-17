@@ -1711,6 +1711,29 @@ export function isRateLimitErrorPayload(status, note = '', rateLimited = false, 
 
 export const RELOGIN_ACCOUNT_GROUP = 'ACC ĐĂNG NHẬP LẠI';
 
+export function normalizeAutoJoinGroupRate(rate, fallback = 30) {
+  const n = Number(rate);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(10, Math.min(100, Math.round(n)));
+}
+
+export function computeAutoJoinQuota(totalJobs, ratePercent = 30) {
+  const total = Math.max(0, Math.floor(Number(totalJobs) || 0));
+  if (total <= 0) return 0;
+  const pct = normalizeAutoJoinGroupRate(ratePercent, 30);
+  if (pct >= 100) return total;
+  return Math.min(total, Math.max(1, Math.round((total * pct) / 100)));
+}
+
+export function shouldAllowAutoJoinOnJob(campaign) {
+  if (!campaign || !campaign.autoJoinGroup) return false;
+  const totalJobs = Array.isArray(campaign.jobs) ? campaign.jobs.length : Number(campaign.totalJobs) || 0;
+  const quota = computeAutoJoinQuota(totalJobs, campaign.autoJoinGroupRate);
+  if (quota <= 0) return false;
+  const alreadyJoined = Math.max(0, Math.floor(Number(campaign.autoJoinedCount) || 0));
+  return alreadyJoined < quota;
+}
+
 export const FACEBOOK_AUTH_EXPIRED_RE = /(?:hết hạn phiên|phiên đăng nhập(?: facebook)?(?: đã)? hết hạn|chưa đăng nhập|chưa có đủ cookie|hết hạn.*cookie|cookie.*hết hạn|bị đăng xuất|tự động đăng nhập lại thất bại|không tìm thấy.*cookie|xác minh 2fa|hết thời gian chờ xác minh 2fa|checkpoint|đăng nhập lại|session.*expired|logged.?out)/i;
 
 export function isAuthExpiredFailureNote(note = '', authExpired = false) {

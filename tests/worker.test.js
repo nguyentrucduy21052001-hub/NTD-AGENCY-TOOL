@@ -1392,3 +1392,61 @@ test('auth-expired RESULT without credentials moves account into ACC ĐĂNG NH�
 
   await send('STOP_ALL');
 });
+
+test('autoJoinGroup enforces 10%-100% quota per campaign and preserves pending-approval group from auto-removal', async () => {
+  resetMockState();
+  data.accounts = [
+    {
+      id: 'acc_join',
+      name: 'Join Tester',
+      type: 'personal',
+      accountGroup: 'Đăng Bài',
+      cookies: 'c_user=1000123456; xs=valid_xs_cookie_value_123456',
+      groups: 'https://facebook.com/groups/join_a\nhttps://facebook.com/groups/join_b'
+    }
+  ];
+
+  await send('START_ONE', {
+    accountId: 'acc_join',
+    data: {
+      ...baseConfig,
+      autoRemoveFailedGroup: true,
+      autoJoinGroup: true,
+      autoJoinGroupRate: 50
+    }
+  });
+  assert.equal(data.campaigns.acc_join.autoJoinGroup, true);
+  assert.equal(data.campaigns.acc_join.autoJoinGroupRate, 50);
+  assert.equal(data.campaigns.acc_join.autoJoinedCount, 0);
+
+  await chrome.alarms.onAlarm.fn({ name: 'tick_acc_join' });
+  for (let i = 0; i < 150 && !data.campaigns?.acc_join?.active?.tabId; i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  const active = structuredClone(data.campaigns.acc_join.active);
+  assert.ok(active && active.token && active.tabId);
+
+  // Simulate content.js auto-joining a private group (pending approval -> status skipped + autoJoinedGroup: true)
+  await send(
+    'RESULT',
+    {
+      accountId: 'acc_join',
+      token: active.token,
+      status: 'skipped',
+      autoJoinedGroup: true,
+      note: '🤝 Đã tự động bấm Tham gia nhóm (đang chờ quản trị viên phê duyệt — giữ lại nhóm trong danh sách).'
+    },
+    { id: 'test', tab: { id: active.tabId } }
+  );
+
+  assert.equal(data.campaigns.acc_join.autoJoinedCount, 1);
+  assert.equal(data.campaigns.acc_join.jobs[0].autoJoinedGroup, true);
+  // Group must NOT be deleted because autoJoinedGroup is true
+  assert.equal(data.accounts[0].groups.includes('https://facebook.com/groups/join_a'), true);
+
+  // Quota is 50% of 2 jobs = 1 -> next job must NOT allow auto-join anymore
+  const { shouldAllowAutoJoinOnJob } = await import('../core.js');
+  assert.equal(shouldAllowAutoJoinOnJob(data.campaigns.acc_join), false);
+
+  await send('STOP_ALL');
+});

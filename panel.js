@@ -1,5 +1,5 @@
-import {validate, groups, spinText, getTodayDateStr, findBannedWords, highlightBannedWordsHtml, removeBannedWords, getGroupKey, getAllPostedGroupKeys, getAccountDailyLimit, normalizeAccountDailyLimits, FACEBOOK_RATE_LIMIT_NOTE_RE, RELOGIN_ACCOUNT_GROUP, isAuthExpiredFailureNote, isAccountReloginRequired, mergeIsolatedAccountsFromSource} from './core.js';
-import {validateKey, getMachineId, checkCurrentLicense, enforceLicenseGate} from './license.js?v=20261217_1615';
+import {validate, groups, spinText, getTodayDateStr, findBannedWords, highlightBannedWordsHtml, removeBannedWords, getGroupKey, getAllPostedGroupKeys, getAccountDailyLimit, normalizeAccountDailyLimits, FACEBOOK_RATE_LIMIT_NOTE_RE, RELOGIN_ACCOUNT_GROUP, isAuthExpiredFailureNote, isAccountReloginRequired, normalizeAutoJoinGroupRate, mergeIsolatedAccountsFromSource} from './core.js';
+import {validateKey, getMachineId, checkCurrentLicense, enforceLicenseGate} from './license.js?v=20261217_1630';
 import {initSyncModal, parseJsonFile, applyRestoredData, exportJsonBackup} from './sync_helper.js';
 import {
   parseTimeSlotsInput,
@@ -50,7 +50,7 @@ let cachedCoordinator = null;
 let cachedDailyPostStats = {};
 let _renderQueued = false;
 let _renderInFlightPromise = null;
-const EXPECTED_WORKER_VERSION = '20261217_1615';
+const EXPECTED_WORKER_VERSION = '20261217_1630';
 let schedType = 'once';
 let schedDispatchMode = 'per_slot';
 let schedSlotPostChoiceMap = {};
@@ -975,6 +975,8 @@ const draft = () => {
     enableBreak: $('enableBreak')?.checked ?? true,
     autoSkipOnError: true,
     autoRemoveFailedGroup: $('autoRemoveFailedGroup')?.checked ?? true,
+    autoJoinGroup: $('autoJoinGroup')?.checked ?? false,
+    autoJoinGroupRate: normalizeAutoJoinGroupRate($('autoJoinGroupRate')?.value, 30),
     breakAfter: $('breakAfter')?.value || '5',
     breakMinutes: $('breakMinutes')?.value || '10',
     maxPosts: $('maxPosts')?.value || '',
@@ -1488,6 +1490,9 @@ function initAntiSpamToggle() {
       );
     }
     if ($('autoSkipOnError')?.checked) parts.push('Auto-skip');
+    if ($('autoJoinGroup')?.checked) {
+      parts.push(`Tự tham gia nhóm ${normalizeAutoJoinGroupRate($('autoJoinGroupRate')?.value, 30)}%`);
+    }
     badge.textContent = parts.join(' · ');
   }
 
@@ -1515,7 +1520,7 @@ function initAntiSpamToggle() {
     setCollapsed(!isCurrentlyCollapsed);
   });
 
-  for (const id of ['gapMin', 'gapMax', 'enableDailyLimit', 'dailyLimit', 'autoSkipOnError', 'enableBreak']) {
+  for (const id of ['gapMin', 'gapMax', 'enableDailyLimit', 'dailyLimit', 'autoSkipOnError', 'enableBreak', 'autoJoinGroup', 'autoJoinGroupRate']) {
     $(id)?.addEventListener('input', updateBadge);
     $(id)?.addEventListener('change', updateBadge);
   }
@@ -1579,6 +1584,12 @@ if (saved) {
   if ($('autoRemoveFailedGroup')) {
     $('autoRemoveFailedGroup').checked = saved.autoRemoveFailedGroup !== undefined ? !!saved.autoRemoveFailedGroup : true;
   }
+  if ($('autoJoinGroup')) {
+    $('autoJoinGroup').checked = !!saved.autoJoinGroup;
+  }
+  if ($('autoJoinGroupRate')) {
+    $('autoJoinGroupRate').value = String(normalizeAutoJoinGroupRate(saved.autoJoinGroupRate, 30));
+  }
   if ($('enableBreak') && saved.enableBreak !== undefined) {
     $('enableBreak').checked = !!saved.enableBreak;
     const row = $('breakSettingsRow');
@@ -1601,6 +1612,33 @@ if (saved) {
 $('autoRemoveFailedGroup')?.addEventListener('change', () => {
   chrome.storage.local.set({ draft: draft() }).catch(() => {});
 });
+function syncAutoJoinGroupControlsUI() {
+  const cb = $('autoJoinGroup');
+  const rateEl = $('autoJoinGroupRate');
+  const badgeEl = $('autoJoinGroupRateBadge');
+  const rowEl = $('autoJoinRateRow');
+  const enabled = Boolean(cb?.checked);
+  const pct = normalizeAutoJoinGroupRate(rateEl?.value, 30);
+  if (rateEl && String(rateEl.value) !== String(pct)) rateEl.value = String(pct);
+  if (badgeEl) badgeEl.textContent = `${pct}%`;
+  if (rowEl) {
+    rowEl.style.opacity = enabled ? '1' : '0.45';
+    rowEl.style.pointerEvents = enabled ? 'auto' : 'none';
+  }
+  window.updateAntiSpamSummaryBadge?.();
+}
+$('autoJoinGroup')?.addEventListener('change', () => {
+  syncAutoJoinGroupControlsUI();
+  chrome.storage.local.set({ draft: draft() }).catch(() => {});
+});
+$('autoJoinGroupRate')?.addEventListener('input', () => {
+  syncAutoJoinGroupControlsUI();
+});
+$('autoJoinGroupRate')?.addEventListener('change', () => {
+  syncAutoJoinGroupControlsUI();
+  chrome.storage.local.set({ draft: draft() }).catch(() => {});
+});
+syncAutoJoinGroupControlsUI();
 checkAndRenderBannedWords();
 updatePostTabsUi();
 renderFbBackgroundSwatches();

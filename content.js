@@ -1021,6 +1021,70 @@
   };
  }
 
+  const JOIN_GROUP_BTN_RE = /^(Tham gia nhóm|Tham gia|Join group|Join|Gabung grup|Gabung|Unirse al grupo|Unirse|Participar do grupo|Participar|Rejoindre le groupe|Rejoindre|Gruppe beitreten|Beitreten|Sumali sa grupo|Sumali|เข้าร่วมกลุ่ม|เข้าร่วม|加入小组|加入社團|グループに参加|그룹 가입|Присоединиться|انضمام إلى المجموعة|انضمام)$/i;
+  const PENDING_JOIN_BTN_RE = /Đã gửi yêu cầu|Hủy yêu cầu tham gia|Requested|Cancel request|Permintaan terkirim|Batalkan permintaan|Solicitud enviada|Cancelar solicitud|Demande envoyée|ส่งคำขอแล้ว|ยกเลิกคำขอ|已发送请求|已發送要求|요청됨/i;
+
+  function findJoinGroupButton() {
+   return [...document.querySelectorAll('[role="button"], button, a')].filter(visible).find(e => {
+    if (e.closest('[role="article"]') || e.closest('[role="dialog"]')) return false;
+    const t = label(e);
+    return JOIN_GROUP_BTN_RE.test(t);
+   }) || null;
+  }
+
+  function hasPendingJoinIndicator(pageText) {
+   const pendingBtn = [...document.querySelectorAll('[role="button"], button')].filter(visible).find(e => {
+    return PENDING_JOIN_BTN_RE.test(label(e));
+   });
+   if (pendingBtn) return true;
+   return /yêu cầu tham gia của bạn đang chờ phê duyệt|your request to join is pending|permintaan bergabung anda sedang menunggu|tu solicitud para unirte está pendiente|คำขอเข้าร่วมของคุณกำลังรอ/i.test(pageText || '');
+  }
+
+  async function tryAutoJoinCurrentGroup(job) {
+   const pageTextBefore = (document.body ? document.body.innerText : '') || '';
+   if (job?.accountType === 'fanpage' && /Trang không thể tham gia|Trang không được phép|Chỉ dành cho trang cá nhân|Chỉ tài khoản cá nhân mới có thể tham gia|Pages aren't allowed to join|Only personal profiles can join/i.test(pageTextBefore)) {
+    return { attempted: false, joined: false };
+   }
+   const joinBtn = findJoinGroupButton();
+   if (!joinBtn) return { attempted: false, joined: false };
+
+   try { joinBtn.click(); } catch (_) { return { attempted: false, joined: false }; }
+   const waitUntil = Date.now() + 4000;
+   while (Date.now() < waitUntil) {
+    await delay(450);
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(visible);
+    const questionDlg = dialogs.find(d => {
+     if (d.querySelector('[contenteditable="true"][role="textbox"]')) return false;
+     const txt = (d.innerText || '').trim();
+     return /trả lời câu hỏi|câu hỏi dành cho thành viên|answer questions|membership questions|quy tắc nhóm|group rules/i.test(txt) ||
+            Boolean(d.querySelector('textarea, input[type="radio"], input[type="checkbox"]'));
+    });
+    if (questionDlg) {
+     const closeBtn = questionDlg.querySelector('[aria-label="Đóng"], [aria-label="Close"]') ||
+       [...questionDlg.querySelectorAll('[role="button"], button')].filter(visible).find(b => /^(Đóng|Close|Hủy|Cancel|✕|×)$/i.test(label(b)));
+     if (closeBtn) {
+      try { closeBtn.click(); } catch (_) {}
+      await delay(400);
+     }
+     return { attempted: true, joined: false, requiresQuestions: true };
+    }
+
+    const pageTextNow = (document.body ? document.body.innerText : '') || '';
+    if (hasPendingJoinIndicator(pageTextNow)) {
+     return { attempted: true, joined: true, pendingApproval: true };
+    }
+    if (!findJoinGroupButton()) {
+     return { attempted: true, joined: true, pendingApproval: false };
+    }
+   }
+
+   const pageTextFinal = (document.body ? document.body.innerText : '') || '';
+   if (hasPendingJoinIndicator(pageTextFinal)) {
+    return { attempted: true, joined: true, pendingApproval: true };
+   }
+   return { attempted: true, joined: !findJoinGroupButton(), pendingApproval: false };
+  }
+
  function checkGroupEligibility(job = null) {
   const pageText = (document.body ? document.body.innerText : '') || '';
 
@@ -1036,11 +1100,7 @@
    }
   }
 
-  const joinBtn = [...document.querySelectorAll('[role="button"], button, a')].filter(visible).find(e => {
-   if (e.closest('[role="article"]')) return false;
-   const t = label(e);
-   return /^(Tham gia nhóm|Tham gia|Join group|Join|Gabung grup|Gabung|Unirse al grupo|Unirse|Participar do grupo|Participar|Rejoindre le groupe|Rejoindre|Gruppe beitreten|Beitreten|Sumali sa grupo|Sumali|เข้าร่วมกลุ่ม|เข้าร่วม|加入小组|加入社團|グループに参加|그룹 가입|Присоединиться|انضمام إلى المجموعة|انضمام)$/i.test(t);
-  });
+  const joinBtn = findJoinGroupButton();
   if (joinBtn || /Tham gia nhóm này để đăng bài|Tham gia nhóm để xem hoặc đăng|Join this group to post|Bergabung dengan grup ini untuk memposting|Únete a este grupo para publicar|เข้าร่วมกลุ่มนี้เพื่อโพสต์/i.test(pageText)) {
    return 'Chưa tham gia nhóm (cần tham gia nhóm trước khi đăng).';
   }
@@ -1084,7 +1144,20 @@
   return null;
  }
 
- async function run(job){let clicked=false;try{
+  async function run(job) {
+   const joinState = { joined: false, pendingApproval: false };
+   const res = await runInner(job, joinState);
+   if (joinState.joined && res && typeof res === 'object') {
+    res.autoJoinedGroup = true;
+    const curNote = String(res.note || '').trim();
+    if (!/tự động.*tham gia nhóm/i.test(curNote)) {
+     res.note = curNote ? `${curNote} · 🤝 Đã tự động tham gia nhóm.` : '🤝 Đã tự động tham gia nhóm.';
+    }
+   }
+   return res;
+  }
+
+  async function runInner(job, joinState){let clicked=false;try{
   // 0. Kiểm tra và tự động giải quyết nếu trang đang ở Checkpoint 2FA
   const twoFaInitial = await resolveTwoFactorCheckpointIfPresent(job);
   if (twoFaInitial.isChallenge) {
@@ -1146,18 +1219,38 @@
    await delay(300);
   }
 
-  // Giả lập cuộn trang xem nhóm như người thật trước khi mở ô soạn
-  if(job.humanBehavior && typeof globalThis.scrollBy === 'function'){
-   try{
-    const scrollDist=Math.floor(Math.random()*150)+200;
-    globalThis.scrollBy({top:scrollDist,behavior:'smooth'});
-    await delay(Math.floor(Math.random()*400)+700);
-    if (typeof globalThis.scrollTo === 'function') {
-     globalThis.scrollTo({top: 0, behavior: 'instant'});
+   // Giả lập cuộn trang xem nhóm như người thật trước khi mở ô soạn
+   if(job.humanBehavior && typeof globalThis.scrollBy === 'function'){
+    try{
+     const scrollDist=Math.floor(Math.random()*150)+200;
+     globalThis.scrollBy({top:scrollDist,behavior:'smooth'});
+     await delay(Math.floor(Math.random()*400)+700);
+     if (typeof globalThis.scrollTo === 'function') {
+      globalThis.scrollTo({top: 0, behavior: 'instant'});
+     }
+     await delay(500);
+    }catch(_){}
+   }
+
+   // Tự động bấm Tham gia nhóm (khi bật tính năng & còn hạn mức theo tỉ lệ %)
+   let autoJoinTried = false;
+   if (job.autoJoinGroup) {
+    const joinRes = await tryAutoJoinCurrentGroup(job);
+    if (joinRes.attempted) {
+     autoJoinTried = true;
+     if (joinRes.joined) {
+      joinState.joined = true;
+      joinState.pendingApproval = Boolean(joinRes.pendingApproval);
+      if (joinRes.pendingApproval && !findOpener()) {
+       return {
+        status: 'skipped',
+        autoJoinedGroup: true,
+        note: '🤝 Đã tự động bấm Tham gia nhóm (đang chờ quản trị viên phê duyệt — giữ lại nhóm trong danh sách).'
+       };
+      }
+     }
     }
-    await delay(500);
-   }catch(_){}
-  }
+   }
 
   // ── XỬ LÝ DANH TÍNH FANPAGE & CHỐNG ĐĂNG BẰNG NICK CÁ NHÂN ─────────────────
   const norm = s => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
@@ -1217,6 +1310,26 @@
    const spamBeforeOpener = detectFacebookSpamRateLimit(null);
    if (spamBeforeOpener.isBlocked) {
     return { status: 'blocked', note: spamBeforeOpener.reason, rateLimited: true, closeTab: true };
+   }
+
+   if (job.autoJoinGroup && !autoJoinTried && findJoinGroupButton()) {
+    const lateJoinRes = await tryAutoJoinCurrentGroup(job);
+    if (lateJoinRes.attempted) {
+     autoJoinTried = true;
+     if (lateJoinRes.joined) {
+      joinState.joined = true;
+      joinState.pendingApproval = Boolean(lateJoinRes.pendingApproval);
+      if (lateJoinRes.pendingApproval && !findOpener()) {
+       return {
+        status: 'skipped',
+        autoJoinedGroup: true,
+        note: '🤝 Đã tự động bấm Tham gia nhóm (đang chờ quản trị viên phê duyệt — giữ lại nhóm trong danh sách).'
+       };
+      }
+      await delay(500);
+      continue;
+     }
+    }
    }
 
    if (Date.now() > openerTimeout - 25000) {

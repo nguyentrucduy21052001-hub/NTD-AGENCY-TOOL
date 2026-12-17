@@ -1,5 +1,5 @@
 // worker.js – Background service worker (multi-account parallel)
-import {validate, groups, getTodayDateStr, parseUniversalCookies, cookiesObjToStr, hasCompleteFacebookCookies, findBannedWords, activateAccountSessionDirectly, generate2FACode, fetchTokenEAAG, fetchTokenEAAB, getAccountDailyLimit, normalizeAccountDailyLimits, recordPostedGroupUrl, resolveAssignedPostForAccount, shouldAttemptSessionRelogin, parseProxyString, formatProxyDisplay, normalizeProxyString, isRateLimitErrorPayload, isAccountRateLimitActive, RELOGIN_ACCOUNT_GROUP, isAuthExpiredFailureNote, isAccountReloginRequired, classifyGroupPostFailure, removeGroupUrlFromCollectionData} from './core.js';
+import {validate, groups, getTodayDateStr, parseUniversalCookies, cookiesObjToStr, hasCompleteFacebookCookies, findBannedWords, activateAccountSessionDirectly, generate2FACode, fetchTokenEAAG, fetchTokenEAAB, getAccountDailyLimit, normalizeAccountDailyLimits, recordPostedGroupUrl, resolveAssignedPostForAccount, shouldAttemptSessionRelogin, parseProxyString, formatProxyDisplay, normalizeProxyString, isRateLimitErrorPayload, isAccountRateLimitActive, RELOGIN_ACCOUNT_GROUP, isAuthExpiredFailureNote, isAccountReloginRequired, normalizeAutoJoinGroupRate, shouldAllowAutoJoinOnJob, classifyGroupPostFailure, removeGroupUrlFromCollectionData} from './core.js';
 import { checkCurrentLicense } from './license.js';
 import { mapsExtract } from './maps_extract.js';
 import {
@@ -56,7 +56,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261217_1615';
+const WORKER_VERSION = '20261217_1630';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -2882,6 +2882,7 @@ async function dispatch(accountId, tabId) {
         mode: c.mode,
         randomTag: c.randomTag,
         humanBehavior: c.humanBehavior,
+        autoJoinGroup: shouldAllowAutoJoinOnJob(c),
       }
     };
 
@@ -8974,6 +8975,8 @@ async function executeStartAllCampaign(raw, { preserveDraft = false } = {}) {
   const enableBreak = raw.enableBreak !== undefined ? !!raw.enableBreak : true;
   const autoSkipOnError = raw.autoSkipOnError !== undefined ? !!raw.autoSkipOnError : true;
   const autoRemoveFailedGroup = raw.autoRemoveFailedGroup !== undefined ? !!raw.autoRemoveFailedGroup : true;
+  const autoJoinGroup = !!raw.autoJoinGroup;
+  const autoJoinGroupRate = normalizeAutoJoinGroupRate(raw.autoJoinGroupRate, 30);
   const accountOrder = ['round_robin', 'sequential', 'parallel'].includes(raw.accountOrder) ? raw.accountOrder : 'sequential';
   const splitSharedGroups = !!raw.splitSharedGroups;
 
@@ -8988,6 +8991,8 @@ async function executeStartAllCampaign(raw, { preserveDraft = false } = {}) {
     humanBehavior,
     autoSkipOnError,
     autoRemoveFailedGroup,
+    autoJoinGroup,
+    autoJoinGroupRate,
     enableBreak,
     breakAfter,
     breakMinutes,
@@ -9165,6 +9170,9 @@ async function executeStartAllCampaign(raw, { preserveDraft = false } = {}) {
       humanBehavior: d.humanBehavior,
       autoSkipOnError: d.autoSkipOnError,
       autoRemoveFailedGroup: d.autoRemoveFailedGroup,
+      autoJoinGroup: d.autoJoinGroup,
+      autoJoinGroupRate: d.autoJoinGroupRate,
+      autoJoinedCount: 0,
       enableBreak: d.enableBreak,
       breakAfter: d.breakAfter,
       breakMinutes: d.breakMinutes,
@@ -9212,6 +9220,9 @@ async function executeStartAllCampaign(raw, { preserveDraft = false } = {}) {
       humanBehavior: d.humanBehavior,
       autoSkipOnError: d.autoSkipOnError,
       autoRemoveFailedGroup: d.autoRemoveFailedGroup,
+      autoJoinGroup: d.autoJoinGroup,
+      autoJoinGroupRate: d.autoJoinGroupRate,
+      autoJoinedCount: 0,
       enableBreak: d.enableBreak,
       breakAfter: d.breakAfter,
       breakMinutes: d.breakMinutes,
@@ -11574,6 +11585,8 @@ function handleRuntimeMessage(m, sender, reply) {
       const enableBreak = rawD.enableBreak !== undefined ? !!rawD.enableBreak : true;
       const autoSkipOnError = rawD.autoSkipOnError !== undefined ? !!rawD.autoSkipOnError : true;
       const autoRemoveFailedGroup = rawD.autoRemoveFailedGroup !== undefined ? !!rawD.autoRemoveFailedGroup : true;
+      const autoJoinGroup = !!rawD.autoJoinGroup;
+      const autoJoinGroupRate = normalizeAutoJoinGroupRate(rawD.autoJoinGroupRate, 30);
       const d = {
         ...rawD,
         gap: gapMin,
@@ -11583,6 +11596,8 @@ function handleRuntimeMessage(m, sender, reply) {
         humanBehavior,
         autoSkipOnError,
         autoRemoveFailedGroup,
+        autoJoinGroup,
+        autoJoinGroupRate,
         enableBreak,
         breakAfter,
         breakMinutes,
@@ -11651,6 +11666,9 @@ function handleRuntimeMessage(m, sender, reply) {
         humanBehavior: d.humanBehavior,
         autoSkipOnError: d.autoSkipOnError,
         autoRemoveFailedGroup: d.autoRemoveFailedGroup,
+        autoJoinGroup: d.autoJoinGroup,
+        autoJoinGroupRate: d.autoJoinGroupRate,
+        autoJoinedCount: 0,
         enableBreak: d.enableBreak,
         breakAfter: d.breakAfter,
         breakMinutes: d.breakMinutes,
@@ -12302,6 +12320,10 @@ function handleRuntimeMessage(m, sender, reply) {
         c.jobs[c.index].status = status;
         c.jobs[c.index].note = String(m.note || '').slice(0, 500);
         c.jobs[c.index].doneAt = Date.now();
+        if (m.autoJoinedGroup) {
+          c.jobs[c.index].autoJoinedGroup = true;
+          c.autoJoinedCount = (c.autoJoinedCount || 0) + 1;
+        }
         if (m.postUrl) {
           c.jobs[c.index].postUrl = String(m.postUrl).trim();
           recordAccountPostedPostUrl(accountId, c.jobs[c.index].postUrl, {
@@ -12365,8 +12387,8 @@ function handleRuntimeMessage(m, sender, reply) {
           return {ok: true};
         }
 
-        // Tự động xóa group khỏi danh sách nếu không đăng được vì lý do thuộc về chính group
-        if (c.autoRemoveFailedGroup !== false && (status === 'skipped' || status === 'error' || status === 'unknown')) {
+        // Tự động xóa group khỏi danh sách nếu không đăng được vì lý do thuộc về chính group (trừ khi vừa tự động bấm Tham gia nhóm)
+        if (c.autoRemoveFailedGroup !== false && !m.autoJoinedGroup && (status === 'skipped' || status === 'error' || status === 'unknown')) {
           const failedGroupUrl = c.jobs?.[c.index]?.url || '';
           const groupCls = classifyGroupPostFailure({
             status,

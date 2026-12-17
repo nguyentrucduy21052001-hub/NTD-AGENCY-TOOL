@@ -6,7 +6,7 @@
  * 3. Quản lý Fanpage (fanpages.html)
  * 4. Quản lý danh sách nhóm (groups.html)
  */
-import { logoutAccount, checkCurrentLicense } from './license.js?v=20261217_1615';
+import { logoutAccount, checkCurrentLicense } from './license.js?v=20261217_1630';
 import { applyTheme, mountThemeToggle, getCurrentTheme } from './theme_toggle.js';
 import { initSyncModal } from './sync_helper.js';
 import { filterNotificationsByViewerAccess, normalizeNotificationOwner, isNotificationRelevantToOwnPosts, isNotificationWithinLast24Hours } from './fb_notifications_helper.js?v=20261216_2025';
@@ -21,7 +21,7 @@ import {
   resolveWorkspaceForPage,
   resolveWorkspaceForRole,
   getVisibleNavItems
-} from './workspace_nav.js?v=20261217_1615';
+} from './workspace_nav.js?v=20261217_1630';
 
 // 0. Khởi tạo Chế độ Ban đêm / Ban ngày & Nút chuyển đổi góc trên bên phải NGAY TỨC THÌ
 applyTheme(getCurrentTheme());

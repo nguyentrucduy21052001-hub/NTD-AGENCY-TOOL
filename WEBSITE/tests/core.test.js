@@ -145,3 +145,23 @@ test('RELOGIN helpers detect auth-expired notes and merge ACC ĐĂNG NHẬP LẠ
   assert.equal(resolved.changed, false);
   assert.equal(resolved.accounts[0].accountGroup, 'Đăng Bài');
 });
+
+test('auto-join group helpers clamp 10%-100% rate, compute quota, and enforce campaign quota', async () => {
+  const { normalizeAutoJoinGroupRate, computeAutoJoinQuota, shouldAllowAutoJoinOnJob } = await import('../core.js');
+  assert.equal(normalizeAutoJoinGroupRate(undefined), 30);
+  assert.equal(normalizeAutoJoinGroupRate(5), 10);
+  assert.equal(normalizeAutoJoinGroupRate(150), 100);
+  assert.equal(normalizeAutoJoinGroupRate(40), 40);
+
+  assert.equal(computeAutoJoinQuota(0, 50), 0);
+  assert.equal(computeAutoJoinQuota(20, 10), 2);
+  assert.equal(computeAutoJoinQuota(20, 30), 6);
+  assert.equal(computeAutoJoinQuota(20, 100), 20);
+  assert.equal(computeAutoJoinQuota(3, 10), 1);
+
+  assert.equal(shouldAllowAutoJoinOnJob({ autoJoinGroup: false, autoJoinGroupRate: 100, jobs: [{}, {}], autoJoinedCount: 0 }), false);
+  assert.equal(shouldAllowAutoJoinOnJob({ autoJoinGroup: true, autoJoinGroupRate: 50, jobs: [{}, {}], autoJoinedCount: 0 }), true);
+  assert.equal(shouldAllowAutoJoinOnJob({ autoJoinGroup: true, autoJoinGroupRate: 50, jobs: [{}, {}], autoJoinedCount: 1 }), false);
+  assert.equal(shouldAllowAutoJoinOnJob({ autoJoinGroup: true, autoJoinGroupRate: 100, jobs: [{}, {}], autoJoinedCount: 1 }), true);
+  assert.equal(shouldAllowAutoJoinOnJob({ autoJoinGroup: true, autoJoinGroupRate: 100, jobs: [{}, {}], autoJoinedCount: 2 }), false);
+});
