@@ -60,7 +60,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261217_1715';
+const WORKER_VERSION = '20261217_1725';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -5501,12 +5501,127 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
   const ageLimit = Number(maxPostAgeDays);
   const enforceAge = Number.isFinite(ageLimit) && ageLimit > 0;
   const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
   const nowDate = new Date(nowMs);
   const nowUtcDay = Date.UTC(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
   const MONTHS = {
     jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
     may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
     sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12
+  };
+
+  const normalizePostUrlAndKey = (rawHref) => {
+    try {
+      const raw = String(rawHref || '').trim();
+      if (!raw || raw === '#' || raw.startsWith('javascript:')) return null;
+      const u = new URL(raw, location.origin);
+      if (!/(?:^|\.)(?:facebook\.com|fb\.com)$/i.test(u.hostname)) return null;
+      const p = u.pathname || '';
+      if (/^\/(?:search|login|checkpoint|help|privacy|policies|marketplace|events|gaming|hashtag|friends|notifications|messages|bookmarks|settings)\b/i.test(p)) return null;
+      if (u.searchParams.has('comment_id') || u.searchParams.has('reply_comment_id')) return null;
+
+      const mGroup = p.match(/^\/groups\/([^/?#]+)\/(?:permalink|posts)\/([^/?#]+)/i);
+      if (mGroup) {
+        return {
+          postUrl: `https://www.facebook.com/groups/${mGroup[1]}/permalink/${mGroup[2]}/`,
+          postKey: `groups/${mGroup[1].toLowerCase()}/permalink/${mGroup[2].toLowerCase()}`
+        };
+      }
+      const mShare = p.match(/^\/share\/(?:p|v|r)\/([^/?#]+)/i);
+      if (mShare) {
+        return {
+          postUrl: `https://www.facebook.com${p.replace(/\/+$/, '')}/`,
+          postKey: `share/${mShare[1].toLowerCase()}`
+        };
+      }
+      const mReel = p.match(/^\/reel\/([^/?#]+)/i);
+      if (mReel) {
+        return {
+          postUrl: `https://www.facebook.com/reel/${mReel[1]}/`,
+          postKey: `reel/${mReel[1].toLowerCase()}`
+        };
+      }
+      const mUserPost = p.match(/^\/([^/?#]+)\/(?:posts|videos|photos)\/([^/?#]+)/i);
+      if (mUserPost && !['groups', 'share', 'watch', 'photo', 'story.php', 'permalink.php'].includes(mUserPost[1].toLowerCase())) {
+        return {
+          postUrl: `https://www.facebook.com/${mUserPost[1]}/posts/${mUserPost[2]}`,
+          postKey: `post/${mUserPost[1].toLowerCase()}/${mUserPost[2].toLowerCase()}`
+        };
+      }
+      const storyFbid = u.searchParams.get('story_fbid') || u.searchParams.get('multi_permalinks');
+      const pid = u.searchParams.get('id');
+      if (storyFbid && pid) {
+        const cleanStory = storyFbid.split(',')[0].trim();
+        return {
+          postUrl: `https://www.facebook.com/permalink.php?story_fbid=${encodeURIComponent(cleanStory)}&id=${encodeURIComponent(pid)}`,
+          postKey: `story/${pid.toLowerCase()}/${cleanStory.toLowerCase()}`
+        };
+      }
+      const fbid = u.searchParams.get('fbid') || u.searchParams.get('v');
+      if (fbid && /^\/(?:photo|watch)/i.test(p)) {
+        const isWatch = /^\/watch/i.test(p);
+        return {
+          postUrl: isWatch
+            ? `https://www.facebook.com/watch/?v=${encodeURIComponent(fbid)}`
+            : `https://www.facebook.com/photo/?fbid=${encodeURIComponent(fbid)}`,
+          postKey: `fbid/${fbid.toLowerCase()}`
+        };
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  // Trích xuất URL bài viết & creation_time (Unix epoch) trực tiếp từ cây React Fiber của Facebook (chạy trong world: MAIN)
+  const extractFromReactFiber = (domNode) => {
+    const out = { url: '', creationTime: 0, groupName: '' };
+    if (!domNode) return out;
+    const fiberKey = Object.keys(domNode).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+    if (!fiberKey) return out;
+
+    const visitedObjs = new Set();
+    const scanObject = (obj, depth) => {
+      if (!obj || typeof obj !== 'object' || depth > 5 || visitedObjs.size > 220) return;
+      if (visitedObjs.has(obj)) return;
+      visitedObjs.add(obj);
+
+      if (typeof obj.creation_time === 'number' && obj.creation_time > 1400000000 && obj.creation_time <= nowSec + 86400) {
+        if (!out.creationTime || obj.creation_time > out.creationTime) out.creationTime = obj.creation_time;
+      } else if (typeof obj.publish_time === 'number' && obj.publish_time > 1400000000 && obj.publish_time <= nowSec + 86400) {
+        if (!out.creationTime || obj.publish_time > out.creationTime) out.creationTime = obj.publish_time;
+      }
+
+      for (const urlField of ['wwwURL', 'permalink_url', 'url', 'href']) {
+        if (!out.url && typeof obj[urlField] === 'string' && obj[urlField].includes('facebook.com')) {
+          const parsed = normalizePostUrlAndKey(obj[urlField]);
+          if (parsed) out.url = parsed.postUrl;
+        }
+      }
+
+      if (!out.groupName && obj.to && typeof obj.to.name === 'string' && obj.to.name.length >= 2 && obj.to.name.length <= 120) {
+        out.groupName = obj.to.name;
+      }
+
+      if (out.url && out.creationTime) return;
+      const keys = Object.keys(obj);
+      for (let i = 0; i < keys.length && i < 28; i++) {
+        const k = keys[i];
+        if (k === 'children' || k === '_owner' || k === 'stateNode' || k.startsWith('__')) continue;
+        const v = obj[k];
+        if (v && typeof v === 'object') scanObject(v, depth + 1);
+        if (out.url && out.creationTime) return;
+      }
+    };
+
+    let cur = domNode[fiberKey];
+    let steps = 0;
+    while (cur && steps < 30 && !(out.url && out.creationTime)) {
+      if (cur.memoizedProps) scanObject(cur.memoizedProps, 0);
+      cur = cur.return;
+      steps++;
+    }
+    return out;
   };
 
   const parseAgeDays = (rawLabel) => {
@@ -5550,6 +5665,14 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
     return null;
   };
 
+  const formatCreationTimeLabel = (epochSec) => {
+    const diffSec = Math.max(0, nowSec - epochSec);
+    if (diffSec < 3600) return `${Math.max(1, Math.round(diffSec / 60))} phút trước`;
+    if (diffSec < 86400) return `${Math.round(diffSec / 3600)} giờ trước`;
+    const d = new Date(epochSec * 1000);
+    return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+  };
+
   const getCleanVisibleLinkText = (el) => {
     if (!el) return '';
     try {
@@ -5560,7 +5683,7 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
         const parent = node.parentElement;
         if (parent) {
           const st = window.getComputedStyle(parent);
-          if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0' || parseFloat(st.fontSize) === 0) continue;
+          if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0' || parseFloat(st.fontSize) === 0 || st.position === 'absolute') continue;
           const r = parent.getBoundingClientRect();
           if (r.width === 0 && r.height === 0) continue;
         }
@@ -5572,7 +5695,11 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
     }
   };
 
-  const extractArticleTimestamp = (art, links) => {
+  const extractArticleTimestamp = (art, links, fiberEpochSec) => {
+    if (fiberEpochSec > 0) {
+      const ageDays = Math.max(0, (nowSec - fiberEpochSec) / 86400);
+      return { label: formatCreationTimeLabel(fiberEpochSec), ageDays };
+    }
     const candidates = [];
     for (const a of links) {
       const aria = String(a.getAttribute('aria-label') || '').trim();
@@ -5591,7 +5718,6 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
       const age = parseAgeDays(c);
       if (age !== null) return { label: c, ageDays: age };
     }
-    // Fallback: kiểm tra 3 dòng đầu của thẻ bài viết
     const headLines = String(art.innerText || '').split(/\r?\n/).slice(0, 6).map(x => x.trim()).filter(Boolean);
     for (const line of headLines) {
       const age = parseAgeDays(line);
@@ -5600,86 +5726,68 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
     return { label: '', ageDays: null };
   };
 
-  const normalizePostUrlAndKey = (rawHref) => {
-    try {
-      const u = new URL(rawHref, location.origin);
-      if (!/(?:^|\.)(?:facebook\.com|fb\.com)$/i.test(u.hostname)) return null;
-      const p = u.pathname || '';
-      if (/^\/(?:search|login|checkpoint|help|privacy|policies|marketplace|events|gaming|hashtag|watch\/?$)/i.test(p)) return null;
-      if (u.searchParams.has('comment_id') || u.searchParams.has('reply_comment_id')) return null;
-
-      const mGroup = p.match(/^\/groups\/([^/?#]+)\/(?:permalink|posts)\/([^/?#]+)/i);
-      if (mGroup) {
-        return {
-          postUrl: `https://www.facebook.com/groups/${mGroup[1]}/permalink/${mGroup[2]}/`,
-          postKey: `groups/${mGroup[1].toLowerCase()}/permalink/${mGroup[2].toLowerCase()}`
-        };
-      }
-      const mUserPost = p.match(/^\/([^/?#]+)\/(?:posts|videos|photos)\/([^/?#]+)/i);
-      if (mUserPost) {
-        return {
-          postUrl: `https://www.facebook.com/${mUserPost[1]}/posts/${mUserPost[2]}`,
-          postKey: `post/${mUserPost[1].toLowerCase()}/${mUserPost[2].toLowerCase()}`
-        };
-      }
-      const storyFbid = u.searchParams.get('story_fbid') || u.searchParams.get('multi_permalinks');
-      const pid = u.searchParams.get('id');
-      if (storyFbid && pid) {
-        const cleanStory = storyFbid.split(',')[0].trim();
-        return {
-          postUrl: `https://www.facebook.com/permalink.php?story_fbid=${encodeURIComponent(cleanStory)}&id=${encodeURIComponent(pid)}`,
-          postKey: `story/${pid.toLowerCase()}/${cleanStory.toLowerCase()}`
-        };
-      }
-      const fbid = u.searchParams.get('fbid');
-      if (fbid && /\/photo/i.test(p)) {
-        return {
-          postUrl: `https://www.facebook.com/photo/?fbid=${encodeURIComponent(fbid)}`,
-          postKey: `fbid/${fbid.toLowerCase()}`
-        };
-      }
-      return null;
-    } catch (_) {
-      return null;
+  let cards = [...document.querySelectorAll('[role="article"]')].filter(el => el.parentElement?.closest('[role="article"]') === null);
+  if (cards.length === 0) {
+    const feed = document.querySelector('[role="feed"]') || document.querySelector('[role="main"]');
+    if (feed) {
+      cards = [...feed.children].filter(el => String(el.innerText || '').trim().length >= 25);
     }
-  };
+  }
 
   const posts = [];
   const seenLocal = new Set();
-  const articles = [...document.querySelectorAll('[role="article"]')];
+  const stats = { totalCards: cards.length, excludedKw: 0, noKwMatch: 0, noLink: 0, tooOld: 0, duped: 0 };
 
-  for (const art of articles) {
+  for (const art of cards) {
     if (posts.length >= maxCount) break;
-    if (art.closest('[role="article"]') !== art) continue;
     const rawText = String(art.innerText || art.textContent || '').replace(/\s+/g, ' ').trim();
     if (!rawText || rawText.length < 15) continue;
 
     const normText = norm(rawText);
-    if (exclNorms.some(b => normText.includes(b))) continue;
-    if (inclNorms.length > 0 && !inclNorms.some(k => normText.includes(k))) continue;
+    if (exclNorms.some(b => normText.includes(b))) { stats.excludedKw++; continue; }
+    if (inclNorms.length > 0 && !inclNorms.some(k => normText.includes(k))) { stats.noKwMatch++; continue; }
 
-    let matchedLink = null;
-    let groupName = '';
-    const links = [...art.querySelectorAll('a[href]')];
+    // Kích hoạt hydrate lazy href trên các thẻ link đầu bài viết của Facebook
+    const links = [...art.querySelectorAll('a[href], a[role="link"]')];
+    for (let li = 0; li < Math.min(links.length, 8); li++) {
+      const hrefNow = links[li].getAttribute('href') || '';
+      if (!hrefNow || hrefNow === '#') {
+        try {
+          links[li].dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+          links[li].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+          links[li].dispatchEvent(new FocusEvent('focus', { bubbles: false }));
+        } catch (_) {}
+      }
+    }
+
+    const fiberInfo = extractFromReactFiber(art);
+    let matchedLink = fiberInfo.url ? normalizePostUrlAndKey(fiberInfo.url) : null;
+    let groupName = fiberInfo.groupName || '';
+
     for (const a of links) {
       const href = a.getAttribute('href') || '';
-      if (!href) continue;
       if (!groupName && /\/groups\/[^/?#]+\/?(?:\?|$)/i.test(href)) {
         const gTxt = String(a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim();
         if (gTxt && gTxt.length >= 2 && gTxt.length <= 120) groupName = gTxt;
       }
-      if (!matchedLink) {
+      if (!matchedLink && href && href !== '#') {
         const parsed = normalizePostUrlAndKey(href);
         if (parsed) matchedLink = parsed;
       }
+      if (!matchedLink) {
+        const linkFiber = extractFromReactFiber(a);
+        if (linkFiber.url) matchedLink = normalizePostUrlAndKey(linkFiber.url);
+        if (!fiberInfo.creationTime && linkFiber.creationTime) fiberInfo.creationTime = linkFiber.creationTime;
+      }
     }
 
-    if (!matchedLink || !matchedLink.postKey) continue;
-    if (excludeSet.has(matchedLink.postKey) || seenLocal.has(matchedLink.postKey)) continue;
+    if (!matchedLink || !matchedLink.postKey) { stats.noLink++; continue; }
+    if (excludeSet.has(matchedLink.postKey) || seenLocal.has(matchedLink.postKey)) { stats.duped++; continue; }
 
-    const tsInfo = extractArticleTimestamp(art, links);
+    const tsInfo = extractArticleTimestamp(art, links, fiberInfo.creationTime);
     if (enforceAge) {
-      if (tsInfo.ageDays === null || tsInfo.ageDays > ageLimit) continue;
+      if (tsInfo.ageDays !== null && tsInfo.ageDays > ageLimit) { stats.tooOld++; continue; }
+      if (tsInfo.ageDays === null && /\b20(?:1\d|2[0-5])\b/.test(normText)) { stats.tooOld++; continue; }
     }
 
     seenLocal.add(matchedLink.postKey);
@@ -5702,6 +5810,7 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
 
   return {
     posts,
+    stats,
     scrollHeight: document.body?.scrollHeight || 0
   };
 }
@@ -5880,6 +5989,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
           let foundPosts = [];
           const mergedByKey = new Map();
           let fallbackScanUrl = '';
+          let lastSearchDiag = null;
 
           if (config.mode === 'keyword_search') {
             const includeKwList = parseKeywordList(config.searchKeywords);
@@ -5927,11 +6037,13 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
               for (let scrollStep = 0; scrollStep < 8 && mergedByKey.size < config.postCountPerAccount && !postCommentStop; scrollStep++) {
                 const extRes = await chrome.scripting.executeScript({
                   target: { tabId: postCommentCurrentTabId },
+                  world: 'MAIN',
                   func: extractSearchPostsDomScript,
                   args: [config.postCountPerAccount, excludeKeys, includeKwList, excludeKwList, qStr, config.maxPostAgeDays]
                 }).catch(() => []);
 
                 const batch = extRes?.[0]?.result?.posts || [];
+                if (extRes?.[0]?.result?.stats) lastSearchDiag = extRes[0].result.stats;
                 const curScrollH = Number(extRes?.[0]?.result?.scrollHeight) || 0;
                 for (const p of batch) {
                   if (p?.postKey && !mergedByKey.has(p.postKey) && mergedByKey.size < config.postCountPerAccount) {
@@ -6050,7 +6162,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
               commentText: '',
               status: 'skipped',
               note: config.mode === 'keyword_search'
-                ? 'Không tìm thấy bài viết công khai nào khớp từ khóa (hoặc các bài tìm được đã bị lọc loại trừ / đã CMT trước đó).'
+                ? (`Không tìm thấy bài viết công khai nào đạt điều kiện${lastSearchDiag ? ` (Thấy ${lastSearchDiag.totalCards} thẻ: ${lastSearchDiag.tooOld} quá hạn, ${lastSearchDiag.noLink} chưa có link, ${lastSearchDiag.duped} đã CMT, ${lastSearchDiag.excludedKw} bị loại trừ)` : ''}.`)
                 : 'Không tìm thấy bài viết nào trong Nhật ký hoạt động (hoặc nick chưa đăng bài trong nhóm / đã CMT hết).',
               at: Date.now()
             });

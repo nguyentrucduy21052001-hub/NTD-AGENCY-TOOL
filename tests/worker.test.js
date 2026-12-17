@@ -1481,3 +1481,92 @@ test('POST_COMMENT_START validates keyword_search mode requires searchKeywords a
   assert.equal(data.postCommentConfig.mode, 'keyword_search');
   assert.equal(data.postCommentConfig.searchKeywords, 'khai trương\nchuyển nhà');
 });
+
+test('extractSearchPostsDomScript extracts lazy href="#" posts via React Fiber URL/creation_time and filters old posts', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const start = workerSrc.indexOf('function extractSearchPostsDomScript(');
+  const end = workerSrc.indexOf('\nasync function startPostCommentCampaign(', start);
+  assert.ok(start > 0 && end > start);
+  const fnSrc = workerSrc.slice(start, end);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const makeCard = ({ text, href = '#', ariaLabel = '', fiber = null, heading = 'Quán Cà Phê Mới' }) => {
+    const link = {
+      getAttribute: (k) => (k === 'href' ? href : (k === 'aria-label' ? ariaLabel : '')),
+      innerText: ariaLabel,
+      textContent: ariaLabel,
+      dispatchEvent: () => {}
+    };
+    const card = {
+      innerText: text,
+      textContent: text,
+      parentElement: { closest: () => null },
+      querySelectorAll: (sel) => (sel.includes('a[') ? [link] : []),
+      querySelector: (sel) => (sel.includes('h2') ? { innerText: heading, textContent: heading } : null)
+    };
+    if (fiber) card.__reactFiber$test = fiber;
+    return card;
+  };
+
+  const recentFiberCard = makeCard({
+    text: 'Quán Cà Phê Mới\nSắp khai trương cơ sở mới tại Đà Nẵng, mời mọi người ghé ủng hộ!',
+    href: '#',
+    fiber: {
+      memoizedProps: {
+        story: {
+          wwwURL: 'https://www.facebook.com/quancafemoi/posts/pfbid012345',
+          creation_time: nowSec - 7200
+        }
+      },
+      return: null
+    }
+  });
+  const oldFiberCard = makeCard({
+    text: 'Shop Cũ\nKhai trương tuần trước cảm ơn quý khách đã ghé thăm!',
+    href: '#',
+    fiber: {
+      memoizedProps: {
+        story: {
+          wwwURL: 'https://www.facebook.com/shopcu/posts/pfbid099999',
+          creation_time: nowSec - 5 * 86400
+        }
+      },
+      return: null
+    }
+  });
+  const shareCard = makeCard({
+    text: 'Hội Chuyển Nhà\nMình mới chuyển nhà sang quận Sơn Trà, cần tư vấn dịch vụ.',
+    href: 'https://www.facebook.com/share/p/1XyZ98765/',
+    ariaLabel: 'Hôm qua lúc 10:00'
+  });
+
+  const ctx = {
+    location: { origin: 'https://www.facebook.com' },
+    URL,
+    Date,
+    Math,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    MouseEvent: class {},
+    FocusEvent: class {},
+    window: { getComputedStyle: () => ({ display: 'inline', visibility: 'visible', opacity: '1', fontSize: '13px', position: 'static' }) },
+    document: {
+      body: { scrollHeight: 2400 },
+      querySelectorAll: (sel) => (sel === '[role="article"]' ? [recentFiberCard, oldFiberCard, shareCard] : []),
+      querySelector: () => null
+    }
+  };
+  vm.runInNewContext(fnSrc, ctx);
+  const res = ctx.extractSearchPostsDomScript(10, [], ['khai trương', 'chuyển nhà'], ['viettel', 'fpt'], 'khai trương', 2);
+
+  assert.equal(res.posts.length, 2);
+  assert.equal(res.posts[0].postUrl, 'https://www.facebook.com/quancafemoi/posts/pfbid012345');
+  assert.equal(res.posts[0].postKey, 'post/quancafemoi/pfbid012345');
+  assert.equal(res.posts[1].postUrl, 'https://www.facebook.com/share/p/1XyZ98765/');
+  assert.equal(res.stats.tooOld, 1);
+});
