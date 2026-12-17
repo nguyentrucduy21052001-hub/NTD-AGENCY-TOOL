@@ -3,7 +3,7 @@
  * Tổng hợp tin nhắn Messenger & bình luận bài viết theo từng nick Facebook,
  * đồng bộ Zalo Bot và mở đúng phiên nick để trả lời chỉ bằng 1 bấm.
  */
-import { enforceLicenseGate } from './license.js?v=20261217_1705';
+import { enforceLicenseGate } from './license.js?v=20261217_1715';
 const activeLicenseInfo = await enforceLicenseGate();
 
 import {
@@ -26,7 +26,7 @@ import {
   isNotificationWithinLast24Hours,
   dedupeDailyNotifications,
   pruneExpiredNotifications
-} from './fb_notifications_helper.js?v=20261217_1705';
+} from './fb_notifications_helper.js?v=20261217_1715';
 
 const $ = id => document.getElementById(id);
 

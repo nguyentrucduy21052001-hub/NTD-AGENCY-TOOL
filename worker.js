@@ -60,7 +60,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261217_1705';
+const WORKER_VERSION = '20261217_1715';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -5493,11 +5493,112 @@ function enableRecentPostsFilterDomScript() {
   }
 }
 
-function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords = [], excludeKeywords = [], queryLabel = '') {
+function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords = [], excludeKeywords = [], queryLabel = '', maxPostAgeDays = 2) {
   const norm = (str) => String(str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/\s+/g, ' ').trim();
   const excludeSet = new Set(Array.isArray(excludeKeys) ? excludeKeys : []);
   const inclNorms = (Array.isArray(keywords) ? keywords : []).map(norm).filter(Boolean);
   const exclNorms = (Array.isArray(excludeKeywords) ? excludeKeywords : []).map(norm).filter(Boolean);
+  const ageLimit = Number(maxPostAgeDays);
+  const enforceAge = Number.isFinite(ageLimit) && ageLimit > 0;
+  const nowMs = Date.now();
+  const nowDate = new Date(nowMs);
+  const nowUtcDay = Date.UTC(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+  const MONTHS = {
+    jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+    may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
+    sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12
+  };
+
+  const parseAgeDays = (rawLabel) => {
+    const s = norm(rawLabel);
+    if (!s || s.length > 80) return null;
+    if (/(?:^|\b)(?:vua xong|just now|now|moi day)(?:\b|$)/i.test(s)) return 0;
+    if (/(?:^|\b)\d+\s*(?:giay|sec|secs|second|seconds|s)(?:\b|$)/i.test(s)) return 0;
+    if (/(?:^|\b)\d+\s*(?:phut|min|mins|minute|minutes|m)(?:\b|$)/i.test(s)) return 0;
+    const mHour = s.match(/(?:^|\b)(\d+)\s*(?:gio|tieng|hr|hrs|hour|hours|h)(?:\b|$)/i);
+    if (mHour) return Number(mHour[1]) / 24;
+    if (/(?:^|\b)(?:hom nay|today)(?:\b|$)/i.test(s)) return 0;
+    if (/(?:^|\b)(?:hom qua|yesterday)(?:\b|$)/i.test(s)) return 1;
+    const mDay = s.match(/(?:^|\b)(\d+)\s*(?:ngay|day|days|d)(?:\b|$)/i);
+    if (mDay) return Number(mDay[1]);
+    const mWeek = s.match(/(?:^|\b)(\d+)\s*(?:tuan|week|weeks|w)(?:\b|$)/i);
+    if (mWeek) return Number(mWeek[1]) * 7;
+    const mMonthRel = s.match(/(?:^|\b)(\d+)\s*(?:thang|month|months|mo)(?:\b|$)/i);
+    if (mMonthRel && !/\d+\s*thang\s*\d+/.test(s)) return Number(mMonthRel[1]) * 30;
+    const mYearRel = s.match(/(?:^|\b)(\d+)\s*(?:nam|year|years|yr|yrs|y)(?:\b|$)/i);
+    if (mYearRel) return Number(mYearRel[1]) * 365;
+
+    const calDiff = (year, month1, day) => {
+      if (month1 < 1 || month1 > 12 || day < 1 || day > 31) return null;
+      let y = year || nowDate.getFullYear();
+      let targetUtcDay = Date.UTC(y, month1 - 1, day);
+      if (!year && targetUtcDay - nowUtcDay > 2 * 86400000) {
+        y -= 1;
+        targetUtcDay = Date.UTC(y, month1 - 1, day);
+      }
+      return Math.max(0, Math.round((nowUtcDay - targetUtcDay) / 86400000));
+    };
+
+    const mVi = s.match(/(\d{1,2})\s*thang\s*(\d{1,2})(?:\s*,?\s*(?:nam\s*)?(\d{4}))?/i);
+    if (mVi) return calDiff(mVi[3] ? Number(mVi[3]) : 0, Number(mVi[2]), Number(mVi[1]));
+    const mSlash = s.match(/(?:^|\b)(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\b|$)/);
+    if (mSlash) return calDiff(Number(mSlash[3]), Number(mSlash[2]), Number(mSlash[1]));
+    const mEn1 = s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:\s*,?\s*(\d{4}))?\b/i);
+    if (mEn1) return calDiff(mEn1[3] ? Number(mEn1[3]) : 0, MONTHS[mEn1[1].toLowerCase()], Number(mEn1[2]));
+    const mEn2 = s.match(/\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*,?\s*(\d{4}))?\b/i);
+    if (mEn2) return calDiff(mEn2[3] ? Number(mEn2[3]) : 0, MONTHS[mEn2[2].toLowerCase()], Number(mEn2[1]));
+    return null;
+  };
+
+  const getCleanVisibleLinkText = (el) => {
+    if (!el) return '';
+    try {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let out = '';
+      let node;
+      while ((node = walker.nextNode())) {
+        const parent = node.parentElement;
+        if (parent) {
+          const st = window.getComputedStyle(parent);
+          if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0' || parseFloat(st.fontSize) === 0) continue;
+          const r = parent.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) continue;
+        }
+        out += node.nodeValue || '';
+      }
+      return out.replace(/\s+/g, ' ').trim();
+    } catch (_) {
+      return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+  };
+
+  const extractArticleTimestamp = (art, links) => {
+    const candidates = [];
+    for (const a of links) {
+      const aria = String(a.getAttribute('aria-label') || '').trim();
+      const title = String(a.getAttribute('title') || '').trim();
+      if (aria) candidates.push(aria);
+      if (title) candidates.push(title);
+      const cleanTxt = getCleanVisibleLinkText(a);
+      if (cleanTxt && cleanTxt.length <= 45) candidates.push(cleanTxt);
+    }
+    const abbrs = [...art.querySelectorAll('abbr[title], span[aria-label]')];
+    for (const ab of abbrs) {
+      const t = String(ab.getAttribute('title') || ab.getAttribute('aria-label') || '').trim();
+      if (t && t.length <= 60) candidates.push(t);
+    }
+    for (const c of candidates) {
+      const age = parseAgeDays(c);
+      if (age !== null) return { label: c, ageDays: age };
+    }
+    // Fallback: kiểm tra 3 dòng đầu của thẻ bài viết
+    const headLines = String(art.innerText || '').split(/\r?\n/).slice(0, 6).map(x => x.trim()).filter(Boolean);
+    for (const line of headLines) {
+      const age = parseAgeDays(line);
+      if (age !== null) return { label: line, ageDays: age };
+    }
+    return { label: '', ageDays: null };
+  };
 
   const normalizePostUrlAndKey = (rawHref) => {
     try {
@@ -5575,6 +5676,12 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
 
     if (!matchedLink || !matchedLink.postKey) continue;
     if (excludeSet.has(matchedLink.postKey) || seenLocal.has(matchedLink.postKey)) continue;
+
+    const tsInfo = extractArticleTimestamp(art, links);
+    if (enforceAge) {
+      if (tsInfo.ageDays === null || tsInfo.ageDays > ageLimit) continue;
+    }
+
     seenLocal.add(matchedLink.postKey);
 
     if (!groupName) {
@@ -5588,6 +5695,7 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
       postKey: matchedLink.postKey,
       groupName,
       searchQuery: String(queryLabel || ''),
+      postTimeLabel: tsInfo.label || '',
       snippet: rawText.slice(0, 140)
     });
   }
@@ -5820,7 +5928,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                 const extRes = await chrome.scripting.executeScript({
                   target: { tabId: postCommentCurrentTabId },
                   func: extractSearchPostsDomScript,
-                  args: [config.postCountPerAccount, excludeKeys, includeKwList, excludeKwList, qStr]
+                  args: [config.postCountPerAccount, excludeKeys, includeKwList, excludeKwList, qStr, config.maxPostAgeDays]
                 }).catch(() => []);
 
                 const batch = extRes?.[0]?.result?.posts || [];
@@ -5997,6 +6105,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
               accountName: acc.name || 'Nick FB',
               groupName: post.groupName || '',
               searchQuery: post.searchQuery || '',
+              postTimeLabel: post.postTimeLabel || '',
               postUrl: post.postUrl,
               commentText: textToSend,
               status: res.status || 'error',

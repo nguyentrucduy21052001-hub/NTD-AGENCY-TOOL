@@ -1,14 +1,14 @@
 /**
  * NTD Agency – Auto Comment on Own Group Posts (comments.js)
  */
-import { enforceLicenseGate } from './license.js?v=20261217_1705';
+import { enforceLicenseGate } from './license.js?v=20261217_1715';
 await enforceLicenseGate();
 
 import {
   normalizePostCommentConfig,
   pickCommentTextForPost,
   buildKeywordSearchQueries
-} from './comments_helper.js?v=20261217_1705';
+} from './comments_helper.js?v=20261217_1715';
 
 const $ = id => document.getElementById(id);
 
@@ -180,6 +180,7 @@ function readConfigFromUI() {
     searchLocations: $('cmSearchLocations')?.value || '',
     excludeKeywords: $('cmExcludeKeywords')?.value || '',
     recentOnly: $('cmRecentOnlyCheck') ? Boolean($('cmRecentOnlyCheck').checked) : true,
+    maxPostAgeDays: $('cmMaxPostAgeDays') ? Number($('cmMaxPostAgeDays').value) : 2,
     dedupeAcrossAccounts: $('cmDedupeAcrossCheck') ? Boolean($('cmDedupeAcrossCheck').checked) : true
   });
 }
@@ -230,7 +231,7 @@ function renderLogs() {
     return `
       <div class="cm-log-item ${escapeHtml(st)}">
         <div class="cm-log-head">
-          <span>${escapeHtml(item.accountName || 'Nick FB')}${item.searchQuery ? ` · 🔍 ${escapeHtml(item.searchQuery)}` : ''}${item.groupName ? ` · 📌 ${escapeHtml(item.groupName)}` : ''}</span>
+          <span>${escapeHtml(item.accountName || 'Nick FB')}${item.searchQuery ? ` · 🔍 ${escapeHtml(item.searchQuery)}` : ''}${item.postTimeLabel ? ` · ⏱️ ${escapeHtml(item.postTimeLabel)}` : ''}${item.groupName ? ` · 📌 ${escapeHtml(item.groupName)}` : ''}</span>
           <span>${badge}</span>
         </div>
         ${item.commentText ? `<div class="cm-log-body">💬 "${escapeHtml(item.commentText)}"</div>` : ''}
@@ -273,6 +274,7 @@ async function init() {
     if ($('cmSearchLocations')) $('cmSearchLocations').value = cfg.searchLocations;
     if ($('cmExcludeKeywords')) $('cmExcludeKeywords').value = cfg.excludeKeywords;
     if ($('cmRecentOnlyCheck')) $('cmRecentOnlyCheck').checked = cfg.recentOnly;
+    if ($('cmMaxPostAgeDays')) $('cmMaxPostAgeDays').value = String(cfg.maxPostAgeDays);
     if ($('cmDedupeAcrossCheck')) $('cmDedupeAcrossCheck').checked = cfg.dedupeAcrossAccounts;
   }
   syncModeUI(currentMode);
@@ -289,7 +291,7 @@ async function init() {
       const ext = await window.chrome.runtime.sendToExtension({ type: 'GET_STATE', probe: true, timeoutMs: 2500 });
       if (ext?.ok) {
         if (Array.isArray(ext.accounts) && ext.accounts.length > 0) {
-          const { mergeAccountLists } = await import('./supabase.js?v=20261217_1705');
+          const { mergeAccountLists } = await import('./supabase.js?v=20261217_1715');
           allAccounts = mergeAccountLists(allAccounts, ext.accounts, false);
           renderGroupFilterOptions();
           renderAccountsList();
@@ -319,7 +321,7 @@ $('cmClearSelBtn')?.addEventListener('click', () => {
   renderAccountsList();
 });
 
-['cmCommentText', 'cmSampleMode', 'cmPostCountInput', 'cmGapMinInput', 'cmGapMaxInput', 'cmSkipDoneCheck', 'cmSearchKeywords', 'cmSearchLocations', 'cmExcludeKeywords', 'cmRecentOnlyCheck', 'cmDedupeAcrossCheck'].forEach(id => {
+['cmCommentText', 'cmSampleMode', 'cmPostCountInput', 'cmGapMinInput', 'cmGapMaxInput', 'cmSkipDoneCheck', 'cmSearchKeywords', 'cmSearchLocations', 'cmExcludeKeywords', 'cmRecentOnlyCheck', 'cmMaxPostAgeDays', 'cmDedupeAcrossCheck'].forEach(id => {
   const isText = ['cmCommentText', 'cmSearchKeywords', 'cmSearchLocations', 'cmExcludeKeywords'].includes(id);
   $(id)?.addEventListener(isText ? 'input' : 'change', () => {
     if (id === 'cmSearchKeywords' || id === 'cmSearchLocations') updateQueryPreviewHint();

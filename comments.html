@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#070b14">
   <title>CMT lại bài viết đã đăng – NTD Agency</title>
-  <script src="web_adapter.js?v=20261217_1705"></script>
+  <script src="web_adapter.js?v=20261217_1715"></script>
   <script>
     (function() {
       var t = localStorage.getItem('ntd_theme') || 'dark';
@@ -30,7 +30,7 @@
     })();
   </script>
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="sidebar.css?v=20261217_1705">
+  <link rel="stylesheet" href="sidebar.css?v=20261217_1715">
   <style>
     :root {
       --cm-bg: #f3f5fa;
@@ -478,15 +478,27 @@
               <input type="text" class="cm-input" id="cmExcludeKeywords" placeholder="VD: lắp wifi, viettel, vnpt, fpt, tuyển dụng">
             </div>
           </div>
-          <div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:4px">
-            <label class="cm-check-line" title="Tự động bật bộ lọc 'Bài viết gần đây' trên trang tìm kiếm Facebook để lấy bài mới đăng">
-              <input type="checkbox" id="cmRecentOnlyCheck" checked>
-              <span>🕒 Ưu tiên lọc "Bài viết gần đây"</span>
-            </label>
-            <label class="cm-check-line" title="Lưu lịch sử bài đã CMT chung giữa tất cả các nick để không 2 nick CMT trùng cùng 1 bài của khách">
-              <input type="checkbox" id="cmDedupeAcrossCheck" checked>
-              <span>🛡️ Chống CMT trùng giữa các nick</span>
-            </label>
+          <div class="cm-row-2">
+            <div class="cm-field">
+              <label for="cmMaxPostAgeDays">Chỉ lấy bài đăng gần nhất trong vòng:</label>
+              <select class="cm-select" id="cmMaxPostAgeDays">
+                <option value="1">🕒 Trong vòng 1 ngày (24 giờ)</option>
+                <option value="2" selected>🕒 Trong vòng 2 ngày gần nhất (Mặc định)</option>
+                <option value="3">🕒 Trong vòng 3 ngày gần nhất</option>
+                <option value="7">🕒 Trong vòng 7 ngày gần nhất</option>
+                <option value="0">🌐 Không giới hạn thời gian</option>
+              </select>
+            </div>
+            <div class="cm-field" style="display:flex;flex-direction:column;justify-content:flex-end">
+              <label class="cm-check-line" style="margin-top:0" title="Tự động bật bộ lọc 'Bài viết gần đây' trên trang tìm kiếm Facebook để lấy bài mới đăng">
+                <input type="checkbox" id="cmRecentOnlyCheck" checked>
+                <span>🕒 Ưu tiên lọc "Bài viết gần đây"</span>
+              </label>
+              <label class="cm-check-line" style="margin-top:6px" title="Lưu lịch sử bài đã CMT chung giữa tất cả các nick để không 2 nick CMT trùng cùng 1 bài của khách">
+                <input type="checkbox" id="cmDedupeAcrossCheck" checked>
+                <span>🛡️ Chống CMT trùng giữa các nick</span>
+              </label>
+            </div>
           </div>
           <div class="cm-hint" id="cmQueryPreviewHint">
             Hệ thống sẽ tìm trực tiếp trên Facebook Search Posts theo từng từ khóa, lọc bỏ bài chứa từ loại trừ và tự bình luận trên các bài công khai mở bình luận.
@@ -601,7 +613,7 @@
 
   <div class="cm-toast" id="cmToast"></div>
 
-  <script type="module" src="comments.js?v=20261217_1705"></script>
-  <script type="module" src="sidebar.js?v=20261217_1705"></script>
+  <script type="module" src="comments.js?v=20261217_1715"></script>
+  <script type="module" src="sidebar.js?v=20261217_1715"></script>
 </body>
 </html>

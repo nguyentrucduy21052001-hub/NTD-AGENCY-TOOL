@@ -190,12 +190,98 @@ export function pickCommentTextForPost(rawTemplate = '', multiSampleMode = 'spin
   return spinCommentText(chosen);
 }
 
+export function parseFacebookPostAgeDays(rawLabel = '', nowMs = Date.now()) {
+  const raw = String(rawLabel || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return null;
+  const s = normalizeVietnameseMatchText(raw);
+  if (!s) return null;
+
+  // 1. Vừa xong / vài giây / phút / giờ
+  if (/(?:^|\b)(?:vua xong|just now|now|moi day)(?:\b|$)/i.test(s)) return 0;
+  if (/(?:^|\b)\d+\s*(?:giay|sec|secs|second|seconds|s)(?:\b|$)/i.test(s)) return 0;
+  if (/(?:^|\b)\d+\s*(?:phut|min|mins|minute|minutes|m)(?:\b|$)/i.test(s)) return 0;
+  const mHour = s.match(/(?:^|\b)(\d+)\s*(?:gio|tieng|hr|hrs|hour|hours|h)(?:\b|$)/i);
+  if (mHour) return Number(mHour[1]) / 24;
+
+  // 2. Hôm nay / Hôm qua
+  if (/(?:^|\b)(?:hom nay|today)(?:\b|$)/i.test(s)) return 0;
+  if (/(?:^|\b)(?:hom qua|yesterday)(?:\b|$)/i.test(s)) return 1;
+
+  // 3. X ngày / X tuần / X tháng / X năm
+  const mDay = s.match(/(?:^|\b)(\d+)\s*(?:ngay|day|days|d)(?:\b|$)/i);
+  if (mDay) return Number(mDay[1]);
+  const mWeek = s.match(/(?:^|\b)(\d+)\s*(?:tuan|week|weeks|w)(?:\b|$)/i);
+  if (mWeek) return Number(mWeek[1]) * 7;
+  const mMonthRel = s.match(/(?:^|\b)(\d+)\s*(?:thang|month|months|mo)(?:\b|$)/i);
+  if (mMonthRel && !/\d+\s*thang\s*\d+/.test(s)) return Number(mMonthRel[1]) * 30;
+  const mYearRel = s.match(/(?:^|\b)(\d+)\s*(?:nam|year|years|yr|yrs|y)(?:\b|$)/i);
+  if (mYearRel) return Number(mYearRel[1]) * 365;
+
+  const nowDate = new Date(nowMs);
+  const nowUtcDay = Date.UTC(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+  const computeCalDiff = (year, month1, day) => {
+    if (month1 < 1 || month1 > 12 || day < 1 || day > 31) return null;
+    let y = year;
+    let targetUtcDay = Date.UTC(y, month1 - 1, day);
+    if (!year) {
+      y = nowDate.getFullYear();
+      targetUtcDay = Date.UTC(y, month1 - 1, day);
+      if (targetUtcDay - nowUtcDay > 2 * 86400000) {
+        y -= 1;
+        targetUtcDay = Date.UTC(y, month1 - 1, day);
+      }
+    }
+    return Math.max(0, Math.round((nowUtcDay - targetUtcDay) / 86400000));
+  };
+
+  // 4. Ngày tiếng Việt: "16 thang 12", "16 thang 12, 2026", "16 thang 12 luc 14:30"
+  const mViDate = s.match(/(\d{1,2})\s*thang\s*(\d{1,2})(?:\s*,?\s*(?:nam\s*)?(\d{4}))?/i);
+  if (mViDate) {
+    return computeCalDiff(mViDate[3] ? Number(mViDate[3]) : 0, Number(mViDate[2]), Number(mViDate[1]));
+  }
+
+  // 5. Ngày dạng DD/MM/YYYY hoặc DD-MM-YYYY
+  const mSlash = s.match(/(?:^|\b)(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\b|$)/);
+  if (mSlash) {
+    return computeCalDiff(Number(mSlash[3]), Number(mSlash[2]), Number(mSlash[1]));
+  }
+
+  // 6. Ngày tiếng Anh: "Dec 16", "December 15, 2026", "16 Dec"
+  const MONTHS = {
+    jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+    may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
+    sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12
+  };
+  const mEn1 = s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:\s*,?\s*(\d{4}))?\b/i);
+  if (mEn1) {
+    return computeCalDiff(mEn1[3] ? Number(mEn1[3]) : 0, MONTHS[mEn1[1].toLowerCase()], Number(mEn1[2]));
+  }
+  const mEn2 = s.match(/\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*,?\s*(\d{4}))?\b/i);
+  if (mEn2) {
+    return computeCalDiff(mEn2[3] ? Number(mEn2[3]) : 0, MONTHS[mEn2[2].toLowerCase()], Number(mEn2[1]));
+  }
+
+  return null;
+}
+
+export function isSearchPostWithinAgeDays(rawLabel = '', maxAgeDays = 2, nowMs = Date.now()) {
+  const limit = Number(maxAgeDays);
+  if (!Number.isFinite(limit) || limit <= 0) return true;
+  const ageDays = parseFacebookPostAgeDays(rawLabel, nowMs);
+  if (ageDays === null) return false;
+  return ageDays <= limit;
+}
+
 export function normalizePostCommentConfig(raw = {}) {
   const mode = raw.mode === 'keyword_search' ? 'keyword_search' : 'own_posts';
   const gapMinRaw = Math.max(5, Number(raw.gapMin) || 30);
   const gapMaxRaw = Math.max(gapMinRaw, Number(raw.gapMax) || Math.max(gapMinRaw, 60));
   const postCount = Math.min(200, Math.max(1, Number(raw.postCountPerAccount) || 10));
   const multiSampleMode = raw.multiSampleMode === 'per_line' ? 'per_line' : 'spintax_block';
+  const rawAge = raw.maxPostAgeDays === undefined || raw.maxPostAgeDays === null || raw.maxPostAgeDays === ''
+    ? 2
+    : Number(raw.maxPostAgeDays);
+  const maxPostAgeDays = Number.isFinite(rawAge) ? Math.max(0, Math.min(30, Math.round(rawAge))) : 2;
   return {
     mode,
     commentText: String(raw.commentText || '').trim(),
@@ -208,6 +294,7 @@ export function normalizePostCommentConfig(raw = {}) {
     searchLocations: String(raw.searchLocations || '').trim(),
     excludeKeywords: String(raw.excludeKeywords || '').trim(),
     recentOnly: raw.recentOnly !== undefined ? Boolean(raw.recentOnly) : true,
+    maxPostAgeDays,
     dedupeAcrossAccounts: raw.dedupeAcrossAccounts !== undefined ? Boolean(raw.dedupeAcrossAccounts) : true
   };
 }

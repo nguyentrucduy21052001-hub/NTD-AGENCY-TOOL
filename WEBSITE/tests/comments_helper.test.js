@@ -125,3 +125,32 @@ test('keyword_search helpers parse keywords, build nationwide/location queries, 
   assert.equal(kwCfg.recentOnly, true);
   assert.equal(kwCfg.dedupeAcrossAccounts, true);
 });
+
+test('parseFacebookPostAgeDays and isSearchPostWithinAgeDays enforce 2-day post age limit accurately', async () => {
+  const { parseFacebookPostAgeDays, isSearchPostWithinAgeDays } = await import('../comments_helper.js');
+  const nowMs = Date.UTC(2026, 11, 17, 10, 0, 0); // 17/12/2026
+
+  assert.equal(parseFacebookPostAgeDays('Vừa xong', nowMs), 0);
+  assert.equal(parseFacebookPostAgeDays('25 phút', nowMs), 0);
+  assert.equal(parseFacebookPostAgeDays('12 giờ', nowMs), 0.5);
+  assert.equal(parseFacebookPostAgeDays('Hôm qua lúc 18:30', nowMs), 1);
+  assert.equal(parseFacebookPostAgeDays('2 ngày', nowMs), 2);
+  assert.equal(parseFacebookPostAgeDays('3 ngày', nowMs), 3);
+  assert.equal(parseFacebookPostAgeDays('1 tuần', nowMs), 7);
+  assert.equal(parseFacebookPostAgeDays('16 tháng 12 lúc 09:00', nowMs), 1);
+  assert.equal(parseFacebookPostAgeDays('15 tháng 12', nowMs), 2);
+  assert.equal(parseFacebookPostAgeDays('14 tháng 12', nowMs), 3);
+  assert.equal(parseFacebookPostAgeDays('Dec 15 at 8:00 PM', nowMs), 2);
+  assert.equal(parseFacebookPostAgeDays('Dec 14', nowMs), 3);
+
+  assert.equal(isSearchPostWithinAgeDays('12 giờ', 2, nowMs), true);
+  assert.equal(isSearchPostWithinAgeDays('Hôm qua lúc 14:00', 2, nowMs), true);
+  assert.equal(isSearchPostWithinAgeDays('15 tháng 12', 2, nowMs), true);
+  assert.equal(isSearchPostWithinAgeDays('14 tháng 12', 2, nowMs), false);
+  assert.equal(isSearchPostWithinAgeDays('3 ngày', 2, nowMs), false);
+  assert.equal(isSearchPostWithinAgeDays('1 tuần', 2, nowMs), false);
+  assert.equal(isSearchPostWithinAgeDays('', 2, nowMs), false);
+  assert.equal(isSearchPostWithinAgeDays('1 tuần', 0, nowMs), true);
+
+  assert.equal(normalizePostCommentConfig({ mode: 'keyword_search' }).maxPostAgeDays, 2);
+});
