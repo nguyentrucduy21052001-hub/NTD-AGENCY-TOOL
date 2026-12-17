@@ -1,7 +1,7 @@
 /**
  * NTD Agency - Danh bạ Khách hàng Realtime Controller (contacts.js)
  */
-import { enforceLicenseGate } from './license.js?v=20261217_1645';
+import { enforceLicenseGate } from './license.js?v=20261217_1705';
 await enforceLicenseGate();
 
 import { downloadXlsx } from './maps_export.js';
@@ -18,7 +18,7 @@ import {
   supabaseListContactShares,
   supabaseSaveContactShare,
   supabaseListShareableWebappUsers
-} from './supabase.js?v=20261217_1645';
+} from './supabase.js?v=20261217_1705';
 import {
   CONTACTS_SHEET_ID,
   CONTACTS_SHEET_GID,
@@ -42,7 +42,7 @@ import {
   isSameOwnerAccount,
   getContactShareRecipients,
   isContactSharedWithUser
-} from './contacts_helper.js?v=20261217_1645';
+} from './contacts_helper.js?v=20261217_1705';
 
 const $ = id => document.getElementById(id);
 

@@ -64,3 +64,64 @@ test('normalizePostCommentConfig enforces sane postCount, gapMin/gapMax and defa
   assert.equal(cfg.gapMax, 20);
   assert.equal(cfg.multiSampleMode, 'spintax_block');
 });
+
+test('keyword_search helpers parse keywords, build nationwide/location queries, and filter posts accurately', async () => {
+  const {
+    parseKeywordList,
+    buildKeywordSearchQueries,
+    buildFacebookSearchPostsUrl,
+    matchesSearchPostFilters,
+    extractGroupPermalinkKey
+  } = await import('../comments_helper.js');
+
+  assert.deepEqual(parseKeywordList('khai trương\nchuyển nhà, Khai Trương; thuê mặt bằng'), ['khai trương', 'chuyển nhà', 'thuê mặt bằng']);
+  assert.deepEqual(buildKeywordSearchQueries('khai trương\nchuyển nhà', ''), ['khai trương', 'chuyển nhà']);
+  assert.deepEqual(
+    buildKeywordSearchQueries('khai trương\nchuyển nhà', 'Đà Nẵng, Gia Lai'),
+    ['khai trương Đà Nẵng', 'khai trương Gia Lai', 'chuyển nhà Đà Nẵng', 'chuyển nhà Gia Lai']
+  );
+  assert.equal(
+    buildFacebookSearchPostsUrl('khai trương Đà Nẵng'),
+    'https://www.facebook.com/search/posts/?q=khai%20tr%C6%B0%C6%A1ng%20%C4%90%C3%A0%20N%E1%BA%B5ng'
+  );
+
+  assert.equal(
+    matchesSearchPostFilters('Nhà em chuẩn bị khai trương quán cà phê tuần sau ở Hải Châu!', {
+      keywords: ['khai trương', 'chuyển nhà'],
+      excludeKeywords: ['lắp wifi', 'viettel', 'fpt']
+    }),
+    true
+  );
+  assert.equal(
+    matchesSearchPostFilters('Nhận lắp wifi FPT siêu tốc cho quán khai trương', {
+      keywords: ['khai trương', 'chuyển nhà'],
+      excludeKeywords: ['lắp wifi', 'viettel', 'fpt']
+    }),
+    false
+  );
+  assert.equal(
+    matchesSearchPostFilters('Bán áo thun giá rẻ toàn quốc', {
+      keywords: ['khai trương', 'chuyển nhà'],
+      excludeKeywords: []
+    }),
+    false
+  );
+
+  assert.equal(
+    extractGroupPermalinkKey('https://www.facebook.com/quancafeabc/posts/pfbid0123456789?ref=search'),
+    'post/quancafeabc/pfbid0123456789'
+  );
+
+  const kwCfg = normalizePostCommentConfig({
+    mode: 'keyword_search',
+    commentText: 'Chúc mừng khai trương!',
+    searchKeywords: 'khai trương\nchuyển nhà',
+    searchLocations: 'Đà Nẵng',
+    excludeKeywords: 'fpt, viettel',
+    recentOnly: true,
+    dedupeAcrossAccounts: true
+  });
+  assert.equal(kwCfg.mode, 'keyword_search');
+  assert.equal(kwCfg.recentOnly, true);
+  assert.equal(kwCfg.dedupeAcrossAccounts, true);
+});

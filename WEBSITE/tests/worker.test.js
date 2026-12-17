@@ -1450,3 +1450,34 @@ test('autoJoinGroup enforces 10%-100% quota per campaign and preserves pending-a
 
   await send('STOP_ALL');
 });
+
+test('POST_COMMENT_START validates keyword_search mode requires searchKeywords and starts cleanly when provided', async () => {
+  resetMockState();
+  data.accounts = [
+    { id: 'acc_kw', name: 'Nick Săn Bài', type: 'personal', cookies: 'c_user=1000123456; xs=valid_xs_cookie_value_123456' }
+  ];
+
+  const badRes = await send('POST_COMMENT_START', {
+    accountIds: ['acc_kw'],
+    config: { mode: 'keyword_search', commentText: 'Chúc mừng khai trương!', searchKeywords: '' }
+  });
+  assert.equal(badRes.ok, false);
+  assert.match(badRes.error, /từ khóa/i);
+
+  const okRes = await send('POST_COMMENT_START', {
+    accountIds: ['acc_kw'],
+    config: {
+      mode: 'keyword_search',
+      commentText: 'Chúc mừng khai trương!',
+      searchKeywords: 'khai trương\nchuyển nhà',
+      searchLocations: '',
+      excludeKeywords: 'lắp wifi, fpt',
+      postCountPerAccount: 5
+    }
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.started, true);
+  assert.equal(okRes.targetPostsTotal, 5);
+  assert.equal(data.postCommentConfig.mode, 'keyword_search');
+  assert.equal(data.postCommentConfig.searchKeywords, 'khai trương\nchuyển nhà');
+});

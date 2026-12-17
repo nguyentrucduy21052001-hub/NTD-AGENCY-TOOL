@@ -1,13 +1,14 @@
 /**
  * NTD Agency – Auto Comment on Own Group Posts (comments.js)
  */
-import { enforceLicenseGate } from './license.js?v=20261217_1645';
+import { enforceLicenseGate } from './license.js?v=20261217_1705';
 await enforceLicenseGate();
 
 import {
   normalizePostCommentConfig,
-  pickCommentTextForPost
-} from './comments_helper.js?v=20261217_1645';
+  pickCommentTextForPost,
+  buildKeywordSearchQueries
+} from './comments_helper.js?v=20261217_1705';
 
 const $ = id => document.getElementById(id);
 
@@ -15,6 +16,7 @@ let allAccounts = [];
 let accountGroupsList = [];
 let selectedIds = new Set();
 let logsList = [];
+let currentMode = 'own_posts';
 
 function escapeHtml(str) {
   return String(str || '')
@@ -129,14 +131,56 @@ function renderAccountsList() {
   updateSelectedBadge();
 }
 
+function syncModeUI(mode = currentMode) {
+  currentMode = mode === 'keyword_search' ? 'keyword_search' : 'own_posts';
+  const isKw = currentMode === 'keyword_search';
+  const ownBtn = $('cmModeOwnBtn');
+  const kwBtn = $('cmModeKeywordBtn');
+  if (ownBtn) {
+    ownBtn.classList.toggle('active', !isKw);
+    ownBtn.setAttribute('aria-selected', !isKw ? 'true' : 'false');
+  }
+  if (kwBtn) {
+    kwBtn.classList.toggle('active', isKw);
+    kwBtn.setAttribute('aria-selected', isKw ? 'true' : 'false');
+  }
+  const kwCard = $('cmKeywordCard');
+  if (kwCard) kwCard.hidden = !isKw;
+  if ($('cmStartBtn')) {
+    $('cmStartBtn').textContent = isKw
+      ? '🎯 Bắt đầu Săn bài & CMT theo từ khóa'
+      : '🚀 Bắt đầu CMT bài viết đã đăng';
+  }
+  updateQueryPreviewHint();
+}
+
+function updateQueryPreviewHint() {
+  const hint = $('cmQueryPreviewHint');
+  if (!hint) return;
+  const queries = buildKeywordSearchQueries($('cmSearchKeywords')?.value || '', $('cmSearchLocations')?.value || '');
+  if (!queries.length) {
+    hint.textContent = 'Nhập từ khóa mục tiêu (VD: khai trương, chuyển nhà, thuê mặt bằng). Để trống khu vực để quét phủ toàn quốc.';
+    return;
+  }
+  const preview = queries.slice(0, 4).map(q => `"${q}"`).join(', ');
+  const more = queries.length > 4 ? ` (+${queries.length - 4} truy vấn khác)` : '';
+  hint.textContent = `🔍 Sẽ tìm ${queries.length} truy vấn trên Facebook Search Posts: ${preview}${more}.`;
+}
+
 function readConfigFromUI() {
   return normalizePostCommentConfig({
+    mode: currentMode,
     commentText: $('cmCommentText')?.value || '',
     multiSampleMode: $('cmSampleMode')?.value || 'spintax_block',
     postCountPerAccount: $('cmPostCountInput')?.value || 10,
     gapMin: $('cmGapMinInput')?.value || 30,
     gapMax: $('cmGapMaxInput')?.value || 60,
-    skipAlreadyCommented: Boolean($('cmSkipDoneCheck')?.checked)
+    skipAlreadyCommented: Boolean($('cmSkipDoneCheck')?.checked),
+    searchKeywords: $('cmSearchKeywords')?.value || '',
+    searchLocations: $('cmSearchLocations')?.value || '',
+    excludeKeywords: $('cmExcludeKeywords')?.value || '',
+    recentOnly: $('cmRecentOnlyCheck') ? Boolean($('cmRecentOnlyCheck').checked) : true,
+    dedupeAcrossAccounts: $('cmDedupeAcrossCheck') ? Boolean($('cmDedupeAcrossCheck').checked) : true
   });
 }
 
@@ -186,7 +230,7 @@ function renderLogs() {
     return `
       <div class="cm-log-item ${escapeHtml(st)}">
         <div class="cm-log-head">
-          <span>${escapeHtml(item.accountName || 'Nick FB')}${item.groupName ? ` · 📌 ${escapeHtml(item.groupName)}` : ''}</span>
+          <span>${escapeHtml(item.accountName || 'Nick FB')}${item.searchQuery ? ` · 🔍 ${escapeHtml(item.searchQuery)}` : ''}${item.groupName ? ` · 📌 ${escapeHtml(item.groupName)}` : ''}</span>
           <span>${badge}</span>
         </div>
         ${item.commentText ? `<div class="cm-log-body">💬 "${escapeHtml(item.commentText)}"</div>` : ''}
@@ -218,13 +262,20 @@ async function init() {
 
   if (st.postCommentConfig) {
     const cfg = normalizePostCommentConfig(st.postCommentConfig);
+    currentMode = cfg.mode;
     if ($('cmCommentText')) $('cmCommentText').value = cfg.commentText;
     if ($('cmSampleMode')) $('cmSampleMode').value = cfg.multiSampleMode;
     if ($('cmPostCountInput')) $('cmPostCountInput').value = cfg.postCountPerAccount;
     if ($('cmGapMinInput')) $('cmGapMinInput').value = cfg.gapMin;
     if ($('cmGapMaxInput')) $('cmGapMaxInput').value = cfg.gapMax;
     if ($('cmSkipDoneCheck')) $('cmSkipDoneCheck').checked = cfg.skipAlreadyCommented;
+    if ($('cmSearchKeywords')) $('cmSearchKeywords').value = cfg.searchKeywords;
+    if ($('cmSearchLocations')) $('cmSearchLocations').value = cfg.searchLocations;
+    if ($('cmExcludeKeywords')) $('cmExcludeKeywords').value = cfg.excludeKeywords;
+    if ($('cmRecentOnlyCheck')) $('cmRecentOnlyCheck').checked = cfg.recentOnly;
+    if ($('cmDedupeAcrossCheck')) $('cmDedupeAcrossCheck').checked = cfg.dedupeAcrossAccounts;
   }
+  syncModeUI(currentMode);
 
   renderGroupFilterOptions();
   renderAccountsList();
@@ -238,7 +289,7 @@ async function init() {
       const ext = await window.chrome.runtime.sendToExtension({ type: 'GET_STATE', probe: true, timeoutMs: 2500 });
       if (ext?.ok) {
         if (Array.isArray(ext.accounts) && ext.accounts.length > 0) {
-          const { mergeAccountLists } = await import('./supabase.js?v=20261217_1645');
+          const { mergeAccountLists } = await import('./supabase.js?v=20261217_1705');
           allAccounts = mergeAccountLists(allAccounts, ext.accounts, false);
           renderGroupFilterOptions();
           renderAccountsList();
@@ -268,8 +319,31 @@ $('cmClearSelBtn')?.addEventListener('click', () => {
   renderAccountsList();
 });
 
-['cmCommentText', 'cmSampleMode', 'cmPostCountInput', 'cmGapMinInput', 'cmGapMaxInput', 'cmSkipDoneCheck'].forEach(id => {
-  $(id)?.addEventListener(id === 'cmCommentText' ? 'input' : 'change', saveConfigDebounced);
+['cmCommentText', 'cmSampleMode', 'cmPostCountInput', 'cmGapMinInput', 'cmGapMaxInput', 'cmSkipDoneCheck', 'cmSearchKeywords', 'cmSearchLocations', 'cmExcludeKeywords', 'cmRecentOnlyCheck', 'cmDedupeAcrossCheck'].forEach(id => {
+  const isText = ['cmCommentText', 'cmSearchKeywords', 'cmSearchLocations', 'cmExcludeKeywords'].includes(id);
+  $(id)?.addEventListener(isText ? 'input' : 'change', () => {
+    if (id === 'cmSearchKeywords' || id === 'cmSearchLocations') updateQueryPreviewHint();
+    saveConfigDebounced();
+  });
+});
+
+document.querySelectorAll('[data-cm-mode]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    syncModeUI(btn.getAttribute('data-cm-mode') || 'own_posts');
+    saveConfigDebounced();
+  });
+});
+
+$('cmKwPresetBtn')?.addEventListener('click', () => {
+  if ($('cmSearchKeywords')) {
+    $('cmSearchKeywords').value = 'khai trương\nchuyển nhà\nvề nhà mới\nthuê mặt bằng\nmới mở quán';
+  }
+  if ($('cmExcludeKeywords') && !$('cmExcludeKeywords').value.trim()) {
+    $('cmExcludeKeywords').value = 'lắp wifi, viettel, vnpt, fpt, tuyển dụng';
+  }
+  updateQueryPreviewHint();
+  saveConfigDebounced();
+  showToast('✨ Đã nạp bộ từ khóa mẫu Khai trương / Chuyển nhà!');
 });
 
 $('cmPreviewSpinBtn')?.addEventListener('click', () => {
@@ -296,6 +370,11 @@ $('cmStartBtn')?.addEventListener('click', async () => {
     return;
   }
   const config = readConfigFromUI();
+  if (config.mode === 'keyword_search' && !buildKeywordSearchQueries(config.searchKeywords, config.searchLocations).length) {
+    showToast('⚠️ Vui lòng nhập ít nhất 1 từ khóa mục tiêu để săn bài (VD: khai trương, chuyển nhà).');
+    $('cmSearchKeywords')?.focus();
+    return;
+  }
   if (!config.commentText) {
     showToast('⚠️ Vui lòng nhập nội dung bình luận.');
     $('cmCommentText')?.focus();

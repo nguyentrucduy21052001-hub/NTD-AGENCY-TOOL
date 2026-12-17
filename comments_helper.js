@@ -42,11 +42,90 @@ export function extractGroupPermalinkKey(url = '') {
     if (storyFbid && gid) {
       return `story/${gid.toLowerCase()}/${storyFbid.split(',')[0].trim().toLowerCase()}`;
     }
+    const mPost = p.match(/^\/([^/?#]+)\/(?:posts|videos|photos)\/([^/?#]+)/i);
+    if (mPost) {
+      return `post/${mPost[1].toLowerCase()}/${mPost[2].toLowerCase()}`;
+    }
+    const fbid = u.searchParams.get('fbid') || u.searchParams.get('v');
+    if (fbid) {
+      return `fbid/${fbid.toLowerCase()}`;
+    }
     const cleanPath = p.replace(/\/+$/, '').toLowerCase();
     return cleanPath ? `${u.origin.toLowerCase()}${cleanPath}` : '';
   } catch (_) {
     return '';
   }
+}
+
+export function normalizeVietnameseMatchText(text = '') {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function parseKeywordList(raw = '') {
+  const arr = Array.isArray(raw)
+    ? raw
+    : String(raw || '').split(/[\r\n,;]+/);
+  const out = [];
+  const seen = new Set();
+  for (const item of arr) {
+    const clean = String(item || '').replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    const key = normalizeVietnameseMatchText(clean);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function buildKeywordSearchQueries(keywordsRaw = '', locationsRaw = '') {
+  const keywords = parseKeywordList(keywordsRaw);
+  const locations = parseKeywordList(locationsRaw);
+  if (!keywords.length) return [];
+  if (!locations.length) return keywords;
+  const queries = [];
+  const seen = new Set();
+  for (const kw of keywords) {
+    for (const loc of locations) {
+      const q = `${kw} ${loc}`.replace(/\s+/g, ' ').trim();
+      const k = normalizeVietnameseMatchText(q);
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        queries.push(q);
+      }
+    }
+  }
+  return queries;
+}
+
+export function buildFacebookSearchPostsUrl(query = '') {
+  const q = String(query || '').trim();
+  if (!q) return 'https://www.facebook.com/search/posts/';
+  return `https://www.facebook.com/search/posts/?q=${encodeURIComponent(q)}`;
+}
+
+export function matchesSearchPostFilters(postText = '', { keywords = [], excludeKeywords = [] } = {}) {
+  const normText = normalizeVietnameseMatchText(postText);
+  if (!normText || normText.length < 4) return false;
+
+  const excl = parseKeywordList(excludeKeywords);
+  for (const bad of excl) {
+    const nb = normalizeVietnameseMatchText(bad);
+    if (nb && normText.includes(nb)) return false;
+  }
+
+  const incl = parseKeywordList(keywords);
+  if (!incl.length) return true;
+  return incl.some(kw => {
+    const nk = normalizeVietnameseMatchText(kw);
+    return nk && normText.includes(nk);
+  });
 }
 
 export function normalizeGroupPermalinkUrl(url = '') {
@@ -112,16 +191,23 @@ export function pickCommentTextForPost(rawTemplate = '', multiSampleMode = 'spin
 }
 
 export function normalizePostCommentConfig(raw = {}) {
+  const mode = raw.mode === 'keyword_search' ? 'keyword_search' : 'own_posts';
   const gapMinRaw = Math.max(5, Number(raw.gapMin) || 30);
   const gapMaxRaw = Math.max(gapMinRaw, Number(raw.gapMax) || Math.max(gapMinRaw, 60));
   const postCount = Math.min(200, Math.max(1, Number(raw.postCountPerAccount) || 10));
   const multiSampleMode = raw.multiSampleMode === 'per_line' ? 'per_line' : 'spintax_block';
   return {
+    mode,
     commentText: String(raw.commentText || '').trim(),
     postCountPerAccount: postCount,
     gapMin: gapMinRaw,
     gapMax: gapMaxRaw,
     multiSampleMode,
-    skipAlreadyCommented: Boolean(raw.skipAlreadyCommented)
+    skipAlreadyCommented: Boolean(raw.skipAlreadyCommented),
+    searchKeywords: String(raw.searchKeywords || '').trim(),
+    searchLocations: String(raw.searchLocations || '').trim(),
+    excludeKeywords: String(raw.excludeKeywords || '').trim(),
+    recentOnly: raw.recentOnly !== undefined ? Boolean(raw.recentOnly) : true,
+    dedupeAcrossAccounts: raw.dedupeAcrossAccounts !== undefined ? Boolean(raw.dedupeAcrossAccounts) : true
   };
 }

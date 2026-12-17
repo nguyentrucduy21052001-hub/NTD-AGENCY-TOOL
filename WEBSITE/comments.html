@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#070b14">
   <title>CMT lại bài viết đã đăng – NTD Agency</title>
-  <script src="web_adapter.js?v=20261217_1645"></script>
+  <script src="web_adapter.js?v=20261217_1705"></script>
   <script>
     (function() {
       var t = localStorage.getItem('ntd_theme') || 'dark';
@@ -30,7 +30,7 @@
     })();
   </script>
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="sidebar.css?v=20261217_1645">
+  <link rel="stylesheet" href="sidebar.css?v=20261217_1705">
   <style>
     :root {
       --cm-bg: #f3f5fa;
@@ -381,6 +381,57 @@
       z-index: 99999;
     }
     .cm-toast.show { opacity: 1; transform: translateY(0); }
+    .cm-mode-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .cm-mode-tab {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 11px 14px;
+      border-radius: 12px;
+      border: 1.5px solid var(--cm-border);
+      background: var(--cm-surface);
+      color: var(--cm-muted);
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all .15s ease;
+    }
+    .cm-mode-tab:hover {
+      border-color: rgba(56, 189, 248, 0.55);
+      color: var(--cm-text);
+    }
+    .cm-mode-tab.active {
+      border-color: #38bdf8;
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(37, 99, 235, 0.16));
+      color: var(--cm-text);
+      box-shadow: 0 4px 16px rgba(14, 165, 233, 0.16);
+    }
+    .cm-kw-card[hidden] { display: none !important; }
+    .cm-preset-btn {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      background: rgba(56, 189, 248, 0.12);
+      color: #38bdf8;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .cm-preset-btn:hover { background: rgba(56, 189, 248, 0.22); }
+    .cm-hint {
+      font-size: 11.5px;
+      color: var(--cm-muted);
+      margin-top: 5px;
+      line-height: 1.45;
+    }
   </style>
 </head>
 <body class="ntd-dark-theme">
@@ -389,16 +440,59 @@
       <div class="cm-title-wrap">
         <div class="cm-icon">💬</div>
         <div>
-          <h1>CMT lại bài viết đã đăng</h1>
-          <p class="cm-sub">Tự mở Nhật ký hoạt động → Bài viết trong nhóm → Xem từng bài và bình luận up bài theo số lượng đặt trước</p>
+          <h1 id="cmPageTitle">CMT bài viết Facebook</h1>
+          <p class="cm-sub" id="cmPageSub">CMT lại bài đã đăng để đẩy tương tác, hoặc tự động săn bài toàn quốc theo từ khóa (khai trương, chuyển nhà…)</p>
         </div>
       </div>
       <div class="cm-status-pill" id="cmGlobalStatusPill">Sẵn sàng</div>
     </div>
 
+    <div class="cm-mode-tabs" role="tablist" aria-label="Chế độ CMT bài viết">
+      <button type="button" class="cm-mode-tab active" id="cmModeOwnBtn" data-cm-mode="own_posts" role="tab" aria-selected="true">
+        📝 CMT lại bài đã đăng
+      </button>
+      <button type="button" class="cm-mode-tab" id="cmModeKeywordBtn" data-cm-mode="keyword_search" role="tab" aria-selected="false">
+        🎯 Săn bài theo từ khóa (Toàn quốc)
+      </button>
+    </div>
+
     <div class="cm-grid">
       <!-- Cột cấu hình -->
       <div>
+        <section class="cm-card cm-kw-card" id="cmKeywordCard" hidden>
+          <h2>
+            <span>🎯 Săn bài viết theo Từ khóa (Facebook Search Posts)</span>
+            <button type="button" class="cm-preset-btn" id="cmKwPresetBtn">+ Mẫu khai trương / chuyển nhà</button>
+          </h2>
+          <div class="cm-field">
+            <label for="cmSearchKeywords">Từ khóa mục tiêu (mỗi dòng 1 từ khóa hoặc ngăn bằng dấu phẩy):</label>
+            <textarea class="cm-textarea" id="cmSearchKeywords" style="min-height:84px" placeholder="VD:&#10;khai trương&#10;chuyển nhà&#10;về nhà mới&#10;thuê mặt bằng&#10;mới mở quán"></textarea>
+          </div>
+          <div class="cm-row-2">
+            <div class="cm-field">
+              <label for="cmSearchLocations">Khu vực / Tỉnh thành (để trống = Toàn quốc):</label>
+              <input type="text" class="cm-input" id="cmSearchLocations" placeholder="VD: Đà Nẵng, Gia Lai, Bình Dương">
+            </div>
+            <div class="cm-field">
+              <label for="cmExcludeKeywords">Từ khóa loại trừ (bỏ qua bài đối thủ/sale):</label>
+              <input type="text" class="cm-input" id="cmExcludeKeywords" placeholder="VD: lắp wifi, viettel, vnpt, fpt, tuyển dụng">
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:4px">
+            <label class="cm-check-line" title="Tự động bật bộ lọc 'Bài viết gần đây' trên trang tìm kiếm Facebook để lấy bài mới đăng">
+              <input type="checkbox" id="cmRecentOnlyCheck" checked>
+              <span>🕒 Ưu tiên lọc "Bài viết gần đây"</span>
+            </label>
+            <label class="cm-check-line" title="Lưu lịch sử bài đã CMT chung giữa tất cả các nick để không 2 nick CMT trùng cùng 1 bài của khách">
+              <input type="checkbox" id="cmDedupeAcrossCheck" checked>
+              <span>🛡️ Chống CMT trùng giữa các nick</span>
+            </label>
+          </div>
+          <div class="cm-hint" id="cmQueryPreviewHint">
+            Hệ thống sẽ tìm trực tiếp trên Facebook Search Posts theo từng từ khóa, lọc bỏ bài chứa từ loại trừ và tự bình luận trên các bài công khai mở bình luận.
+          </div>
+        </section>
+
         <section class="cm-card">
           <h2>
             <span>1. Chọn nick / Fanpage thực hiện</span>
@@ -507,7 +601,7 @@
 
   <div class="cm-toast" id="cmToast"></div>
 
-  <script type="module" src="comments.js?v=20261216_2025"></script>
-  <script type="module" src="sidebar.js?v=20261217_1645"></script>
+  <script type="module" src="comments.js?v=20261217_1705"></script>
+  <script type="module" src="sidebar.js?v=20261217_1705"></script>
 </body>
 </html>
