@@ -3,7 +3,7 @@
  * Tổng hợp tin nhắn Messenger & bình luận bài viết theo từng nick Facebook,
  * đồng bộ Zalo Bot và mở đúng phiên nick để trả lời chỉ bằng 1 bấm.
  */
-import { enforceLicenseGate } from './license.js?v=20261217_1645';
+import { enforceLicenseGate } from './license.js?v=20261217_1655';
 const activeLicenseInfo = await enforceLicenseGate();
 
 import {
@@ -26,7 +26,7 @@ import {
   isNotificationWithinLast24Hours,
   dedupeDailyNotifications,
   pruneExpiredNotifications
-} from './fb_notifications_helper.js?v=20261217_1645';
+} from './fb_notifications_helper.js?v=20261217_1655';
 
 const $ = id => document.getElementById(id);
 
@@ -328,6 +328,62 @@ function renderKPIs() {
   if ($('nfKpiComments')) $('nfKpiComments').textContent = cmts.length.toLocaleString('vi-VN');
   if ($('nfKpiCommentsSub')) $('nfKpiCommentsSub').textContent = `${cmts.filter(x => x.status !== 'handled').length} chưa xử lý`;
   if ($('nfKpiPhones')) $('nfKpiPhones').textContent = withPhone.length.toLocaleString('vi-VN');
+  syncKpiFilterActiveUI();
+}
+
+function syncKpiFilterActiveUI() {
+  const statusVal = $('nfStatusFilter')?.value || 'all';
+  const typeVal = ENABLE_FB_MESSENGER_SCAN ? ($('nfTypeFilter')?.value || 'all') : 'comment';
+  const phoneOnly = Boolean($('nfPhoneOnlyCheck')?.checked);
+
+  const setActive = (id, isActive) => {
+    const el = $(id);
+    if (!el) return;
+    el.classList.toggle('active', Boolean(isActive));
+    el.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+  };
+
+  setActive('nfKpiUnreadCard', statusVal === 'unread');
+  setActive('nfKpiMessagesCard', ENABLE_FB_MESSENGER_SCAN && typeVal === 'message');
+  setActive('nfKpiCommentsCard', ENABLE_FB_MESSENGER_SCAN
+    ? typeVal === 'comment'
+    : (statusVal === 'all' && !phoneOnly));
+  setActive('nfKpiPhonesCard', phoneOnly);
+}
+
+function handleKpiFilterClick(filterKind) {
+  const statusEl = $('nfStatusFilter');
+  const typeEl = $('nfTypeFilter');
+  const phoneEl = $('nfPhoneOnlyCheck');
+
+  if (filterKind === 'unread') {
+    const nextUnread = (statusEl?.value || 'all') !== 'unread';
+    if (statusEl) statusEl.value = nextUnread ? 'unread' : 'all';
+    if (nextUnread && phoneEl) phoneEl.checked = false;
+  } else if (filterKind === 'message') {
+    if (!ENABLE_FB_MESSENGER_SCAN) return;
+    const nextMsg = (typeEl?.value || 'all') !== 'message';
+    if (typeEl) typeEl.value = nextMsg ? 'message' : 'all';
+    if (nextMsg && statusEl) statusEl.value = 'all';
+    if (nextMsg && phoneEl) phoneEl.checked = false;
+  } else if (filterKind === 'comment') {
+    if (ENABLE_FB_MESSENGER_SCAN) {
+      const nextCmt = (typeEl?.value || 'all') !== 'comment';
+      if (typeEl) typeEl.value = nextCmt ? 'comment' : 'all';
+      if (nextCmt && statusEl) statusEl.value = 'all';
+      if (nextCmt && phoneEl) phoneEl.checked = false;
+    } else {
+      if (statusEl) statusEl.value = 'all';
+      if (phoneEl) phoneEl.checked = false;
+    }
+  } else if (filterKind === 'phone') {
+    const nextPhone = !Boolean(phoneEl?.checked);
+    if (phoneEl) phoneEl.checked = nextPhone;
+    if (nextPhone && statusEl) statusEl.value = 'all';
+  }
+
+  syncKpiFilterActiveUI();
+  renderList();
 }
 
 function renderAccountChips() {
@@ -890,7 +946,23 @@ $('nfPruneNoiseBtn')?.addEventListener('click', async () => {
 });
 
 ['nfSearchInput', 'nfTypeFilter', 'nfStatusFilter', 'nfPhoneOnlyCheck'].forEach(id => {
-  $(id)?.addEventListener(id === 'nfSearchInput' ? 'input' : 'change', renderList);
+  $(id)?.addEventListener(id === 'nfSearchInput' ? 'input' : 'change', () => {
+    syncKpiFilterActiveUI();
+    renderList();
+  });
+});
+document.querySelectorAll('.nf-kpi-card[data-kpi-filter]').forEach(card => {
+  const trigger = () => {
+    const kind = card.getAttribute('data-kpi-filter');
+    if (kind) handleKpiFilterClick(kind);
+  };
+  card.addEventListener('click', trigger);
+  card.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      trigger();
+    }
+  });
 });
 $('nfOwnPostsOnlyCheck')?.addEventListener('change', renderAll);
 $('nfLast24hCheck')?.addEventListener('change', renderAll);

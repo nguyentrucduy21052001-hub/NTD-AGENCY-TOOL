@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#070b14">
   <title>Thông báo Facebook – NTD Agency</title>
-  <script src="web_adapter.js?v=20261217_1645"></script>
+  <script src="web_adapter.js?v=20261217_1655"></script>
   <script>
     (function() {
       var t = localStorage.getItem('ntd_theme') || 'dark';
@@ -30,8 +30,8 @@
     })();
   </script>
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="sidebar.css?v=20261217_1645">
-  <link rel="stylesheet" href="notifications.css?v=20261217_1645">
+  <link rel="stylesheet" href="sidebar.css?v=20261217_1655">
+  <link rel="stylesheet" href="notifications.css?v=20261217_1655">
 </head>
 <body class="notif-page ntd-dark-theme">
   <main class="nf-main">
@@ -72,9 +72,9 @@
       </div>
     </section>
 
-    <!-- KPI Cards -->
+    <!-- KPI Cards (Click để lọc nhanh) -->
     <section class="nf-kpi-grid cols-3" id="nfKpiGrid">
-      <div class="nf-kpi-card">
+      <div class="nf-kpi-card nf-kpi-filter" id="nfKpiUnreadCard" data-kpi-filter="unread" role="button" tabindex="0" title="Bấm để lọc các mục Chưa xử lý (bấm lại để xem tất cả)">
         <div>
           <div class="nf-kpi-lbl">Chưa xử lý</div>
           <div class="nf-kpi-val" id="nfKpiUnread" style="color:#f87171">0</div>
@@ -82,7 +82,7 @@
         </div>
         <div class="nf-kpi-icon" style="background:rgba(239,68,68,0.16);color:#f87171">🔔</div>
       </div>
-      <div class="nf-kpi-card" id="nfKpiMessagesCard" hidden>
+      <div class="nf-kpi-card nf-kpi-filter" id="nfKpiMessagesCard" data-kpi-filter="message" role="button" tabindex="0" title="Bấm để lọc Tin nhắn Messenger" hidden>
         <div>
           <div class="nf-kpi-lbl">Tin nhắn Messenger</div>
           <div class="nf-kpi-val" id="nfKpiMessages" style="color:#38bdf8">0</div>
@@ -90,7 +90,7 @@
         </div>
         <div class="nf-kpi-icon" style="background:rgba(56,189,248,0.16);color:#38bdf8">💬</div>
       </div>
-      <div class="nf-kpi-card">
+      <div class="nf-kpi-card nf-kpi-filter" id="nfKpiCommentsCard" data-kpi-filter="comment" role="button" tabindex="0" title="Bấm để lọc Bình luận bài viết">
         <div>
           <div class="nf-kpi-lbl">Bình luận bài viết</div>
           <div class="nf-kpi-val" id="nfKpiComments" style="color:#fbbf24">0</div>
@@ -98,7 +98,7 @@
         </div>
         <div class="nf-kpi-icon" style="background:rgba(245,158,11,0.16);color:#fbbf24">💭</div>
       </div>
-      <div class="nf-kpi-card">
+      <div class="nf-kpi-card nf-kpi-filter" id="nfKpiPhonesCard" data-kpi-filter="phone" role="button" tabindex="0" title="Bấm để lọc các thông báo Có SĐT khách hàng">
         <div>
           <div class="nf-kpi-lbl">Có SĐT khách hàng</div>
           <div class="nf-kpi-val" id="nfKpiPhones" style="color:#10b981">0</div>
@@ -170,7 +170,7 @@
 
   <div class="nf-toast" id="nfToast"></div>
 
-  <script type="module" src="notifications.js?v=20261217_1645"></script>
-  <script type="module" src="sidebar.js?v=20261217_1645"></script>
+  <script type="module" src="notifications.js?v=20261217_1655"></script>
+  <script type="module" src="sidebar.js?v=20261217_1655"></script>
 </body>
 </html>
