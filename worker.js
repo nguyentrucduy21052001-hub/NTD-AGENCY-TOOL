@@ -5119,7 +5119,7 @@ function extractActivityLogGroupPostsDomScript(targetCount = 10, excludeKeys = [
   }
 }
 
-async function executeCommentOnPostDomScript(commentText = '') {
+async function executeCommentOnPostDomScript(commentText = '', targetCardDomId = '') {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const visible = el => {
     if (!el || !el.isConnected) return false;
@@ -5157,6 +5157,21 @@ async function executeCommentOnPostDomScript(commentText = '') {
     const isPlaceholderOnly = raw => !raw || (COMMENT_BOX_RE.test(raw) && !hasSnippet(raw));
 
     const findCommentTextbox = () => {
+      // Nếu đang CMT inline trên 1 thẻ bài viết cụ thể, CHỈ tìm ô nhập trong [role="dialog"] hoặc ĐÚNG thẻ bài viết đó (tuyệt đối không lấy nhầm ô của thẻ đầu trang!)
+      if (targetCardDomId) {
+        const dlg = document.querySelector('[role="dialog"]');
+        const scopedCard = document.querySelector(`[data-ntd-kw-card-id="${targetCardDomId}"]`);
+        const scopeRoots = [dlg, scopedCard].filter(Boolean);
+        for (const root of scopeRoots) {
+          const sBoxes = [...root.querySelectorAll('[role="textbox"][contenteditable="true"], [contenteditable="true"][role="textbox"]')].filter(visible);
+          const m = sBoxes.find(b => {
+            const meta = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('aria-placeholder') || ''} ${b.getAttribute('placeholder') || ''}`;
+            return !MAIN_COMPOSER_RE.test(meta) && COMMENT_BOX_RE.test(meta);
+          }) || sBoxes.find(b => !MAIN_COMPOSER_RE.test(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('aria-placeholder') || ''}`));
+          if (m) return m;
+        }
+        return null;
+      }
       const boxes = [...document.querySelectorAll('[role="textbox"][contenteditable="true"], [contenteditable="true"][role="textbox"]')].filter(visible);
       const matched = boxes.find(b => {
         const meta = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('aria-placeholder') || ''} ${b.getAttribute('placeholder') || ''}`;
@@ -6225,6 +6240,18 @@ async function openSearchPostCardCommentDomScript(cardDomId = '', maxPostAgeDays
       return { opened: false, rateLimited: true, note: 'Facebook giới hạn tính năng bình luận / Spam Rate Limit.' };
     }
 
+    // Đóng mọi hộp thoại cũ còn sót lại từ bài trước (tránh gõ nhầm vào bài trước!)
+    const staleDialogs = [...document.querySelectorAll('[role="dialog"]')];
+    for (const sd of staleDialogs) {
+      const cBtn = sd.querySelector('[aria-label="Đóng" i], [aria-label="Close" i]');
+      if (cBtn) { try { cBtn.click(); } catch (_) {} }
+    }
+    if (staleDialogs.length > 0) {
+      try { if (typeof KeyboardEvent !== 'undefined') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true })); } catch (_) {}
+      await sleep(450);
+    }
+    const dialogsBeforeClick = new Set([...document.querySelectorAll('[role="dialog"]')]);
+
     const card = cardDomId ? document.querySelector(`[data-ntd-kw-card-id="${cardDomId}"]`) : null;
     if (!card || !card.isConnected) {
       return { opened: false, note: 'Không còn thấy thẻ bài viết trên trang tìm kiếm.' };
@@ -6288,7 +6315,8 @@ async function openSearchPostCardCommentDomScript(cardDomId = '', maxPostAgeDays
     };
 
     for (let i = 0; i < 12; i++) {
-      const dlg = document.querySelector('[role="dialog"]');
+      const newDialogs = [...document.querySelectorAll('[role="dialog"]')].filter(d => !dialogsBeforeClick.has(d));
+      const dlg = newDialogs[newDialogs.length - 1] || null;
       if (dlg && hasCommentBox(dlg)) {
         const ageLimit = Number(maxPostAgeDays);
         if (Number.isFinite(ageLimit) && ageLimit > 0) {
@@ -6659,13 +6687,24 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                   const textToSend = pickCommentTextForPost(config.commentText, config.multiSampleMode, postIdxForAcc);
                   let finalPostUrl = post.postUrl || searchUrl;
                   let res = null;
-                  let tierAOpened = false;
+
+                  // Đánh dấu thẻ bài viết trên DOM đã xử lý ngay lập tức để các lượt cuộn sau không bao giờ bốc lại trùng bài
+                  if (post.cardDomId) {
+                    await chrome.scripting.executeScript({
+                      target: { tabId: postCommentCurrentTabId },
+                      func: (cid) => { const el = document.querySelector(`[data-ntd-kw-card-id="${cid}"]`); if (el) el.setAttribute('data-ntd-kw-done', '1'); },
+                      args: [post.cardDomId]
+                    }).catch(() => {});
+                  }
 
                   postCommentStatus.currentStep = `[${acc.name}] Đang CMT bài ${accAttempted}/${config.postCountPerAccount} (từ khóa "${qStr}")${post.groupName ? ` · ${post.groupName}` : ''}...`;
                   broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
 
-                  // Tier A: Bấm trực tiếp nút "Bình luận" ngay trên thẻ bài viết ở trang Search Posts
-                  if (post.canInlineComment && post.cardDomId) {
+                  // Ưu tiên 1 (CHÍNH XÁC 100%): Khi đã có link bài viết thật -> mở bài đó trong 1 tab tách biệt để CMT đúng bài (không bao giờ CMT nhầm sang bài trước!)
+                  if (post.postUrl) {
+                    res = await commentViaFallbackTab(post.postUrl, textToSend);
+                  } else if (post.canInlineComment && post.cardDomId) {
+                    // Ưu tiên 2 (Dự phòng khi Facebook ẩn link href="#"): mở hộp thoại/ô nhập ĐÚNG thẻ cardDomId trên trang tìm kiếm
                     const openResArr = await chrome.scripting.executeScript({
                       target: { tabId: postCommentCurrentTabId },
                       world: 'MAIN',
@@ -6688,12 +6727,11 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                     } else if (openRes.rateLimited) {
                       res = { status: 'blocked', rateLimited: true, note: openRes.note || 'Facebook giới hạn bình luận.' };
                     } else if (openRes.opened) {
-                      tierAOpened = true;
                       const execCmt = await chrome.scripting.executeScript({
                         target: { tabId: postCommentCurrentTabId },
                         world: 'MAIN',
                         func: executeCommentOnPostDomScript,
-                        args: [textToSend]
+                        args: [textToSend, post.cardDomId]
                       }).catch(() => []);
                       res = execCmt?.[0]?.result || { status: 'error', note: 'Không thực thi được kịch bản bình luận trực tiếp.' };
 
@@ -6701,22 +6739,8 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                         target: { tabId: postCommentCurrentTabId },
                         func: closeSearchPostDialogDomScript
                       }).catch(() => {});
-                      await sleepMs(450);
+                      await sleepMs(500);
                     }
-                  }
-
-                  // Đánh dấu thẻ bài viết trên DOM đã xử lý để các lượt cuộn sau không bao giờ bốc lại trùng bài
-                  if (post.cardDomId) {
-                    await chrome.scripting.executeScript({
-                      target: { tabId: postCommentCurrentTabId },
-                      func: (cid) => { const el = document.querySelector(`[data-ntd-kw-card-id="${cid}"]`); if (el) el.setAttribute('data-ntd-kw-done', '1'); },
-                      args: [post.cardDomId]
-                    }).catch(() => {});
-                  }
-
-                  // Tier B: CHỈ chạy dự phòng khi Tier A chưa mở được khung bình luận (tuyệt đối không chạy lại khi Tier A đã bấm gửi!)
-                  if (!tierAOpened && (!res || (!res.rateLimited && !res.authExpired)) && post.postUrl) {
-                    res = await commentViaFallbackTab(post.postUrl, textToSend);
                   }
 
                   if (!res) {

@@ -1644,7 +1644,11 @@ test('extractSearchPostsDomScript + openSearchPostCardCommentDomScript support d
     window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', fontSize: '13px', position: 'static' }) },
     document: {
       body: { scrollHeight: 1800, innerText: 'Kết quả tìm kiếm bài viết' },
-      querySelectorAll: (sel) => (sel === '[role="article"]' ? [card] : []),
+      querySelectorAll: (sel) => {
+        if (sel === '[role="article"]') return [card];
+        if (sel === '[role="dialog"]') return dialogOpen ? [dialogEl] : [];
+        return [];
+      },
       querySelector: (sel) => {
         if (sel.includes('data-ntd-kw-card-id') && attrs['data-ntd-kw-card-id']) return card;
         if (sel === '[role="dialog"]' && dialogOpen) return dialogEl;
