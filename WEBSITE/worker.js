@@ -5680,22 +5680,33 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
   };
 
   const parseAgeDays = (rawLabel) => {
-    const s = norm(rawLabel);
-    if (!s || s.length > 80) return null;
-    if (/(?:^|\b)(?:vua xong|just now|now|moi day)(?:\b|$)/i.test(s)) return 0;
-    if (/(?:^|\b)\d+\s*(?:giay|sec|secs|second|seconds|s)(?:\b|$)/i.test(s)) return 0;
-    if (/(?:^|\b)\d+\s*(?:phut|min|mins|minute|minutes|m)(?:\b|$)/i.test(s)) return 0;
-    const mHour = s.match(/(?:^|\b)(\d+)\s*(?:gio|tieng|hr|hrs|hour|hours|h)(?:\b|$)/i);
+    const rawNorm = norm(rawLabel);
+    if (!rawNorm || rawNorm.length > 70) return null;
+    // Strip leading/trailing punctuation, weekday prefixes, and trailing "luc HH:MM" / "at HH:MM"
+    const s = rawNorm
+      .replace(/^[\s·•|,\-–—]+|[\s·•|,\-–—]+$/g, '')
+      .replace(/^(?:thu\s+(?:hai|ba|tu|nam|sau|bay|[2-7])|chu\s+nhat|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)\s*,?\s*/i, '')
+      .replace(/\s*(?:luc|vao luc|at)\s+\d{1,2}[:h]\d{2}(?:\s*(?:am|pm|sa|ch))?\s*$/i, '')
+      .replace(/\s*\d{1,2}:\d{2}(?:\s*(?:am|pm|sa|ch))?\s*$/i, '')
+      .replace(/^[\s·•|,\-–—]+|[\s·•|,\-–—]+$/g, '')
+      .trim();
+    if (!s || s.length > 42) return null;
+
+    // Anchored pure-timestamp patterns ONLY (never match post body sentences like "Hôm nay khai trương!")
+    if (/^(?:vua xong|just now|now|moi day)$/i.test(s)) return 0;
+    if (/^\d+\s*(?:giay|sec|secs|second|seconds|s)(?:\s+(?:truoc|ago))?$/i.test(s)) return 0;
+    if (/^\d+\s*(?:phut|min|mins|minute|minutes|m)(?:\s+(?:truoc|ago))?$/i.test(s)) return 0;
+    const mHour = s.match(/^(\d+)\s*(?:gio|tieng|hr|hrs|hour|hours|h)(?:\s+(?:truoc|ago))?$/i);
     if (mHour) return Number(mHour[1]) / 24;
-    if (/(?:^|\b)(?:hom nay|today)(?:\b|$)/i.test(s)) return 0;
-    if (/(?:^|\b)(?:hom qua|yesterday)(?:\b|$)/i.test(s)) return 1;
-    const mDay = s.match(/(?:^|\b)(\d+)\s*(?:ngay|day|days|d)(?:\b|$)/i);
+    if (/^(?:hom nay|today)$/i.test(s)) return 0;
+    if (/^(?:hom qua|yesterday)$/i.test(s)) return 1;
+    const mDay = s.match(/^(\d+)\s*(?:ngay|day|days|d)(?:\s+(?:truoc|ago))?$/i);
     if (mDay) return Number(mDay[1]);
-    const mWeek = s.match(/(?:^|\b)(\d+)\s*(?:tuan|week|weeks|w)(?:\b|$)/i);
+    const mWeek = s.match(/^(\d+)\s*(?:tuan|week|weeks|w)(?:\s+(?:truoc|ago))?$/i);
     if (mWeek) return Number(mWeek[1]) * 7;
-    const mMonthRel = s.match(/(?:^|\b)(\d+)\s*(?:thang|month|months|mo)(?:\b|$)/i);
-    if (mMonthRel && !/\d+\s*thang\s*\d+/.test(s)) return Number(mMonthRel[1]) * 30;
-    const mYearRel = s.match(/(?:^|\b)(\d+)\s*(?:nam|year|years|yr|yrs|y)(?:\b|$)/i);
+    const mMonthRel = s.match(/^(\d+)\s*(?:thang|month|months|mo)(?:\s+(?:truoc|ago))?$/i);
+    if (mMonthRel) return Number(mMonthRel[1]) * 30;
+    const mYearRel = s.match(/^(\d+)\s*(?:nam|year|years|yr|yrs|y)(?:\s+(?:truoc|ago))?$/i);
     if (mYearRel) return Number(mYearRel[1]) * 365;
 
     const calDiff = (year, month1, day) => {
@@ -5709,13 +5720,13 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
       return Math.max(0, Math.round((nowUtcDay - targetUtcDay) / 86400000));
     };
 
-    const mVi = s.match(/(\d{1,2})\s*thang\s*(\d{1,2})(?:\s*,?\s*(?:nam\s*)?(\d{4}))?/i);
+    const mVi = s.match(/^(?:ngay\s+)?(\d{1,2})\s*(?:thang|thg)\s*(\d{1,2})(?:\s*,?\s*(?:nam\s*)?(\d{4}))?$/i);
     if (mVi) return calDiff(mVi[3] ? Number(mVi[3]) : 0, Number(mVi[2]), Number(mVi[1]));
-    const mSlash = s.match(/(?:^|\b)(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\b|$)/);
-    if (mSlash) return calDiff(Number(mSlash[3]), Number(mSlash[2]), Number(mSlash[1]));
-    const mEn1 = s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:\s*,?\s*(\d{4}))?\b/i);
+    const mSlash = s.match(/^(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{4}))?$/);
+    if (mSlash) return calDiff(mSlash[3] ? Number(mSlash[3]) : 0, Number(mSlash[2]), Number(mSlash[1]));
+    const mEn1 = s.match(/^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:\s*,?\s*(\d{4}))?$/i);
     if (mEn1) return calDiff(mEn1[3] ? Number(mEn1[3]) : 0, MONTHS[mEn1[1].toLowerCase()], Number(mEn1[2]));
-    const mEn2 = s.match(/\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*,?\s*(\d{4}))?\b/i);
+    const mEn2 = s.match(/^(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*,?\s*(\d{4}))?$/i);
     if (mEn2) return calDiff(mEn2[3] ? Number(mEn2[3]) : 0, MONTHS[mEn2[2].toLowerCase()], Number(mEn2[1]));
     return null;
   };
@@ -5731,20 +5742,42 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
   const getCleanVisibleLinkText = (el) => {
     if (!el) return '';
     try {
+      const elRect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let out = '';
+      const pieces = [];
       let node;
+      let idx = 0;
       while ((node = walker.nextNode())) {
+        const val = node.nodeValue || '';
+        if (!val.trim()) continue;
         const parent = node.parentElement;
+        let top = 0;
+        let left = idx;
         if (parent) {
+          if (parent.getAttribute?.('aria-hidden') === 'true') continue;
           const st = window.getComputedStyle(parent);
-          if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0' || parseFloat(st.fontSize) === 0 || st.position === 'absolute') continue;
-          const r = parent.getBoundingClientRect();
-          if (r.width === 0 && r.height === 0) continue;
+          if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0 || parseFloat(st.fontSize) === 0 || st.position === 'absolute') continue;
+          const r = typeof parent.getBoundingClientRect === 'function' ? parent.getBoundingClientRect() : null;
+          if (r) {
+            if (r.width === 0 || r.height === 0) continue;
+            if (elRect && elRect.width > 0 && elRect.height > 0) {
+              if (r.right < elRect.left - 4 || r.left > elRect.right + 4 || r.bottom < elRect.top - 4 || r.top > elRect.bottom + 4) continue;
+            }
+            top = r.top;
+            left = r.left;
+          }
         }
-        out += node.nodeValue || '';
+        pieces.push({ top, left, idx: idx++, text: val });
       }
-      return out.replace(/\s+/g, ' ').trim();
+      if (pieces.length > 1) {
+        pieces.sort((a, b) => {
+          const rowDiff = Math.round(a.top / 8) - Math.round(b.top / 8);
+          if (rowDiff !== 0) return rowDiff;
+          if (Math.abs(a.left - b.left) > 0.5) return a.left - b.left;
+          return a.idx - b.idx;
+        });
+      }
+      return pieces.map(p => p.text).join('').replace(/\s+/g, ' ').trim();
     } catch (_) {
       return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
     }
@@ -5756,27 +5789,45 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
       return { label: formatCreationTimeLabel(fiberEpochSec), ageDays };
     }
     const candidates = [];
+    const pushCand = (str) => {
+      const t = String(str || '').replace(/\s+/g, ' ').trim();
+      if (!t || t.length > 75) return;
+      candidates.push(t);
+      // Tách thêm phần trước dấu "·" (VD: "6 tháng 12 lúc 18:00 · Công khai")
+      if (t.includes('·')) {
+        for (const seg of t.split('·')) {
+          const s = seg.trim();
+          if (s && s.length <= 60) candidates.push(s);
+        }
+      }
+    };
+
     for (const a of links) {
-      const aria = String(a.getAttribute('aria-label') || '').trim();
-      const title = String(a.getAttribute('title') || '').trim();
-      if (aria) candidates.push(aria);
-      if (title) candidates.push(title);
-      const cleanTxt = getCleanVisibleLinkText(a);
-      if (cleanTxt && cleanTxt.length <= 45) candidates.push(cleanTxt);
+      pushCand(a.getAttribute?.('aria-label'));
+      pushCand(a.getAttribute?.('title'));
+      pushCand(getCleanVisibleLinkText(a));
     }
-    const abbrs = [...(art.querySelectorAll?.('abbr[title], span[aria-label]') || [])];
+    const abbrs = [...(art.querySelectorAll?.('abbr[title], span[aria-label], span[id]') || [])].slice(0, 20);
     for (const ab of abbrs) {
-      const t = String(ab.getAttribute('title') || ab.getAttribute('aria-label') || '').trim();
-      if (t && t.length <= 60) candidates.push(t);
+      pushCand(ab.getAttribute?.('title'));
+      pushCand(ab.getAttribute?.('aria-label'));
+      if (ab.tagName === 'SPAN') {
+        const cleanSp = getCleanVisibleLinkText(ab);
+        if (cleanSp && cleanSp.length <= 45) pushCand(cleanSp);
+      }
     }
     for (const c of candidates) {
       const age = parseAgeDays(c);
       if (age !== null) return { label: c, ageDays: age };
     }
-    const headLines = String(art.innerText || '').split(/\r?\n/).slice(0, 6).map(x => x.trim()).filter(Boolean);
+    // Chỉ kiểm tra các dòng header thuần thời gian (anchored strict) trong 5 dòng đầu
+    const headLines = String(art.innerText || '').split(/\r?\n/).slice(0, 5).map(x => x.trim()).filter(Boolean);
     for (const line of headLines) {
-      const age = parseAgeDays(line);
-      if (age !== null) return { label: line, ageDays: age };
+      for (const seg of line.split('·')) {
+        const s = seg.trim();
+        const age = parseAgeDays(s);
+        if (age !== null) return { label: s, ageDays: age };
+      }
     }
     return { label: '', ageDays: null };
   };
@@ -5857,9 +5908,9 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
         const parsed = normalizePostUrlAndKey(href);
         if (parsed) matchedLink = parsed;
       }
-      if (!matchedLink) {
+      if (!matchedLink || !fiberInfo.creationTime) {
         const linkFiber = extractFromReactFiber(a);
-        if (linkFiber.url) matchedLink = normalizePostUrlAndKey(linkFiber.url);
+        if (!matchedLink && linkFiber.url) matchedLink = normalizePostUrlAndKey(linkFiber.url);
         if (!fiberInfo.creationTime && linkFiber.creationTime) fiberInfo.creationTime = linkFiber.creationTime;
       }
     }
@@ -5884,8 +5935,8 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
 
     const tsInfo = extractArticleTimestamp(art, links, fiberInfo.creationTime);
     if (enforceAge) {
-      if (tsInfo.ageDays !== null && tsInfo.ageDays > ageLimit) { stats.tooOld++; continue; }
-      if (tsInfo.ageDays === null && /\b20(?:1\d|2[0-5])\b/.test(normText)) { stats.tooOld++; continue; }
+      // Fail-closed: khi bật lọc theo ngày (mặc định 2 ngày), bắt buộc xác minh được tuổi bài <= ageLimit
+      if (tsInfo.ageDays === null || tsInfo.ageDays > ageLimit) { stats.tooOld++; continue; }
     }
 
     seenLocal.add(postKey);
@@ -5915,7 +5966,7 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
   };
 }
 
-async function openSearchPostCardCommentDomScript(cardDomId = '') {
+async function openSearchPostCardCommentDomScript(cardDomId = '', maxPostAgeDays = 2) {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const visible = el => {
     if (!el || !el.isConnected) return false;
@@ -6003,6 +6054,44 @@ async function openSearchPostCardCommentDomScript(cardDomId = '') {
     for (let i = 0; i < 12; i++) {
       const dlg = document.querySelector('[role="dialog"]');
       if (dlg && hasCommentBox(dlg)) {
+        const ageLimit = Number(maxPostAgeDays);
+        if (Number.isFinite(ageLimit) && ageLimit > 0) {
+          const nowSec = Math.floor(Date.now() / 1000);
+          const scanFiberEpoch = (el) => {
+            if (!el) return 0;
+            const fk = Object.keys(el).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+            if (!fk) return 0;
+            const seen = new Set();
+            let best = 0;
+            const walk = (obj, d) => {
+              if (!obj || typeof obj !== 'object' || d > 5 || seen.size > 200) return;
+              if (seen.has(obj)) return;
+              seen.add(obj);
+              const ct = obj.creation_time || obj.publish_time;
+              if (typeof ct === 'number' && ct > 1400000000 && ct <= nowSec + 86400 && ct > best) best = ct;
+              const ks = Object.keys(obj);
+              for (let kIdx = 0; kIdx < ks.length && kIdx < 28; kIdx++) {
+                const k = ks[kIdx];
+                if (k === 'children' || k === '_owner' || k === 'stateNode' || k.startsWith('__')) continue;
+                if (obj[k] && typeof obj[k] === 'object') walk(obj[k], d + 1);
+              }
+            };
+            let cur = el[fk];
+            for (let s = 0; cur && s < 25 && !best; s++, cur = cur.return) {
+              if (cur.memoizedProps) walk(cur.memoizedProps, 0);
+            }
+            return best;
+          };
+          const dlgEpoch = scanFiberEpoch(dlg) || scanFiberEpoch(dlg.querySelector?.('[role="article"]'));
+          if (dlgEpoch > 0) {
+            const dlgAgeDays = Math.max(0, (nowSec - dlgEpoch) / 86400);
+            if (dlgAgeDays > ageLimit) {
+              const dObj = new Date(dlgEpoch * 1000);
+              const dLabel = `${String(dObj.getDate()).padStart(2, '0')}/${String(dObj.getMonth() + 1).padStart(2, '0')}/${dObj.getFullYear()}`;
+              return { opened: false, tooOld: true, postTimeLabel: dLabel, note: `Bỏ qua: Bài viết đã đăng từ ${dLabel} (quá ${ageLimit} ngày).`, resolvedPostUrl: pickDialogPostUrl(dlg) };
+            }
+          }
+        }
         return { opened: true, mode: 'dialog', resolvedPostUrl: pickDialogPostUrl(dlg) };
       }
       if (hasCommentBox(card)) {
@@ -6330,12 +6419,20 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                       target: { tabId: postCommentCurrentTabId },
                       world: 'MAIN',
                       func: openSearchPostCardCommentDomScript,
-                      args: [post.cardDomId]
+                      args: [post.cardDomId, config.maxPostAgeDays]
                     }).catch(() => []);
                     const openRes = openResArr?.[0]?.result || {};
                     if (openRes.resolvedPostUrl) finalPostUrl = openRes.resolvedPostUrl;
 
-                    if (openRes.authExpired) {
+                    if (openRes.tooOld) {
+                      await chrome.scripting.executeScript({
+                        target: { tabId: postCommentCurrentTabId },
+                        func: closeSearchPostDialogDomScript
+                      }).catch(() => {});
+                      await sleepMs(300);
+                      accAttempted = Math.max(0, accAttempted - 1);
+                      continue;
+                    } else if (openRes.authExpired) {
                       res = { status: 'error', authExpired: true, note: openRes.note || 'Phiên đăng nhập Facebook đã hết hạn.' };
                     } else if (openRes.rateLimited) {
                       res = { status: 'blocked', rateLimited: true, note: openRes.note || 'Facebook giới hạn bình luận.' };

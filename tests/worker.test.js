@@ -1665,3 +1665,91 @@ test('extractSearchPostsDomScript + openSearchPostCardCommentDomScript support d
   assert.equal(opened.mode, 'dialog');
   assert.equal(opened.resolvedPostUrl, 'https://www.facebook.com/spahoahong/posts/pfbid0777888');
 });
+
+test('extractSearchPostsDomScript strictly rejects old posts like "6 tháng 12 lúc 18:00" even when caption says "Hôm nay khai trương" and fails closed on unknown age', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const start = workerSrc.indexOf('function extractSearchPostsDomScript(');
+  const end = workerSrc.indexOf('\nasync function startPostCommentCampaign(', start);
+  assert.ok(start > 0 && end > start);
+  const fnSrc = workerSrc.slice(start, end);
+
+  const makeSimpleCard = ({ headerLines, bodyText, linkAria = '' }) => {
+    const fullText = `${headerLines}\n${bodyText}`;
+    const btn = {
+      isConnected: true,
+      innerText: 'Bình luận',
+      textContent: 'Bình luận',
+      getAttribute: (k) => (k === 'aria-label' ? 'Bình luận' : ''),
+      getBoundingClientRect: () => ({ width: 80, height: 32 })
+    };
+    const link = {
+      getAttribute: (k) => (k === 'href' ? '#' : (k === 'aria-label' ? linkAria : '')),
+      innerText: linkAria,
+      textContent: linkAria,
+      dispatchEvent: () => {}
+    };
+    return {
+      isConnected: true,
+      innerText: fullText,
+      textContent: fullText,
+      parentElement: { closest: () => null },
+      getAttribute: () => '',
+      setAttribute: () => {},
+      querySelectorAll: (sel) => {
+        if (sel.includes('a[')) return [link];
+        if (sel.includes('button')) return [btn];
+        return [];
+      },
+      querySelector: () => null
+    };
+  };
+
+  // 1. Exact user bug: old post ("6 tháng 12 lúc 18:00") whose caption contains "Hôm nay khai trương"
+  const oldDec6Card = makeSimpleCard({
+    headerLines: 'Kính Mắt Anna\n6 tháng 12 lúc 18:00 · ',
+    bodyText: 'Hôm nay khai trương cơ sở mới giảm giá 50% toàn bộ gọng kính!',
+    linkAria: '6 tháng 12 lúc 18:00'
+  });
+
+  // 2. Unknown timestamp card whose caption says "Hôm nay khai trương" -> MUST fail-closed (rejected!)
+  const unknownAgeCard = makeSimpleCard({
+    headerLines: 'Shop Bí Ẩn',
+    bodyText: 'Hôm nay khai trương cửa hàng mới cực lớn, mời mọi người ghé chơi!',
+    linkAria: ''
+  });
+
+  // 3. Fresh post ("Hôm qua lúc 18:00") -> MUST be accepted!
+  const freshYesterdayCard = makeSimpleCard({
+    headerLines: 'Tiệm Bánh Mới\nHôm qua lúc 18:00 · ',
+    bodyText: 'Chính thức khai trương tiệm bánh tại Đà Nẵng!',
+    linkAria: 'Hôm qua lúc 18:00'
+  });
+
+  const ctx = {
+    location: { origin: 'https://www.facebook.com' },
+    URL,
+    Date,
+    Math,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    MouseEvent: class {},
+    FocusEvent: class {},
+    window: { getComputedStyle: () => ({ display: 'inline', visibility: 'visible', opacity: '1', fontSize: '13px', position: 'static' }) },
+    document: {
+      body: { scrollHeight: 2000 },
+      querySelectorAll: (sel) => (sel === '[role="article"]' ? [oldDec6Card, unknownAgeCard, freshYesterdayCard] : []),
+      querySelector: () => null
+    }
+  };
+  vm.runInNewContext(fnSrc, ctx);
+
+  const res = ctx.extractSearchPostsDomScript(10, [], ['khai trương'], ['viettel'], 'khai trương', 2);
+  assert.equal(res.posts.length, 1);
+  assert.match(res.posts[0].snippet, /Tiệm Bánh Mới/);
+  assert.equal(res.stats.tooOld, 2);
+});
