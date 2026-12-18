@@ -1764,31 +1764,20 @@ test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and 
   const fnSrc = workerSrc.slice(start, end);
 
   let recentChecked = false;
+  let recentClickCount = 0;
   let dropdownOpen = false;
+  let postsFromClickCount = 0;
   let publicSelected = false;
+  let publicClickCount = 0;
 
   const recentSwitch = {
     isConnected: true,
     get checked() { return recentChecked; },
-    getAttribute: (k) => (k === 'aria-checked' ? String(recentChecked) : ''),
+    getAttribute: (k) => (k === 'aria-checked' ? String(recentChecked) : (k === 'aria-label' ? 'Bài viết mới đây' : '')),
     getBoundingClientRect: () => ({ width: 40, height: 22 }),
     scrollIntoView: () => {},
     dispatchEvent: () => {},
-    click: () => { recentChecked = true; }
-  };
-  const recentRow = {
-    querySelectorAll: () => [recentSwitch],
-    parentElement: null
-  };
-  const recentLabel = {
-    isConnected: true,
-    innerText: 'Bài viết mới đây',
-    textContent: 'Bài viết mới đây',
-    parentElement: recentRow,
-    matches: () => false,
-    closest: () => null,
-    getAttribute: () => '',
-    getBoundingClientRect: () => ({ width: 120, height: 20 })
+    click: () => { recentClickCount++; recentChecked = !recentChecked; }
   };
 
   const postsFromBtn = {
@@ -1800,32 +1789,38 @@ test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and 
     getBoundingClientRect: () => ({ width: 120, height: 24 }),
     scrollIntoView: () => {},
     dispatchEvent: () => {},
-    click: () => { dropdownOpen = true; }
+    click: () => { postsFromClickCount++; dropdownOpen = !dropdownOpen; }
   };
 
   const publicOption = {
     isConnected: true,
     innerText: 'Bài viết công khai',
     textContent: 'Bài viết công khai',
-    closest: () => null,
+    closest: (sel) => (sel.includes('menuitem') ? publicOption : null),
     getAttribute: () => '',
     getBoundingClientRect: () => ({ width: 140, height: 28 }),
     scrollIntoView: () => {},
     dispatchEvent: () => {},
-    click: () => { publicSelected = true; dropdownOpen = false; }
+    click: () => { publicClickCount++; publicSelected = true; dropdownOpen = false; }
   };
 
   const ctx = {
     Promise,
     setTimeout: (fn) => { fn(); return 0; },
     MouseEvent: class {},
-    window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    window: {
+      getComputedStyle: (el) => ({
+        display: 'block',
+        visibility: 'visible',
+        opacity: el === recentSwitch ? '0' : '1'
+      })
+    },
     document: {
       body: {},
       querySelectorAll: (sel) => {
-        if (sel.includes('menuitem')) return dropdownOpen ? [publicOption] : [];
-        if (sel.includes('combobox')) return [postsFromBtn];
-        return [recentLabel];
+        if (sel.includes('input[type="checkbox"]') && !sel.includes('span')) return [recentSwitch];
+        if (sel.includes('combobox')) return dropdownOpen ? [postsFromBtn, publicOption] : [postsFromBtn];
+        return [recentSwitch, postsFromBtn];
       }
     }
   };
@@ -1836,5 +1831,8 @@ test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and 
   assert.equal(r.publicClicked, true);
   assert.equal(r.clicked, true);
   assert.equal(recentChecked, true);
+  assert.equal(recentClickCount, 1);
+  assert.equal(postsFromClickCount, 1);
+  assert.equal(publicClickCount, 1);
   assert.equal(publicSelected, true);
 });
