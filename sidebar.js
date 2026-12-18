@@ -6,7 +6,7 @@
  * 3. Quản lý Fanpage (fanpages.html)
  * 4. Quản lý danh sách nhóm (groups.html)
  */
-import { logoutAccount, checkCurrentLicense } from './license.js?v=20261217_1725';
+import { logoutAccount, checkCurrentLicense } from './license.js?v=20261218_1555';
 import { applyTheme, mountThemeToggle, getCurrentTheme } from './theme_toggle.js';
 import { initSyncModal } from './sync_helper.js';
 import { filterNotificationsByViewerAccess, normalizeNotificationOwner, isNotificationRelevantToOwnPosts, isNotificationWithinLast24Hours } from './fb_notifications_helper.js?v=20261216_2025';
@@ -21,7 +21,7 @@ import {
   resolveWorkspaceForPage,
   resolveWorkspaceForRole,
   getVisibleNavItems
-} from './workspace_nav.js?v=20261217_1725';
+} from './workspace_nav.js?v=20261218_1555';
 
 // 0. Khởi tạo Chế độ Ban đêm / Ban ngày & Nút chuyển đổi góc trên bên phải NGAY TỨC THÌ
 applyTheme(getCurrentTheme());
@@ -183,8 +183,8 @@ if (!activeLicense) {
         <span class="ntd-sb-item-badge" id="sbBadgePanel" style="display:none"></span>
       </a>
 
-      <!-- [Facebook] CMT bài viết đã đăng -->
-      <a href="${urlComments}" data-page="comments.html" data-nav-key="comments" data-workspace="facebook" class="ntd-sb-item ${activeKey === 'comments' ? 'active' : ''} ${isItemVisible('comments') ? '' : 'ntd-sb-hidden'}" id="sbItemComments" data-tooltip="CMT lại bài viết đã đăng" ${isItemVisible('comments') ? '' : 'hidden'} style="display:${isItemVisible('comments') ? 'flex' : 'none'}">
+      <!-- [Facebook] CMT bài viết đã đăng (ADMIN) -->
+      <a href="${urlComments}" data-page="comments.html" data-nav-key="comments" data-workspace="facebook" class="ntd-sb-item ${activeKey === 'comments' ? 'active' : ''} ${isItemVisible('comments') ? '' : 'ntd-sb-hidden'}" id="sbItemComments" data-tooltip="CMT bài viết (Chỉ dành cho Admin)" ${isItemVisible('comments') ? '' : 'hidden'} style="display:${isItemVisible('comments') ? 'flex' : 'none'}">
         <div class="ntd-sb-item-icon" style="color:#38bdf8">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
@@ -193,7 +193,7 @@ if (!activeLicense) {
         <div class="ntd-sb-item-content">
           <span class="ntd-sb-item-title">CMT bài viết</span>
         </div>
-        <span class="ntd-sb-item-badge" id="sbBadgeComments" style="display:none">Auto</span>
+        <span class="ntd-sb-item-badge" id="sbBadgeComments" style="background:#ea580c;color:#fff;display:inline-block;font-size:10px;padding:2px 6px;border-radius:4px;font-weight:700">Admin</span>
       </a>
 
       <!-- [Facebook] Quản lý tài khoản -->
@@ -841,7 +841,7 @@ if (!activeLicense) {
         }
       }
 
-      // Badge CMT bài viết
+      // Badge CMT bài viết (Chỉ dành cho Admin)
       const badgeComments = document.getElementById('sbBadgeComments');
       if (badgeComments) {
         if (data.postCommentStatus?.running) {
@@ -851,7 +851,11 @@ if (!activeLicense) {
           badgeComments.style.background = 'rgba(56, 189, 248, 0.2)';
           badgeComments.style.color = '#38bdf8';
         } else {
-          badgeComments.style.display = 'none';
+          badgeComments.textContent = 'Admin';
+          badgeComments.title = 'Tính năng chỉ dành riêng cho tài khoản Admin';
+          badgeComments.style.display = 'inline-block';
+          badgeComments.style.background = '#ea580c';
+          badgeComments.style.color = '#fff';
         }
       }
 

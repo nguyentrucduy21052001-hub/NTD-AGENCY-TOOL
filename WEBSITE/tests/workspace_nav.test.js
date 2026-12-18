@@ -63,6 +63,8 @@ test('getVisibleNavItems filters per workspace and keeps manage visible to admin
   assert.deepEqual(dataAdmin.systemKeys, ['settings', 'manage']);
 
   const fbMember = getVisibleNavItems('facebook', false);
+  assert.deepEqual(fbMember.primaryKeys, ['panel', 'accounts', 'warmup', 'fanpages', 'groups', 'notifications']);
+  assert.equal(fbMember.primaryKeys.includes('comments'), false);
   assert.deepEqual(fbMember.systemKeys, ['settings']);
 });
 
@@ -104,5 +106,7 @@ test('intern role (Thực tập sinh) exposes only allowed Facebook & Data items
   }
   assert.equal(canRoleAccessPage('member', 'zalo'), true);
   assert.equal(canRoleAccessPage('member', 'manage'), false);
+  assert.equal(canRoleAccessPage('member', 'comments'), false);
   assert.equal(canRoleAccessPage('admin', 'manage'), true);
+  assert.equal(canRoleAccessPage('admin', 'comments'), true);
 });

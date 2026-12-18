@@ -3,7 +3,7 @@
  * Quản lý tài khoản, phân quyền Admin/Member và cấu hình cơ sở dữ liệu Supabase.
  */
 
-import { checkCurrentLicense, getGoogleScriptUrl, setGoogleScriptUrl } from './license.js?v=20261217_1725';
+import { checkCurrentLicense, getGoogleScriptUrl, setGoogleScriptUrl } from './license.js?v=20261218_1555';
 import {
   getSupabaseConfig,
   setSupabaseConfig,

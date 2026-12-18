@@ -1480,6 +1480,40 @@ test('POST_COMMENT_START validates keyword_search mode requires searchKeywords a
   assert.equal(okRes.targetPostsTotal, 5);
   assert.equal(data.postCommentConfig.mode, 'keyword_search');
   assert.equal(data.postCommentConfig.searchKeywords, 'khai trương\nchuyển nhà');
+  await send('POST_COMMENT_STOP');
+});
+
+test('POST_COMMENT_START restricts execution to Admin role only and rejects member/intern accounts', async () => {
+  resetMockState();
+  const futureExpiry = new Date(Date.now() + 30 * 86400000).toISOString();
+
+  // Member bị chặn
+  data.license = { username: 'nhanvien_01', role: 'member', expiry: futureExpiry };
+  const memberRes = await send('POST_COMMENT_START', {
+    accountIds: ['acc1'],
+    config: { commentText: 'Up bài ạ', postCountPerAccount: 3 }
+  });
+  assert.equal(memberRes.ok, false);
+  assert.match(memberRes.error, /Admin/i);
+
+  // Intern bị chặn
+  data.license = { username: 'tts_01', role: 'intern', expiry: futureExpiry };
+  const internRes = await send('POST_COMMENT_START', {
+    accountIds: ['acc1'],
+    config: { commentText: 'Up bài ạ', postCountPerAccount: 3 }
+  });
+  assert.equal(internRes.ok, false);
+  assert.match(internRes.error, /Admin/i);
+
+  // Admin được phép chạy
+  data.license = { username: 'nguyentrucduy', role: 'admin', expiry: futureExpiry };
+  const adminRes = await send('POST_COMMENT_START', {
+    accountIds: ['acc1'],
+    config: { commentText: 'Up bài ạ', postCountPerAccount: 3 }
+  });
+  assert.equal(adminRes.ok, true);
+  assert.equal(adminRes.started, true);
+  await send('POST_COMMENT_STOP');
 });
 
 test('extractSearchPostsDomScript extracts lazy href="#" posts via React Fiber URL/creation_time and filters old posts', async () => {

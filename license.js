@@ -1,7 +1,7 @@
 // ─── license.js - NTD Agency Account & License Management ────────────────────
 // Quản lý xác thực tài khoản (Username + Password) và thời hạn bản quyền qua Supabase & Google Sheets
 import { isSupabaseConfigured, supabaseLogin, supabaseCheckLicense } from './supabase.js?v=20261217_1725';
-import { normalizeUserRole, canRoleAccessPage, resolveActivePageKey } from './workspace_nav.js?v=20261217_1725';
+import { normalizeUserRole, canRoleAccessPage, resolveActivePageKey } from './workspace_nav.js?v=20261218_1555';
 
 // SECRET giữ nguyên để tương thích giải mã sync_helper.js
 export const SECRET = 'DuyPosterHmac@2025#ChangeThisSecret!';
@@ -574,7 +574,8 @@ export async function enforceLicenseGate() {
   }
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const activeKey = resolveActivePageKey(window.location?.pathname || '');
-    if (!canRoleAccessPage(info.role, activeKey)) {
+    const normalizedRole = normalizeUserRole(info.role, info.username);
+    if (!canRoleAccessPage(normalizedRole, activeKey)) {
       try {
         if (document.documentElement) document.documentElement.style.display = 'none';
       } catch (e) {}

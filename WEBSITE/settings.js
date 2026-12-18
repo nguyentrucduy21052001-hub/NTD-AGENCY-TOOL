@@ -3,7 +3,7 @@
  * Quản lý các danh mục cài đặt tối giản (Accordion), chạy nền, Zalo Bot,
  * an toàn đăng bài và sao lưu / khôi phục dữ liệu toàn hệ thống.
  */
-import { enforceLicenseGate } from './license.js?v=20261217_1725';
+import { enforceLicenseGate } from './license.js?v=20261218_1555';
 await enforceLicenseGate();
 
 import {

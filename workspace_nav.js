@@ -34,6 +34,8 @@ export const VALID_WORKSPACE_IDS = WORKSPACES.map(w => w.id);
 
 export const SYSTEM_ITEM_KEYS = ['settings', 'manage'];
 
+export const ADMIN_ONLY_ITEM_KEYS = ['manage', 'comments'];
+
 export const INTERN_ALLOWED_ITEM_KEYS = ['panel', 'accounts', 'warmup', 'fanpages', 'groups', 'maps'];
 export const INTERN_ALLOWED_WORKSPACES = ['facebook', 'data'];
 
@@ -82,8 +84,9 @@ export function getAvailableWorkspaces(roleOrIsAdmin = false) {
 export function canRoleAccessPage(roleOrIsAdmin = false, activeKey = 'panel') {
   const role = resolveRoleArg(roleOrIsAdmin);
   if (role === 'admin') return true;
+  if (ADMIN_ONLY_ITEM_KEYS.includes(activeKey)) return false;
   if (role === 'intern') return INTERN_ALLOWED_ITEM_KEYS.includes(activeKey);
-  return activeKey !== 'manage';
+  return true;
 }
 
 export function resolveActivePageKey(pathname = '') {
@@ -132,13 +135,15 @@ export function getVisibleNavItems(workspaceId, roleOrIsAdmin = false) {
   if (role === 'intern') {
     return {
       workspace: ws,
-      primaryKeys: ws.itemKeys.filter(k => INTERN_ALLOWED_ITEM_KEYS.includes(k)),
+      primaryKeys: ws.itemKeys.filter(k => INTERN_ALLOWED_ITEM_KEYS.includes(k) && !ADMIN_ONLY_ITEM_KEYS.includes(k)),
       systemKeys: []
     };
   }
   return {
     workspace: ws,
-    primaryKeys: [...ws.itemKeys],
+    primaryKeys: role === 'admin'
+      ? [...ws.itemKeys]
+      : ws.itemKeys.filter(k => !ADMIN_ONLY_ITEM_KEYS.includes(k)),
     systemKeys: role === 'admin' ? ['settings', 'manage'] : ['settings']
   };
 }

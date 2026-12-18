@@ -1,8 +1,19 @@
 /**
  * NTD Agency – Auto Comment on Own Group Posts (comments.js)
  */
-import { enforceLicenseGate } from './license.js?v=20261217_1725';
-await enforceLicenseGate();
+import { enforceLicenseGate } from './license.js?v=20261218_1555';
+import { normalizeUserRole } from './workspace_nav.js?v=20261218_1555';
+const activeLicense = await enforceLicenseGate();
+const isAdminUser = Boolean(activeLicense && normalizeUserRole(activeLicense.role, activeLicense.username) === 'admin');
+if (!isAdminUser) {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.style.display = 'none';
+  }
+  if (typeof window !== 'undefined') {
+    const fallbackUrl = window.chrome?.runtime?.getURL ? window.chrome.runtime.getURL('panel.html') : 'panel.html';
+    window.location.replace(fallbackUrl);
+  }
+}
 
 import {
   parseKeywordList,
@@ -405,6 +416,10 @@ $('cmPreviewSpinBtn')?.addEventListener('click', () => {
 });
 
 $('cmStartBtn')?.addEventListener('click', async () => {
+  if (!isAdminUser) {
+    alert('⛔ Tính năng CMT bài viết chỉ dành riêng cho tài khoản Admin.');
+    return;
+  }
   const ids = Array.from(selectedIds).filter(id => {
     const acc = allAccounts.find(a => a.id === id);
     return acc && hasUsableCookies(acc);
@@ -492,4 +507,6 @@ chrome.runtime?.onMessage?.addListener((msg) => {
   }
 });
 
-init();
+if (isAdminUser) {
+  init();
+}

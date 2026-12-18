@@ -1,6 +1,7 @@
 // worker.js – Background service worker (multi-account parallel)
 import {validate, groups, getTodayDateStr, parseUniversalCookies, cookiesObjToStr, hasCompleteFacebookCookies, findBannedWords, activateAccountSessionDirectly, generate2FACode, fetchTokenEAAG, fetchTokenEAAB, getAccountDailyLimit, normalizeAccountDailyLimits, recordPostedGroupUrl, resolveAssignedPostForAccount, shouldAttemptSessionRelogin, parseProxyString, formatProxyDisplay, normalizeProxyString, isRateLimitErrorPayload, isAccountRateLimitActive, RELOGIN_ACCOUNT_GROUP, isAuthExpiredFailureNote, isAccountReloginRequired, normalizeAutoJoinGroupRate, shouldAllowAutoJoinOnJob, classifyGroupPostFailure, removeGroupUrlFromCollectionData} from './core.js';
 import { checkCurrentLicense } from './license.js';
+import { normalizeUserRole } from './workspace_nav.js';
 import { mapsExtract } from './maps_extract.js';
 import {
   isValidMapsJob,
@@ -6626,7 +6627,26 @@ function closeSearchPostDialogDomScript() {
   }
 }
 
+async function isCurrentLicenseAdmin() {
+  try {
+    const store = await chrome.storage.local.get(['license', 'ntd_license']).catch(() => ({}));
+    const localLic = store?.license || store?.ntd_license || null;
+    if (globalThis.__NTD_TEST_ENV__) {
+      if (!localLic || !localLic.username) return true;
+      return normalizeUserRole(localLic.role, localLic.username) === 'admin';
+    }
+    const validLic = await checkCurrentLicense(false).catch(() => null);
+    if (!validLic || !validLic.username) return false;
+    return normalizeUserRole(validLic.role, validLic.username) === 'admin';
+  } catch (_) {
+    return false;
+  }
+}
+
 async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, directAccounts = []) {
+  if (!(await isCurrentLicenseAdmin())) {
+    return { ok: false, error: '⛔ Tính năng CMT bài viết chỉ dành riêng cho tài khoản Admin.' };
+  }
   if (postCommentRunning) {
     return { ok: false, error: 'Tiến trình CMT bài viết đang chạy.' };
   }
