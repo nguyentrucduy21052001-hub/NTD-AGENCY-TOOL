@@ -1,6 +1,7 @@
 // warmup.js – Quản lý giao diện và điều phối tiến trình nuôi tài khoản Facebook
 import { getTodayDateStr, mergeIsolatedAccountsFromSource } from './core.js';
-import { checkCurrentLicense } from './license.js';
+import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261218_1635';
+await enforceLicenseGate();
 import { remoteController } from './remote_controller.js';
 import {
   supabaseClearReportScope,
@@ -10,7 +11,7 @@ import {
   supabaseUpsertWorkspaceKeys,
   supabaseFetchWorkspace,
   DEFAULT_SHARED_CONTENT_LIBRARY
-} from './supabase.js?v=20261214_2130';
+} from './supabase.js?v=20261218_1635';
 
 const $ = id => document.getElementById(id);
 const delay = ms => new Promise(r => setTimeout(r, ms));

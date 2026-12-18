@@ -9,7 +9,7 @@
  * - Phục hồi an toàn khi mất mạng hoặc khởi động lại Chrome
  */
 
-import { getMachineId } from './license.js';
+import { getMachineId } from './license.js?v=20261218_1635';
 import {
   supabaseRegisterDevice,
   supabaseSendHeartbeat,
@@ -21,7 +21,7 @@ import {
   supabaseAppendTaskLog,
   pushLocalChangesToSupabase,
   isSupabaseConfigured
-} from './supabase.js';
+} from './supabase.js?v=20261218_1635';
 
 const REMOTE_WORKER_ALARM = 'ntd_remote_worker_tick';
 const POLL_INTERVAL_MS = 15000; // 15 giây khi Service Worker đang active

@@ -1,4 +1,5 @@
-import { checkCurrentLicense } from './license.js';
+import { checkCurrentLicense } from './license.js?v=20261218_1635';
+import { normalizeUserRole, canRoleAccessPage } from './workspace_nav.js?v=20261218_1635';
 import { downloadXlsx } from './maps_export.js';
 import {
   clearDeadZaloConflict,
@@ -121,10 +122,25 @@ async function resolveSessionUser() {
     return null;
   }
 
+  // Kiểm tra hạn sử dụng nếu có
+  if (lic.expiry && new Date(lic.expiry) < new Date()) {
+    window.location.replace(chrome.runtime?.getURL ? chrome.runtime.getURL('activate.html') : 'activate.html');
+    return null;
+  }
+
+  // Kiểm tra phân quyền trang Zalo (chặn vai trò Thực tập sinh / intern)
+  const resolvedRole = normalizeUserRole(lic.role, lic.username);
+  if (!canRoleAccessPage(resolvedRole, 'zalo')) {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.style.display = 'none';
+    }
+    window.location.replace(chrome.runtime?.getURL ? chrome.runtime.getURL('panel.html') : 'panel.html');
+    return null;
+  }
+
   const u = String(lic.username).trim().toLowerCase();
-  const isAdmin = String(lic.role || '').toLowerCase() === 'admin'
-    || u.startsWith('nguyentrucduy')
-    || ['admin', 'admin_test', 'dng_duynt121', 'dng_rinnd2', 'dng_phucvhd'].includes(u);
+  const isAdmin = resolvedRole === 'admin'
+    || ['dng_duynt121', 'dng_rinnd2', 'dng_phucvhd'].includes(u);
   return { username: u, isAdmin };
 }
 

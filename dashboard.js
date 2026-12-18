@@ -3,8 +3,8 @@
  * Giám sát hoạt động của toàn bộ tài khoản khách hàng trên hệ thống.
  */
 
-import { checkCurrentLicense } from './license.js';
-import { supabaseListUsers } from './supabase.js?v=20261214_2130';
+import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261218_1635';
+import { supabaseListUsers } from './supabase.js?v=20261218_1635';
 
 const $ = id => document.getElementById(id);
 const MANAGE_USERS_CACHE_KEY = 'ntd_manage_users_cache_v1';
@@ -15,6 +15,8 @@ let searchQuery = '';
 
 // ── 1. ACCESS GUARD (CHỈ DÀNH CHO ADMIN) ─────────────────────────────────────
 async function enforceAdminAccess() {
+  const gated = await enforceLicenseGate();
+  if (!gated) return false;
   try {
     const stored = await chrome.storage.local.get('license');
     const localLic = stored?.license;

@@ -2,7 +2,7 @@
  * NTD Agency - Devices Management & Remote Hub Controller (devices.js)
  */
 
-import { checkCurrentLicense } from './license.js';
+import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261218_1635';
 import { remoteController } from './remote_controller.js';
 import {
   supabaseListDevices,
@@ -11,7 +11,7 @@ import {
   supabaseCancelRemoteTask,
   supabaseGetTaskLogs,
   supabaseUpdateDevice
-} from './supabase.js';
+} from './supabase.js?v=20261218_1635';
 
 let currentUser = null;
 let pollTimer = null;
@@ -32,10 +32,8 @@ export async function initDevicesSection(options = {}) {
 
   try {
     if (!currentUser) {
-      const lic = await checkCurrentLicense();
+      const lic = await enforceLicenseGate();
       if (!lic || !lic.username) {
-        alert('Vui lòng đăng nhập để quản lý thiết bị.');
-        window.location.href = 'activate.html';
         return;
       }
       currentUser = lic.username.trim().toLowerCase();

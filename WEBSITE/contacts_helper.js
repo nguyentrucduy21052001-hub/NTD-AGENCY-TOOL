@@ -387,7 +387,12 @@ export function parseGvizResponseText(rawText) {
   const cleaned = String(rawText || '').replace(/^\/\*[\s\S]*?\*\/\s*/g, '').trim();
   const wrapperMatch = cleaned.match(/^[a-zA-Z0-9_$.]+\(([\s\S]*)\)\s*;?\s*$/);
   const jsonText = wrapperMatch ? wrapperMatch[1] : cleaned;
-  const parsed = JSON.parse(jsonText);
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (err) {
+    throw new Error('Không đọc được dữ liệu Google Sheet (có thể bảng chưa bật chia sẻ công khai hoặc mạng lỗi).');
+  }
   return normalizeGvizPayload(parsed);
 }
 

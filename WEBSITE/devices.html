@@ -12,22 +12,8 @@
   <link rel="apple-touch-icon" href="icon.svg">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <title>Quản lý thiết bị &amp; Điều khiển từ xa – NTD Agency</title>
-  <script src="web_adapter.js?v=20261125_1700"></script>
-  <script>
-    (function () {
-      var t = localStorage.getItem('ntd_theme') || 'dark';
-      var isDark = t === 'dark' || (!localStorage.getItem('ntd_theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
-      if (isDark) {
-        document.documentElement.classList.add('ntd-dark-theme');
-        document.documentElement.style.backgroundColor = '#070b14';
-        document.documentElement.style.colorScheme = 'dark';
-      } else {
-        document.documentElement.classList.remove('ntd-dark-theme');
-        document.documentElement.style.backgroundColor = '#f3f5fa';
-        document.documentElement.style.colorScheme = 'light';
-      }
-    })();
-  </script>
+  <script src="web_adapter.js?v=20261218_1635"></script>
+  <script src="theme_init.js?v=20261218_1635"></script>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="sidebar.css?v=20261217_1725">
   <style>
@@ -281,7 +267,7 @@
     </div>
   </main>
 
-  <script type="module" src="sidebar.js?v=20261218_1555"></script>
-  <script type="module" src="devices.js?v=20261130_1500"></script>
+  <script type="module" src="sidebar.js?v=20261218_1635"></script>
+  <script type="module" src="devices.js?v=20261218_1635"></script>
 </body>
 </html>

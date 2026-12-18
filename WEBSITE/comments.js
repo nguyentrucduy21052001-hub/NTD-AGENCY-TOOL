@@ -1,8 +1,8 @@
 /**
  * NTD Agency – Auto Comment on Own Group Posts (comments.js)
  */
-import { enforceLicenseGate } from './license.js?v=20261218_1555';
-import { normalizeUserRole } from './workspace_nav.js?v=20261218_1555';
+import { enforceLicenseGate } from './license.js?v=20261218_1635';
+import { normalizeUserRole } from './workspace_nav.js?v=20261218_1635';
 const activeLicense = await enforceLicenseGate();
 const isAdminUser = Boolean(activeLicense && normalizeUserRole(activeLicense.role, activeLicense.username) === 'admin');
 if (!isAdminUser) {
@@ -349,7 +349,7 @@ async function init() {
       const ext = await window.chrome.runtime.sendToExtension({ type: 'GET_STATE', probe: true, timeoutMs: 2500 });
       if (ext?.ok) {
         if (Array.isArray(ext.accounts) && ext.accounts.length > 0) {
-          const { mergeAccountLists } = await import('./supabase.js?v=20261217_1725');
+          const { mergeAccountLists } = await import('./supabase.js?v=20261218_1635');
           allAccounts = mergeAccountLists(allAccounts, ext.accounts, false);
           renderGroupFilterOptions();
           renderAccountsList();

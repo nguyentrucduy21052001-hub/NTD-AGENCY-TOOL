@@ -139,6 +139,7 @@
         "style.css",
         "sidebar.css",
         "sidebar.js",
+        "theme_init.js",
         "theme_toggle.js",
         "GoogleAppsScript_Code.js"
       ],

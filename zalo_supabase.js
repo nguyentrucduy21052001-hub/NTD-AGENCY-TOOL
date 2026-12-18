@@ -9,7 +9,7 @@ import {
   supabaseFetchAllPaged,
   supabaseListUsers,
   supabaseRequest
-} from './supabase.js?v=20261214_2130';
+} from './supabase.js?v=20261218_1635';
 
 export const LOCKED_ALERT_DAYS = 30;
 

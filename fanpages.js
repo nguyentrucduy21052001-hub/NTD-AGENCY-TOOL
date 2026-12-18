@@ -1,5 +1,5 @@
 // fanpages.js – Quản lý Fanpage Facebook chuyên biệt (Max 5 bài/ngày)
-import { enforceLicenseGate } from './license.js';
+import { enforceLicenseGate } from './license.js?v=20261218_1635';
 await enforceLicenseGate();
 import {
   getTodayDateStr,
@@ -8,7 +8,7 @@ import {
   snapshotOpenEditBox,
   restoreOpenEditBox
 } from './core.js';
-import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261214_2130';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261218_1635';
 
 const $ = id => document.getElementById(id);
 
@@ -724,7 +724,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     let username = '';
     try {
-      const { checkCurrentLicense } = await import('./license.js');
+      const { checkCurrentLicense } = await import('./license.js?v=20261218_1635');
       const lic = await checkCurrentLicense(false);
       username = (lic?.username || '').trim().toLowerCase();
     } catch (_) {}
@@ -736,7 +736,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261214_2130');
+    const sb = await import('./supabase.js?v=20261218_1635');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
       await sb.pushLocalChangesToSupabase(username, ['accounts', 'deletedAccounts'], {

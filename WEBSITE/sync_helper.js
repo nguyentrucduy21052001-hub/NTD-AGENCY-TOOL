@@ -1,5 +1,5 @@
 // sync_helper.js – Hệ thống đồng bộ 1-chạm & Cập nhật dữ liệu trực tiếp cho NTD Agency
-import { SECRET } from './license.js';
+import { SECRET } from './license.js?v=20261218_1635';
 
 // ── Base64 & Binary Helpers (An toàn cho dữ liệu lớn) ──────────────────────────
 export function uint8ArrayToBase64(bytes) {
@@ -162,7 +162,7 @@ export async function applyRestoredData(data) {
   // Tự động đẩy ngay lên Supabase nếu có tài khoản vừa được khôi phục
   if (toSet.accounts && Array.isArray(toSet.accounts) && toSet.accounts.length > 0) {
     try {
-      const { resolveActiveSyncUsername, pushLocalChangesToSupabase, supabaseUpdateUserStats } = await import('./supabase.js?v=20261214_2130');
+      const { resolveActiveSyncUsername, pushLocalChangesToSupabase, supabaseUpdateUserStats } = await import('./supabase.js?v=20261218_1635');
       const u = await resolveActiveSyncUsername();
       if (u) {
         await pushLocalChangesToSupabase(u, ['accounts'], { allowReduce: true, accounts: toSet.accounts });
@@ -290,7 +290,11 @@ export async function importFromClipboardToken(input) {
     cipher = text.replace('NTD_SYNC::', '');
   }
   const jsonStr = await decryptData(cipher);
-  return JSON.parse(jsonStr);
+  try {
+    return JSON.parse(jsonStr);
+  } catch (_) {
+    throw new Error('Mã đồng bộ bị hỏng hoặc không đúng định dạng JSON.');
+  }
 }
 
 // ── Export / Import file JSON truyền thống (Dự phòng) ──────────────────────────
