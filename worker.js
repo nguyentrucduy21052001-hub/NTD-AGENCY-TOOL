@@ -5199,6 +5199,21 @@ async function executeCommentOnPostDomScript(commentText = '') {
       return { status: 'skipped', note: 'Không tìm thấy ô bình luận (Bài viết có thể đã tắt bình luận hoặc bị ẩn).' };
     }
 
+    // Chống trùng ngay trên bài viết: nếu nội dung bình luận này đã xuất hiện sẵn trên bài -> bỏ qua không đăng lặp!
+    if (targetSnippet) {
+      const preSnippet = targetSnippet.slice(0, Math.min(18, targetSnippet.length));
+      const preRoot = document.querySelector('[role="dialog"]') || document.querySelector('[role="main"]') || document.body;
+      if (preRoot) {
+        const alreadyPosted = [...preRoot.querySelectorAll('[role="article"], [dir="auto"]')].some(node => {
+          if (node.closest?.('[role="textbox"]') || node === box || node.contains(box)) return false;
+          return norm(node.innerText || node.textContent || '').toLowerCase().includes(preSnippet);
+        });
+        if (alreadyPosted) {
+          return { status: 'skipped', note: 'Bỏ qua: Tài khoản đã bình luận nội dung này trên bài viết rồi.' };
+        }
+      }
+    }
+
     const placeCaret = () => {
       try {
         box.focus();
@@ -5349,13 +5364,6 @@ async function executeCommentOnPostDomScript(commentText = '') {
 
     const clickSendButton = btn => {
       try { btn.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
-      try {
-        if (typeof MouseEvent !== 'undefined') {
-          btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-          btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-          btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-        }
-      } catch (_) {}
       try { btn.click(); } catch (_) {}
     };
 
@@ -6108,6 +6116,7 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
 
   for (const art of cards) {
     if (posts.length >= maxCount) break;
+    if (art.getAttribute?.('data-ntd-kw-done') === '1') { stats.duped++; continue; }
     const rawText = String(art.innerText || art.textContent || '').replace(/\s+/g, ' ').trim();
     if (!rawText || rawText.length < 15) continue;
 
@@ -6659,6 +6668,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                   const textToSend = pickCommentTextForPost(config.commentText, config.multiSampleMode, postIdxForAcc);
                   let finalPostUrl = post.postUrl || searchUrl;
                   let res = null;
+                  let tierAOpened = false;
 
                   postCommentStatus.currentStep = `[${acc.name}] Đang CMT bài ${accAttempted}/${config.postCountPerAccount} (từ khóa "${qStr}")${post.groupName ? ` · ${post.groupName}` : ''}...`;
                   broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
@@ -6687,6 +6697,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                     } else if (openRes.rateLimited) {
                       res = { status: 'blocked', rateLimited: true, note: openRes.note || 'Facebook giới hạn bình luận.' };
                     } else if (openRes.opened) {
+                      tierAOpened = true;
                       const execCmt = await chrome.scripting.executeScript({
                         target: { tabId: postCommentCurrentTabId },
                         world: 'MAIN',
@@ -6703,8 +6714,17 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                     }
                   }
 
-                  // Tier B: Nếu không mở được khung CMT trực tiếp nhưng có link bài viết -> mở tab phụ để CMT
-                  if ((!res || (res.status !== 'success' && !res.rateLimited && !res.authExpired)) && post.postUrl) {
+                  // Đánh dấu thẻ bài viết trên DOM đã xử lý để các lượt cuộn sau không bao giờ bốc lại trùng bài
+                  if (post.cardDomId) {
+                    await chrome.scripting.executeScript({
+                      target: { tabId: postCommentCurrentTabId },
+                      func: (cid) => { const el = document.querySelector(`[data-ntd-kw-card-id="${cid}"]`); if (el) el.setAttribute('data-ntd-kw-done', '1'); },
+                      args: [post.cardDomId]
+                    }).catch(() => {});
+                  }
+
+                  // Tier B: CHỈ chạy dự phòng khi Tier A chưa mở được khung bình luận (tuyệt đối không chạy lại khi Tier A đã bấm gửi!)
+                  if (!tierAOpened && (!res || (!res.rateLimited && !res.authExpired)) && post.postUrl) {
                     res = await commentViaFallbackTab(post.postUrl, textToSend);
                   }
 
@@ -6716,17 +6736,23 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                   if (res.status === 'success') {
                     postCommentStatus.successCount++;
                     let histChanged = false;
+                    const resolvedKey = finalPostUrl ? extractGroupPermalinkKey(finalPostUrl) : '';
+                    const keysToRecord = Array.from(new Set([post.postKey, resolvedKey].filter(Boolean)));
+                    for (const rk of keysToRecord) processedKeys.add(rk);
                     const prevList = Array.isArray(historyMap[acc.id]) ? historyMap[acc.id] : [];
-                    if (post.postKey && !prevList.includes(post.postKey)) {
-                      historyMap[acc.id] = [...prevList, post.postKey].slice(-1000);
-                      histChanged = true;
+                    const nextAccList = [...prevList];
+                    for (const rk of keysToRecord) {
+                      if (!nextAccList.includes(rk)) { nextAccList.push(rk); histChanged = true; }
                     }
-                    if (config.dedupeAcrossAccounts && post.postKey) {
+                    if (histChanged) historyMap[acc.id] = nextAccList.slice(-1000);
+                    if (config.dedupeAcrossAccounts && keysToRecord.length) {
                       const prevGlobal = Array.isArray(historyMap.__global_keyword__) ? historyMap.__global_keyword__ : [];
-                      if (!prevGlobal.includes(post.postKey)) {
-                        historyMap.__global_keyword__ = [...prevGlobal, post.postKey].slice(-3000);
-                        histChanged = true;
+                      const nextGlobal = [...prevGlobal];
+                      let gChanged = false;
+                      for (const rk of keysToRecord) {
+                        if (!nextGlobal.includes(rk)) { nextGlobal.push(rk); gChanged = true; }
                       }
+                      if (gChanged) { historyMap.__global_keyword__ = nextGlobal.slice(-3000); histChanged = true; }
                     }
                     if (histChanged) {
                       await chrome.storage.local.set({ postCommentHistory: historyMap }).catch(() => {});
