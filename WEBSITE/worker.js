@@ -5462,38 +5462,137 @@ async function appendPostCommentLog(entry) {
   } catch (_) {}
 }
 
-function enableRecentPostsFilterDomScript() {
-  try {
-    const RECENT_RE = /^(bài viết gần đây|recent posts|postingan terbaru|publicaciones recientes|publications récentes|โพสต์ล่าสุด|最近の投稿|최신 게시물)$/i;
-    const isVisible = (el) => {
-      if (!el || !el.isConnected) return false;
+async function enableRecentPostsFilterDomScript(enableRecent = true, enablePublicPosts = true) {
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const RECENT_RE = /^(bài viết mới đây|bài viết gần đây|recent posts|postingan terbaru|publicaciones recientes|publications récentes|โพสต์ล่าสุด|最近の投稿|최신 게시물)$/i;
+  const POSTS_FROM_RE = /^(bài viết của|posts from|người đăng)$/i;
+  const PUBLIC_POSTS_RE = /^(bài viết công khai|public posts)$/i;
+
+  const isVisible = (el) => {
+    if (!el || !el.isConnected) return false;
+    try {
       const st = window.getComputedStyle(el);
-      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
-    };
-
-    const candidates = [...document.querySelectorAll('input[type="checkbox"], [role="switch"], [role="checkbox"], [role="button"], label, div, span')];
-    for (const el of candidates) {
-      if (!isVisible(el)) continue;
-      const txt = String(el.getAttribute('aria-label') || el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!txt || txt.length > 45 || !RECENT_RE.test(txt)) continue;
-
-      const row = el.closest('label, [role="switch"], [role="checkbox"], [role="button"], div') || el;
-      const ctrl = row.querySelector('input[type="checkbox"], [role="switch"], [role="checkbox"]') || (el.matches('input[type="checkbox"], [role="switch"], [role="checkbox"], [role="button"]') ? el : row);
-      if (!ctrl) continue;
-
-      const alreadyChecked = ctrl.checked === true || ctrl.getAttribute('aria-checked') === 'true' || ctrl.getAttribute('aria-pressed') === 'true';
-      if (alreadyChecked) return { found: true, clicked: false, alreadyOn: true };
-      ctrl.click();
-      return { found: true, clicked: true, alreadyOn: false };
+    } catch (_) {
+      return Boolean(el.isConnected);
     }
-    return { found: false, clicked: false, alreadyOn: false };
+  };
+
+  const getTxt = (el) => String(el?.getAttribute?.('aria-label') || el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim();
+  const safeClick = (el) => {
+    if (!el) return;
+    try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+    try {
+      if (typeof MouseEvent !== 'undefined') {
+        el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+        el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      }
+    } catch (_) {}
+    try { el.click(); } catch (_) {}
+  };
+
+  const result = {
+    found: false,
+    clicked: false,
+    recentClicked: false,
+    recentAlreadyOn: false,
+    publicClicked: false,
+    publicAlreadyOn: false
+  };
+
+  try {
+    // 1. Bật nút "Bài viết mới đây" / "Bài viết gần đây"
+    if (enableRecent) {
+      const allEls = [...document.querySelectorAll('input[type="checkbox"], [role="switch"], [role="checkbox"], [role="button"], label, span, div')];
+      for (const el of allEls) {
+        if (!isVisible(el)) continue;
+        const txt = getTxt(el);
+        if (!txt || txt.length > 45 || !RECENT_RE.test(txt)) continue;
+
+        // Leo lên tối đa 6 cấp để tìm đúng 1 toggle switch cùng hàng (không lấy nhầm hàng "Bài viết bạn đã xem")
+        let ctrl = el.matches?.('input[type="checkbox"], [role="switch"], [role="checkbox"]') ? el : null;
+        if (!ctrl) {
+          let cur = el.parentElement;
+          for (let depth = 0; depth < 6 && cur && cur !== document.body; depth++, cur = cur.parentElement) {
+            const toggles = [...(cur.querySelectorAll?.('input[type="checkbox"], [role="switch"], [role="checkbox"]') || [])];
+            if (toggles.length === 1) {
+              ctrl = toggles[0];
+              break;
+            }
+            if (toggles.length > 1) break;
+          }
+        }
+        if (!ctrl) ctrl = el.closest?.('[role="button"], label') || el;
+
+        result.found = true;
+        const alreadyChecked = ctrl.checked === true || ctrl.getAttribute?.('aria-checked') === 'true' || ctrl.getAttribute?.('aria-pressed') === 'true';
+        if (alreadyChecked) {
+          result.recentAlreadyOn = true;
+        } else {
+          safeClick(ctrl);
+          result.recentClicked = true;
+          result.clicked = true;
+          await sleep(1600);
+        }
+        break;
+      }
+    }
+
+    // 2. Chọn "Bài viết của" -> "Bài viết công khai"
+    if (enablePublicPosts) {
+      const sidebarCandidates = [...document.querySelectorAll('[role="button"], [role="combobox"], span, div')].filter(isVisible);
+      // Nếu "Bài viết công khai" đã được chọn sẵn trong thanh Bộ lọc (không nằm trong menu thả xuống) -> bỏ qua
+      const alreadyPublic = sidebarCandidates.some(el => {
+        if (el.closest?.('[role="menu"], [role="listbox"], [role="dialog"]')) return false;
+        const t = getTxt(el);
+        return Boolean(t) && t.length <= 35 && PUBLIC_POSTS_RE.test(t);
+      });
+
+      if (alreadyPublic) {
+        result.publicAlreadyOn = true;
+        result.found = true;
+      } else {
+        let trigger = null;
+        for (const el of sidebarCandidates) {
+          if (el.closest?.('[role="menu"], [role="listbox"]')) continue;
+          const t = getTxt(el);
+          if (!t || t.length > 35 || !POSTS_FROM_RE.test(t)) continue;
+          trigger = el.closest?.('[role="button"], [role="combobox"], [tabindex="0"]') || el;
+          break;
+        }
+
+        if (trigger) {
+          result.found = true;
+          safeClick(trigger);
+          let pickedPublic = false;
+          for (let attempt = 0; attempt < 10 && !pickedPublic; attempt++) {
+            await sleep(260);
+            const menuItems = [...document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], [role="menu"] [role="button"], [role="listbox"] [role="button"], [role="menu"] span, [role="listbox"] span, [role="dialog"] [role="button"], [role="dialog"] span')].filter(isVisible);
+            const pubEl = menuItems.find(item => {
+              const t = getTxt(item);
+              return Boolean(t) && t.length <= 35 && PUBLIC_POSTS_RE.test(t);
+            });
+            if (pubEl) {
+              const clickTarget = pubEl.closest?.('[role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], [role="button"]') || pubEl;
+              safeClick(clickTarget);
+              result.publicClicked = true;
+              result.clicked = true;
+              pickedPublic = true;
+              await sleep(1600);
+            }
+          }
+        }
+      }
+    }
+
+    return result;
   } catch (_) {
-    return { found: false, clicked: false, alreadyOn: false };
+    return result;
   }
 }
-
 function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords = [], excludeKeywords = [], queryLabel = '', maxPostAgeDays = 2) {
   const norm = (str) => String(str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
   const excludeSet = new Set(Array.isArray(excludeKeys) ? excludeKeys : []);
@@ -6364,16 +6463,19 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                 if (!(await waitUntilLoaded(2400))) break;
               }
 
-              if (config.recentOnly) {
-                const recentRes = await chrome.scripting.executeScript({
-                  target: { tabId: postCommentCurrentTabId },
-                  func: enableRecentPostsFilterDomScript
-                }).catch(() => []);
-                if (recentRes?.[0]?.result?.clicked) {
-                  postCommentStatus.currentStep = `[${acc.name}] Đã bật lọc "Bài viết gần đây" cho "${qStr}"...`;
-                  broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
-                  await sleepMs(2600);
-                }
+              const filterResArr = await chrome.scripting.executeScript({
+                target: { tabId: postCommentCurrentTabId },
+                func: enableRecentPostsFilterDomScript,
+                args: [Boolean(config.recentOnly), true]
+              }).catch(() => []);
+              const filterRes = filterResArr?.[0]?.result || {};
+              if (filterRes.clicked) {
+                const appliedParts = [];
+                if (filterRes.recentClicked || filterRes.recentAlreadyOn) appliedParts.push('Bài viết mới đây');
+                if (filterRes.publicClicked || filterRes.publicAlreadyOn) appliedParts.push('Bài viết công khai');
+                postCommentStatus.currentStep = `[${acc.name}] Đã bật lọc "${appliedParts.join(' + ') || 'Bộ lọc mới nhất'}" cho "${qStr}"...`;
+                broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
+                await sleepMs(2200);
               }
 
               let lastScrollH = -1;

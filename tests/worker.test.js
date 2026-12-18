@@ -1753,3 +1753,88 @@ test('extractSearchPostsDomScript strictly rejects old posts like "6 tháng 12 l
   assert.match(res.posts[0].snippet, /Tiệm Bánh Mới/);
   assert.equal(res.stats.tooOld, 2);
 });
+
+test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and selects "Bài viết của" -> "Bài viết công khai"', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const start = workerSrc.indexOf('async function enableRecentPostsFilterDomScript(');
+  const end = workerSrc.indexOf('\nfunction extractSearchPostsDomScript(', start);
+  assert.ok(start > 0 && end > start);
+  const fnSrc = workerSrc.slice(start, end);
+
+  let recentChecked = false;
+  let dropdownOpen = false;
+  let publicSelected = false;
+
+  const recentSwitch = {
+    isConnected: true,
+    get checked() { return recentChecked; },
+    getAttribute: (k) => (k === 'aria-checked' ? String(recentChecked) : ''),
+    getBoundingClientRect: () => ({ width: 40, height: 22 }),
+    scrollIntoView: () => {},
+    dispatchEvent: () => {},
+    click: () => { recentChecked = true; }
+  };
+  const recentRow = {
+    querySelectorAll: () => [recentSwitch],
+    parentElement: null
+  };
+  const recentLabel = {
+    isConnected: true,
+    innerText: 'Bài viết mới đây',
+    textContent: 'Bài viết mới đây',
+    parentElement: recentRow,
+    matches: () => false,
+    closest: () => null,
+    getAttribute: () => '',
+    getBoundingClientRect: () => ({ width: 120, height: 20 })
+  };
+
+  const postsFromBtn = {
+    isConnected: true,
+    innerText: 'Bài viết của',
+    textContent: 'Bài viết của',
+    closest: () => null,
+    getAttribute: () => '',
+    getBoundingClientRect: () => ({ width: 120, height: 24 }),
+    scrollIntoView: () => {},
+    dispatchEvent: () => {},
+    click: () => { dropdownOpen = true; }
+  };
+
+  const publicOption = {
+    isConnected: true,
+    innerText: 'Bài viết công khai',
+    textContent: 'Bài viết công khai',
+    closest: () => null,
+    getAttribute: () => '',
+    getBoundingClientRect: () => ({ width: 140, height: 28 }),
+    scrollIntoView: () => {},
+    dispatchEvent: () => {},
+    click: () => { publicSelected = true; dropdownOpen = false; }
+  };
+
+  const ctx = {
+    Promise,
+    setTimeout: (fn) => { fn(); return 0; },
+    MouseEvent: class {},
+    window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+    document: {
+      body: {},
+      querySelectorAll: (sel) => {
+        if (sel.includes('menuitem')) return dropdownOpen ? [publicOption] : [];
+        if (sel.includes('combobox')) return [postsFromBtn];
+        return [recentLabel];
+      }
+    }
+  };
+  vm.runInNewContext(fnSrc, ctx);
+
+  const r = await ctx.enableRecentPostsFilterDomScript(true, true);
+  assert.equal(r.recentClicked, true);
+  assert.equal(r.publicClicked, true);
+  assert.equal(r.clicked, true);
+  assert.equal(recentChecked, true);
+  assert.equal(publicSelected, true);
+});
