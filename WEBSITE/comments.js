@@ -5,13 +5,12 @@ import { enforceLicenseGate } from './license.js?v=20261217_1725';
 await enforceLicenseGate();
 
 import {
-  DEFAULT_KEYWORD_GROUPS,
   parseKeywordList,
   expandKeywordsWithSynonyms,
   normalizePostCommentConfig,
   pickCommentTextForPost,
   buildKeywordSearchQueries
-} from './comments_helper.js?v=20261218_0945';
+} from './comments_helper.js?v=20261218_1345';
 
 const $ = id => document.getElementById(id);
 
@@ -19,7 +18,6 @@ let allAccounts = [];
 let accountGroupsList = [];
 let selectedIds = new Set();
 let logsList = [];
-let customKeywordGroups = [];
 let currentMode = 'own_posts';
 
 function escapeHtml(str) {
@@ -158,55 +156,6 @@ function syncModeUI(mode = currentMode) {
   updateQueryPreviewHint();
 }
 
-function appendKeywordsToTextarea(newKeywords = []) {
-  const ta = $('cmSearchKeywords');
-  if (!ta) return 0;
-  const existing = parseKeywordList(ta.value || '');
-  const merged = parseKeywordList([...existing, ...(Array.isArray(newKeywords) ? newKeywords : [])]);
-  const addedCount = merged.length - existing.length;
-  ta.value = merged.join('\n');
-  updateQueryPreviewHint();
-  saveConfigDebounced();
-  return addedCount;
-}
-
-function renderKeywordGroupsBar() {
-  const bar = $('cmKwGroupsBar');
-  if (!bar) return;
-  const allGroups = [
-    ...DEFAULT_KEYWORD_GROUPS.map(g => ({ ...g, isCustom: false })),
-    ...customKeywordGroups.map(g => ({ ...g, isCustom: true }))
-  ];
-  bar.innerHTML = allGroups.map(g => `
-    <span class="cm-kw-chip ${g.isCustom ? 'custom' : ''}" data-kw-group-id="${escapeHtml(g.id)}" title="${escapeHtml((g.keywords || []).join(', '))}">
-      <span>${escapeHtml(g.name)} (${(g.keywords || []).length})</span>
-      ${g.isCustom ? `<button type="button" class="cm-kw-chip-del" data-kw-del-id="${escapeHtml(g.id)}" title="Xóa nhóm này">×</button>` : ''}
-    </span>
-  `).join('');
-
-  bar.querySelectorAll('[data-kw-group-id]').forEach(chip => {
-    chip.addEventListener('click', (e) => {
-      const delBtn = e.target?.closest?.('[data-kw-del-id]');
-      if (delBtn) {
-        e.stopPropagation();
-        const delId = delBtn.getAttribute('data-kw-del-id');
-        customKeywordGroups = customKeywordGroups.filter(g => g.id !== delId);
-        chrome.storage.local.set({ postCommentKeywordGroups: customKeywordGroups }).catch(() => {});
-        renderKeywordGroupsBar();
-        showToast('🗑️ Đã xóa nhóm từ khóa.');
-        return;
-      }
-      const gid = chip.getAttribute('data-kw-group-id');
-      const grp = allGroups.find(g => g.id === gid);
-      if (!grp) return;
-      const added = appendKeywordsToTextarea(grp.keywords || []);
-      showToast(added > 0
-        ? `✨ Đã thêm ${added} từ khóa từ nhóm "${grp.name}"!`
-        : `ℹ️ Các từ khóa của nhóm "${grp.name}" đã có sẵn trong ô.`);
-    });
-  });
-}
-
 function updateQueryPreviewHint() {
   const hint = $('cmQueryPreviewHint');
   if (!hint) return;
@@ -217,7 +166,7 @@ function updateQueryPreviewHint() {
     $('cmSearchLocations')?.value || ''
   );
   if (!queries.length) {
-    hint.textContent = 'Nhập từ khóa hoặc bấm chọn nhanh 1 nhóm từ khóa phía trên. Để trống khu vực để quét phủ toàn quốc.';
+    hint.textContent = 'Nhập từ khóa mục tiêu (VD: lắp internet, khai trương, chuyển nhà, nội thất, smart home, điện nước). Để trống khu vực để quét phủ toàn quốc.';
     return;
   }
   const preview = queries.slice(0, 4).map(q => `"${q}"`).join(', ');
@@ -319,8 +268,7 @@ async function init() {
     'postCommentConfig',
     'postCommentSelectedIds',
     'postCommentStatus',
-    'postCommentLogs',
-    'postCommentKeywordGroups'
+    'postCommentLogs'
   ]);
 
   allAccounts = Array.isArray(st.accounts) ? st.accounts : [];
@@ -329,7 +277,6 @@ async function init() {
     selectedIds = new Set(st.postCommentSelectedIds);
   }
   logsList = Array.isArray(st.postCommentLogs) ? st.postCommentLogs : [];
-  customKeywordGroups = Array.isArray(st.postCommentKeywordGroups) ? st.postCommentKeywordGroups : [];
 
   if (st.postCommentConfig) {
     const cfg = normalizePostCommentConfig(st.postCommentConfig);
@@ -348,7 +295,6 @@ async function init() {
     if ($('cmMaxPostAgeDays')) $('cmMaxPostAgeDays').value = String(cfg.maxPostAgeDays);
     if ($('cmDedupeAcrossCheck')) $('cmDedupeAcrossCheck').checked = cfg.dedupeAcrossAccounts;
   }
-  renderKeywordGroupsBar();
   syncModeUI(currentMode);
 
   renderGroupFilterOptions();
@@ -413,47 +359,6 @@ document.querySelectorAll('[data-cm-mode]').forEach(btn => {
     syncModeUI(btn.getAttribute('data-cm-mode') || 'own_posts');
     saveConfigDebounced();
   });
-});
-
-$('cmKwClearBtn')?.addEventListener('click', () => {
-  if ($('cmSearchKeywords')) $('cmSearchKeywords').value = '';
-  updateQueryPreviewHint();
-  saveConfigDebounced();
-  showToast('🧹 Đã xóa danh sách từ khóa mục tiêu.');
-});
-
-$('cmKwSaveGroupToggleBtn')?.addEventListener('click', () => {
-  const row = $('cmKwSaveGroupRow');
-  if (!row) return;
-  row.hidden = !row.hidden;
-  if (!row.hidden) $('cmKwNewGroupName')?.focus();
-});
-
-$('cmKwSaveGroupCancelBtn')?.addEventListener('click', () => {
-  if ($('cmKwSaveGroupRow')) $('cmKwSaveGroupRow').hidden = true;
-  if ($('cmKwNewGroupName')) $('cmKwNewGroupName').value = '';
-});
-
-$('cmKwSaveGroupConfirmBtn')?.addEventListener('click', async () => {
-  const name = String($('cmKwNewGroupName')?.value || '').trim();
-  const kws = parseKeywordList($('cmSearchKeywords')?.value || '');
-  if (!name) {
-    showToast('⚠️ Vui lòng nhập tên nhóm từ khóa.');
-    $('cmKwNewGroupName')?.focus();
-    return;
-  }
-  if (!kws.length) {
-    showToast('⚠️ Hãy nhập ít nhất 1 từ khóa trong ô trước khi lưu thành nhóm.');
-    $('cmSearchKeywords')?.focus();
-    return;
-  }
-  const newGrp = { id: 'custom_' + Date.now(), name, keywords: kws };
-  customKeywordGroups = [...customKeywordGroups, newGrp];
-  await chrome.storage.local.set({ postCommentKeywordGroups: customKeywordGroups }).catch(() => {});
-  renderKeywordGroupsBar();
-  if ($('cmKwSaveGroupRow')) $('cmKwSaveGroupRow').hidden = true;
-  if ($('cmKwNewGroupName')) $('cmKwNewGroupName').value = '';
-  showToast(`💾 Đã lưu nhóm "${name}" (${kws.length} từ khóa)!`);
 });
 
 $('cmPreviewSpinBtn')?.addEventListener('click', () => {
