@@ -154,3 +154,30 @@ test('parseFacebookPostAgeDays and isSearchPostWithinAgeDays enforce 2-day post 
 
   assert.equal(normalizePostCommentConfig({ mode: 'keyword_search' }).maxPostAgeDays, 2);
 });
+
+test('expandKeywordsWithSynonyms and DEFAULT_KEYWORD_GROUPS expand "lắp internet" to wifi/mạng synonyms and respect enabled flag', async () => {
+  const {
+    DEFAULT_KEYWORD_GROUPS,
+    expandKeywordsWithSynonyms,
+    buildKeywordSearchQueries,
+    normalizePostCommentConfig
+  } = await import('../comments_helper.js');
+
+  assert.ok(Array.isArray(DEFAULT_KEYWORD_GROUPS) && DEFAULT_KEYWORD_GROUPS.length >= 4);
+  const expanded = expandKeywordsWithSynonyms('lắp internet', { enabled: true });
+  assert.equal(expanded[0], 'lắp internet');
+  assert.equal(expanded.includes('lắp wifi'), true);
+  assert.equal(expanded.includes('lắp mạng'), true);
+  assert.equal(expanded.includes('kéo mạng'), true);
+
+  const disabled = expandKeywordsWithSynonyms('lắp internet', { enabled: false });
+  assert.deepEqual(disabled, ['lắp internet']);
+
+  const expandedQueries = buildKeywordSearchQueries('lắp internet', 'Quy Nhơn', { expandSynonyms: true });
+  assert.equal(expandedQueries.includes('lắp internet Quy Nhơn'), true);
+  assert.equal(expandedQueries.includes('lắp wifi Quy Nhơn'), true);
+  assert.equal(expandedQueries.length > 2, true);
+
+  assert.equal(normalizePostCommentConfig({ mode: 'keyword_search' }).expandSynonyms, true);
+  assert.equal(normalizePostCommentConfig({ mode: 'keyword_search', expandSynonyms: false }).expandSynonyms, false);
+});

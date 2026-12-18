@@ -55,12 +55,13 @@ import {
   normalizePostCommentConfig,
   pickCommentTextForPost,
   parseKeywordList,
+  expandKeywordsWithSynonyms,
   buildKeywordSearchQueries,
   buildFacebookSearchPostsUrl
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261217_1725';
+const WORKER_VERSION = '20261218_0915';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -6135,7 +6136,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
     return { ok: false, error: 'Vui lòng nhập nội dung bình luận trước khi chạy.' };
   }
   const searchQueries = config.mode === 'keyword_search'
-    ? buildKeywordSearchQueries(config.searchKeywords, config.searchLocations)
+    ? buildKeywordSearchQueries(config.searchKeywords, config.searchLocations, { expandSynonyms: config.expandSynonyms })
     : [];
   if (config.mode === 'keyword_search' && !searchQueries.length) {
     return { ok: false, error: 'Vui lòng nhập ít nhất 1 từ khóa mục tiêu để săn bài (VD: khai trương, chuyển nhà).' };
@@ -6303,7 +6304,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
           let lastSearchDiag = null;
 
           if (config.mode === 'keyword_search') {
-            const includeKwList = parseKeywordList(config.searchKeywords);
+            const includeKwList = expandKeywordsWithSynonyms(config.searchKeywords, { enabled: config.expandSynonyms, maxPerGroup: 12 });
             const excludeKwList = parseKeywordList(config.excludeKeywords);
             const rotatedQueries = searchQueries.length > 1
               ? [...searchQueries.slice(accIdx % searchQueries.length), ...searchQueries.slice(0, accIdx % searchQueries.length)]

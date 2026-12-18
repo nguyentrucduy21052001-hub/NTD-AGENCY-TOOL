@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#070b14">
   <title>CMT lại bài viết đã đăng – NTD Agency</title>
-  <script src="web_adapter.js?v=20261217_1725"></script>
+  <script src="web_adapter.js?v=20261218_0915"></script>
   <script>
     (function() {
       var t = localStorage.getItem('ntd_theme') || 'dark';
@@ -30,7 +30,7 @@
     })();
   </script>
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="sidebar.css?v=20261217_1725">
+  <link rel="stylesheet" href="sidebar.css?v=20261218_0915">
   <style>
     :root {
       --cm-bg: #f3f5fa;
@@ -426,6 +426,75 @@
       font-family: inherit;
     }
     .cm-preset-btn:hover { background: rgba(56, 189, 248, 0.22); }
+    .cm-kw-groups-wrap {
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--cm-border);
+      background: rgba(15, 23, 42, 0.35);
+    }
+    .cm-kw-groups-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--cm-muted);
+      flex-wrap: wrap;
+    }
+    .cm-kw-groups-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .cm-kw-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      background: rgba(56, 189, 248, 0.1);
+      color: var(--cm-text);
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all .15s ease;
+    }
+    .cm-kw-chip:hover {
+      border-color: #38bdf8;
+      background: rgba(56, 189, 248, 0.22);
+    }
+    .cm-kw-chip.custom {
+      border-color: rgba(168, 85, 247, 0.45);
+      background: rgba(168, 85, 247, 0.14);
+    }
+    .cm-kw-chip.custom:hover {
+      border-color: #c084fc;
+      background: rgba(168, 85, 247, 0.25);
+    }
+    .cm-kw-chip-del {
+      margin-left: 2px;
+      padding: 0 4px;
+      border: none;
+      background: transparent;
+      color: #fca5a5;
+      font-weight: 900;
+      cursor: pointer;
+      font-size: 12px;
+      line-height: 1;
+    }
+    .cm-kw-chip-del:hover { color: #ef4444; }
+    .cm-kw-save-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+      align-items: center;
+    }
+    .cm-kw-save-row[hidden] { display: none !important; }
     .cm-hint {
       font-size: 11.5px;
       color: var(--cm-muted);
@@ -462,11 +531,25 @@
         <section class="cm-card cm-kw-card" id="cmKeywordCard" hidden>
           <h2>
             <span>🎯 Săn bài viết theo Từ khóa (Facebook Search Posts)</span>
-            <button type="button" class="cm-preset-btn" id="cmKwPresetBtn">+ Mẫu khai trương / chuyển nhà</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" class="cm-preset-btn" id="cmKwSaveGroupToggleBtn">💾 Lưu thành nhóm</button>
+              <button type="button" class="cm-preset-btn" id="cmKwClearBtn" style="border-color:rgba(248,113,113,0.4);background:rgba(248,113,113,0.1);color:#fca5a5">✕ Xóa hết</button>
+            </div>
           </h2>
+          <div class="cm-kw-groups-wrap">
+            <div class="cm-kw-groups-head">
+              <span>📂 Chọn nhanh nhóm từ khóa (bấm để cộng dồn vào danh sách):</span>
+            </div>
+            <div class="cm-kw-groups-bar" id="cmKwGroupsBar"></div>
+            <div class="cm-kw-save-row" id="cmKwSaveGroupRow" hidden>
+              <input type="text" class="cm-input" id="cmKwNewGroupName" placeholder="Đặt tên nhóm mới (VD: Khách trọ Quy Nhơn)..." style="flex:1;padding:6px 10px;font-size:12px">
+              <button type="button" class="cm-btn primary" id="cmKwSaveGroupConfirmBtn" style="padding:6px 12px;font-size:12px">Lưu nhóm</button>
+              <button type="button" class="cm-btn" id="cmKwSaveGroupCancelBtn" style="padding:6px 10px;font-size:12px">Hủy</button>
+            </div>
+          </div>
           <div class="cm-field">
             <label for="cmSearchKeywords">Từ khóa mục tiêu (mỗi dòng 1 từ khóa hoặc ngăn bằng dấu phẩy):</label>
-            <textarea class="cm-textarea" id="cmSearchKeywords" style="min-height:84px" placeholder="VD:&#10;khai trương&#10;chuyển nhà&#10;về nhà mới&#10;thuê mặt bằng&#10;mới mở quán"></textarea>
+            <textarea class="cm-textarea" id="cmSearchKeywords" style="min-height:84px" placeholder="VD:&#10;lắp internet&#10;tìm phòng trọ&#10;khai trương&#10;chuyển nhà"></textarea>
           </div>
           <div class="cm-row-2">
             <div class="cm-field">
@@ -497,6 +580,10 @@
               <label class="cm-check-line" style="margin-top:6px" title="Lưu lịch sử bài đã CMT chung giữa tất cả các nick để không 2 nick CMT trùng cùng 1 bài của khách">
                 <input type="checkbox" id="cmDedupeAcrossCheck" checked>
                 <span>🛡️ Chống CMT trùng giữa các nick</span>
+              </label>
+              <label class="cm-check-line" style="margin-top:6px" title="Tự động hiểu và mở rộng các từ khóa cùng nghĩa (VD: gõ 'lắp internet' sẽ tự quét & khớp thêm 'lắp wifi', 'lắp mạng', 'kéo mạng'...)">
+                <input type="checkbox" id="cmExpandSynonymsCheck" checked>
+                <span>🧠 Tự mở rộng từ đồng nghĩa (VD: lắp internet ⇄ lắp wifi)</span>
               </label>
             </div>
           </div>
@@ -613,7 +700,7 @@
 
   <div class="cm-toast" id="cmToast"></div>
 
-  <script type="module" src="comments.js?v=20261217_1725"></script>
-  <script type="module" src="sidebar.js?v=20261217_1725"></script>
+  <script type="module" src="comments.js?v=20261218_0915"></script>
+  <script type="module" src="sidebar.js?v=20261218_0915"></script>
 </body>
 </html>

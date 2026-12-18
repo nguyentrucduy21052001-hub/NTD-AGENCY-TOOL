@@ -84,8 +84,78 @@ export function parseKeywordList(raw = '') {
   return out;
 }
 
-export function buildKeywordSearchQueries(keywordsRaw = '', locationsRaw = '') {
-  const keywords = parseKeywordList(keywordsRaw);
+export const DEFAULT_KEYWORD_GROUPS = [
+  {
+    id: 'preset_khai_truong',
+    name: '🎉 Khai trương / Mở quán',
+    keywords: ['khai trương', 'grand opening', 'sắp khai trương', 'tưng bừng khai trương', 'mở quán', 'thuê mặt bằng']
+  },
+  {
+    id: 'preset_nha_tro',
+    name: '🏠 Nhà trọ / Sinh viên',
+    keywords: ['tìm phòng trọ', 'cần thuê phòng trọ', 'nhà trọ sinh viên', 'thuê nhà nguyên căn', 'chuyển trọ', 'tìm người ở ghép']
+  },
+  {
+    id: 'preset_chuyen_nha',
+    name: '🚚 Chuyển nhà / Tân gia',
+    keywords: ['chuyển nhà', 'về nhà mới', 'tân gia', 'nhận bàn giao nhà', 'dọn về nhà mới']
+  },
+  {
+    id: 'preset_wifi_internet',
+    name: '📶 Cần lắp Wifi / Internet',
+    keywords: ['lắp internet', 'lắp wifi', 'cần lắp wifi', 'lắp mạng nào tốt', 'nên lắp wifi hãng nào', 'wifi bị lag', 'kéo mạng']
+  }
+];
+
+export const KEYWORD_SYNONYM_GROUPS = [
+  ['lắp internet', 'lắp wifi', 'lắp mạng', 'kéo mạng', 'cần lắp wifi', 'cần lắp mạng', 'cần lắp internet', 'lắp mạng nào tốt', 'nên lắp wifi hãng nào', 'mạng wifi', 'wifi bị lag', 'mạng chậm'],
+  ['khai trương', 'grand opening', 'sắp khai trương', 'tưng bừng khai trương', 'mở quán', 'mở shop', 'khai trương cửa hàng', 'mở cửa hàng'],
+  ['chuyển nhà', 'về nhà mới', 'dọn về nhà mới', 'tân gia', 'nhận bàn giao nhà', 'xây nhà mới'],
+  ['tìm phòng trọ', 'cần thuê phòng trọ', 'nhà trọ sinh viên', 'thuê phòng trọ', 'chuyển trọ', 'tìm trọ', 'thuê nhà nguyên căn', 'cần thuê nhà', 'tìm người ở ghép'],
+  ['thuê mặt bằng', 'tìm mặt bằng', 'sang nhượng mặt bằng', 'mở văn phòng', 'setup quán']
+];
+
+export function expandKeywordsWithSynonyms(keywordsRaw = '', { enabled = true, maxPerGroup = 6 } = {}) {
+  const base = parseKeywordList(keywordsRaw);
+  if (!enabled || !base.length) return base;
+
+  const out = [];
+  const seen = new Set();
+  const pushUnique = (kw) => {
+    const clean = String(kw || '').replace(/\s+/g, ' ').trim();
+    const nk = normalizeVietnameseMatchText(clean);
+    if (!nk || seen.has(nk)) return false;
+    seen.add(nk);
+    out.push(clean);
+    return true;
+  };
+
+  for (const kw of base) pushUnique(kw);
+
+  const limit = Math.max(1, Number(maxPerGroup) || 6);
+  for (const kw of base) {
+    const nk = normalizeVietnameseMatchText(kw);
+    if (!nk) continue;
+    for (const group of KEYWORD_SYNONYM_GROUPS) {
+      const matched = group.some(item => {
+        const ni = normalizeVietnameseMatchText(item);
+        return ni && (nk === ni || nk.includes(ni) || ni.includes(nk));
+      });
+      if (!matched) continue;
+      let added = 0;
+      for (const syn of group) {
+        if (added >= limit) break;
+        if (pushUnique(syn)) added++;
+      }
+    }
+  }
+  return out;
+}
+
+export function buildKeywordSearchQueries(keywordsRaw = '', locationsRaw = '', { expandSynonyms = false, maxPerGroup = 5 } = {}) {
+  const keywords = expandSynonyms
+    ? expandKeywordsWithSynonyms(keywordsRaw, { enabled: true, maxPerGroup })
+    : parseKeywordList(keywordsRaw);
   const locations = parseKeywordList(locationsRaw);
   if (!keywords.length) return [];
   if (!locations.length) return keywords;
@@ -293,6 +363,7 @@ export function normalizePostCommentConfig(raw = {}) {
     searchKeywords: String(raw.searchKeywords || '').trim(),
     searchLocations: String(raw.searchLocations || '').trim(),
     excludeKeywords: String(raw.excludeKeywords || '').trim(),
+    expandSynonyms: raw.expandSynonyms !== undefined ? Boolean(raw.expandSynonyms) : true,
     recentOnly: raw.recentOnly !== undefined ? Boolean(raw.recentOnly) : true,
     maxPostAgeDays,
     dedupeAcrossAccounts: raw.dedupeAcrossAccounts !== undefined ? Boolean(raw.dedupeAcrossAccounts) : true
