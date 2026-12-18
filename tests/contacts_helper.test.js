@@ -275,3 +275,10 @@ test('contact sharing permissions, visibility, edit rights, and shared filters w
   );
   assert.equal(filterContacts(contacts, { query: 'hoangdtm3' }, {}, sharesMap).length, 1);
 });
+
+test('parseGvizResponseText throws clear Vietnamese error when sheet returns HTML instead of JSON', () => {
+  assert.throws(
+    () => parseGvizResponseText('<!doctype html><html><body>Sign in</body></html>'),
+    /Không đọc được dữ liệu Google Sheet/i
+  );
+});

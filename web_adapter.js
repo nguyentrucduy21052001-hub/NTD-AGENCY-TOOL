@@ -331,7 +331,7 @@
   // Nạp ngầm Background Worker vào Web Platform để xử lý toàn bộ tác vụ đăng bài, chiến dịch và quét số
   let _workerLoadPromise = null;
   try {
-    _workerLoadPromise = import('./worker.js?v=20261217_1725')
+    _workerLoadPromise = import('./worker.js?v=20261218_1655')
       .then(() => {
         console.log('✅ [NTD Agency] Background Worker đã nạp thành công vào Web Platform!');
         return true;
@@ -447,6 +447,12 @@
         'FB_NOTIFY_SCAN_START',
         'FB_NOTIFY_SCAN_STOP',
         'FB_NOTIFY_SCAN_GET_STATUS',
+        'FB_NOTIFY_AUTO_SCAN_SET',
+        'FB_NOTIFY_AUTO_SCAN_GET',
+        'POST_COMMENT_START',
+        'POST_COMMENT_STOP',
+        'POST_COMMENT_GET_STATUS',
+        'POST_COMMENT_CLEAR_LOGS',
         'rinPair',
         'rinTest',
         'rinNotify',
@@ -554,6 +560,7 @@
 
       const isScheduleCmd = Boolean(message?.type && message.type.startsWith('SCHEDULE_'));
       const isZaloCmd = message?.type === 'rinPair' || message?.type === 'rinTest' || message?.type === 'rinNotify' || message?.type === 'rinPower';
+      const isPostCommentCmd = Boolean(message?.type && message.type.startsWith('POST_COMMENT_'));
 
       if (message?.type && EXT_PRIVILEGED.has(message.type) && typeof window.chrome?.runtime?.sendToExtension === 'function') {
         try {
@@ -566,8 +573,7 @@
             extResp.success ||
             isScheduleCmd ||
             isProxyCmd ||
-            (isZaloCmd && hasRealBridgeReply) ||
-            (isAuthCmd && hasRealBridgeReply)
+            hasRealBridgeReply
           );
           if (hasExtAnswer) {
             sendResponse(extResp);
@@ -583,6 +589,20 @@
             return;
           }
         } catch (_) {}
+      }
+
+      if (isPostCommentCmd) {
+        if (message.type === 'POST_COMMENT_GET_STATUS') {
+          sendResponse({ ok: false, webFallback: true, extensionUnsupported: true, running: false });
+          return;
+        }
+        sendResponse({
+          ok: false,
+          webFallback: true,
+          extensionUnsupported: true,
+          error: 'Tính năng CMT bài viết yêu cầu cài đặt và bật Extension NTD Agency trên Chrome.'
+        });
+        return;
       }
 
       if (isZaloCmd) {
