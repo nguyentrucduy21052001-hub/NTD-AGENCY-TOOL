@@ -173,10 +173,14 @@ test('expandKeywordsWithSynonyms and DEFAULT_KEYWORD_GROUPS expand "lắp intern
   const disabled = expandKeywordsWithSynonyms('lắp internet', { enabled: false });
   assert.deepEqual(disabled, ['lắp internet']);
 
-  const expandedQueries = buildKeywordSearchQueries('lắp internet', 'Quy Nhơn', { expandSynonyms: true });
-  assert.equal(expandedQueries.includes('lắp internet Quy Nhơn'), true);
-  assert.equal(expandedQueries.includes('lắp wifi Quy Nhơn'), true);
-  assert.equal(expandedQueries.length > 2, true);
+  // Typo resilience: "lắp inernet" still expands to wifi/mạng synonyms
+  const typoExpanded = expandKeywordsWithSynonyms('lắp inernet', { enabled: true });
+  assert.equal(typoExpanded.includes('lắp wifi'), true);
+  assert.equal(typoExpanded.includes('lắp mạng'), true);
+
+  // Search URLs stay fast (no URL multiplication); synonym matching happens on the search results page
+  const fastQueries = buildKeywordSearchQueries('lắp internet', 'Quy Nhơn');
+  assert.deepEqual(fastQueries, ['lắp internet Quy Nhơn']);
 
   assert.equal(normalizePostCommentConfig({ mode: 'keyword_search' }).expandSynonyms, true);
   assert.equal(normalizePostCommentConfig({ mode: 'keyword_search', expandSynonyms: false }).expandSynonyms, false);

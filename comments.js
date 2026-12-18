@@ -7,10 +7,11 @@ await enforceLicenseGate();
 import {
   DEFAULT_KEYWORD_GROUPS,
   parseKeywordList,
+  expandKeywordsWithSynonyms,
   normalizePostCommentConfig,
   pickCommentTextForPost,
   buildKeywordSearchQueries
-} from './comments_helper.js?v=20261218_0915';
+} from './comments_helper.js?v=20261218_0925';
 
 const $ = id => document.getElementById(id);
 
@@ -210,11 +211,10 @@ function updateQueryPreviewHint() {
   const hint = $('cmQueryPreviewHint');
   if (!hint) return;
   const expandSynonyms = $('cmExpandSynonymsCheck') ? Boolean($('cmExpandSynonymsCheck').checked) : true;
-  const rawKwCount = parseKeywordList($('cmSearchKeywords')?.value || '').length;
+  const rawKeywords = parseKeywordList($('cmSearchKeywords')?.value || '');
   const queries = buildKeywordSearchQueries(
     $('cmSearchKeywords')?.value || '',
-    $('cmSearchLocations')?.value || '',
-    { expandSynonyms }
+    $('cmSearchLocations')?.value || ''
   );
   if (!queries.length) {
     hint.textContent = 'Nhập từ khóa hoặc bấm chọn nhanh 1 nhóm từ khóa phía trên. Để trống khu vực để quét phủ toàn quốc.';
@@ -222,8 +222,16 @@ function updateQueryPreviewHint() {
   }
   const preview = queries.slice(0, 4).map(q => `"${q}"`).join(', ');
   const more = queries.length > 4 ? ` (+${queries.length - 4} truy vấn khác)` : '';
-  const synNote = expandSynonyms && queries.length > rawKwCount ? ' (đã mở rộng đồng nghĩa)' : '';
-  hint.textContent = `🔍 Sẽ tìm ${queries.length} truy vấn${synNote} trên Facebook Search Posts: ${preview}${more}.`;
+  let synText = '';
+  if (expandSynonyms) {
+    const expanded = expandKeywordsWithSynonyms(rawKeywords, { enabled: true, maxPerGroup: 12 });
+    const extra = expanded.slice(rawKeywords.length);
+    if (extra.length > 0) {
+      const extraPreview = extra.slice(0, 5).join(', ') + (extra.length > 5 ? ` (+${extra.length - 5} từ)` : '');
+      synText = ` · 🧠 Tự khớp mở rộng: ${extraPreview}`;
+    }
+  }
+  hint.textContent = `🔍 Sẽ tìm ${queries.length} truy vấn: ${preview}${more}${synText}.`;
 }
 
 function readConfigFromUI() {

@@ -108,14 +108,14 @@ export const DEFAULT_KEYWORD_GROUPS = [
 ];
 
 export const KEYWORD_SYNONYM_GROUPS = [
-  ['lắp internet', 'lắp wifi', 'lắp mạng', 'kéo mạng', 'cần lắp wifi', 'cần lắp mạng', 'cần lắp internet', 'lắp mạng nào tốt', 'nên lắp wifi hãng nào', 'mạng wifi', 'wifi bị lag', 'mạng chậm'],
-  ['khai trương', 'grand opening', 'sắp khai trương', 'tưng bừng khai trương', 'mở quán', 'mở shop', 'khai trương cửa hàng', 'mở cửa hàng'],
-  ['chuyển nhà', 'về nhà mới', 'dọn về nhà mới', 'tân gia', 'nhận bàn giao nhà', 'xây nhà mới'],
-  ['tìm phòng trọ', 'cần thuê phòng trọ', 'nhà trọ sinh viên', 'thuê phòng trọ', 'chuyển trọ', 'tìm trọ', 'thuê nhà nguyên căn', 'cần thuê nhà', 'tìm người ở ghép'],
+  ['lắp internet', 'lắp inernet', 'lắp wifi', 'lắp wi fi', 'lắp mạng', 'kéo mạng', 'cần lắp wifi', 'cần lắp mạng', 'cần lắp internet', 'lắp mạng nào tốt', 'nên lắp wifi hãng nào', 'mạng wifi', 'wifi bị lag', 'mạng chậm', 'cáp quang'],
+  ['khai trương', 'grand opening', 'sắp khai trương', 'tưng bừng khai trương', 'mở quán', 'mở shop', 'khai trương cửa hàng', 'mở cửa hàng', 'khai trương spa', 'khai trương quán'],
+  ['chuyển nhà', 'về nhà mới', 'dọn về nhà mới', 'tân gia', 'nhận bàn giao nhà', 'xây nhà mới', 'nhà mới'],
+  ['tìm phòng trọ', 'cần thuê phòng trọ', 'nhà trọ sinh viên', 'thuê phòng trọ', 'phòng trọ', 'chuyển trọ', 'tìm trọ', 'thuê nhà nguyên căn', 'cần thuê nhà', 'tìm người ở ghép'],
   ['thuê mặt bằng', 'tìm mặt bằng', 'sang nhượng mặt bằng', 'mở văn phòng', 'setup quán']
 ];
 
-export function expandKeywordsWithSynonyms(keywordsRaw = '', { enabled = true, maxPerGroup = 6 } = {}) {
+export function expandKeywordsWithSynonyms(keywordsRaw = '', { enabled = true, maxPerGroup = 12 } = {}) {
   const base = parseKeywordList(keywordsRaw);
   if (!enabled || !base.length) return base;
 
@@ -132,7 +132,7 @@ export function expandKeywordsWithSynonyms(keywordsRaw = '', { enabled = true, m
 
   for (const kw of base) pushUnique(kw);
 
-  const limit = Math.max(1, Number(maxPerGroup) || 6);
+  const limit = Math.max(1, Number(maxPerGroup) || 12);
   for (const kw of base) {
     const nk = normalizeVietnameseMatchText(kw);
     if (!nk) continue;
@@ -152,10 +152,10 @@ export function expandKeywordsWithSynonyms(keywordsRaw = '', { enabled = true, m
   return out;
 }
 
-export function buildKeywordSearchQueries(keywordsRaw = '', locationsRaw = '', { expandSynonyms = false, maxPerGroup = 5 } = {}) {
-  const keywords = expandSynonyms
-    ? expandKeywordsWithSynonyms(keywordsRaw, { enabled: true, maxPerGroup })
-    : parseKeywordList(keywordsRaw);
+export function buildKeywordSearchQueries(keywordsRaw = '', locationsRaw = '') {
+  // Chỉ tạo truy vấn tìm kiếm từ đúng từ khóa người dùng nhập (quét nhanh, không nhân bản URL);
+  // việc hiểu & khớp từ đồng nghĩa được áp dụng trực tiếp khi đọc bài trên trang kết quả!
+  const keywords = parseKeywordList(keywordsRaw);
   const locations = parseKeywordList(locationsRaw);
   if (!keywords.length) return [];
   if (!locations.length) return keywords;
