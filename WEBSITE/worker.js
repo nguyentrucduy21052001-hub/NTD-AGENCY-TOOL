@@ -5464,6 +5464,7 @@ async function appendPostCommentLog(entry) {
 
 async function enableRecentPostsFilterDomScript(enableRecent = true, enablePublicPosts = true) {
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const FILTER_HEAD_RE = /^(bộ lọc|filters)$/i;
   const ALL_TAB_RE = /^(tất cả|all|bài viết|posts)$/i;
   const RECENT_RE = /^(bài viết mới đây|bài viết gần đây|recent posts|postingan terbaru|publicaciones recientes|publications récentes|โพสต์ล่าสุด|最近の投稿|최신 게시물)$/i;
   const POSTS_FROM_RE = /^(bài viết của|posts from|người đăng)$/i;
@@ -5481,7 +5482,18 @@ async function enableRecentPostsFilterDomScript(enableRecent = true, enablePubli
     }
   };
 
-  // Click ĐÚNG 1 LẦN duy nhất (tránh bật rồi tắt hoặc mở rồi đóng ngay lập tức)
+  const hasNonZeroBox = (el) => {
+    if (!el || !el.isConnected) return false;
+    try {
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    } catch (_) {
+      return Boolean(el.isConnected);
+    }
+  };
+
   const clickOnce = (el) => {
     if (!el) return;
     try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
@@ -5493,22 +5505,53 @@ async function enableRecentPostsFilterDomScript(enableRecent = true, enablePubli
     ctrl && (ctrl.checked === true || ctrl.getAttribute?.('aria-checked') === 'true' || ctrl.getAttribute?.('aria-pressed') === 'true')
   );
 
-  const hasSubFiltersNow = () => {
-    const els = [...document.querySelectorAll('span, div, label, [role="switch"], input[type="checkbox"]')];
+  // Tìm đúng khung thanh Bộ lọc bên trái (KHÔNG loại trừ [role="main"] vì Facebook đặt Bộ lọc bên trong [role="main"]!)
+  const getFilterSidebarRoot = () => {
+    const heads = [...document.querySelectorAll('h1, h2, h3, h4, span, div')];
+    for (const h of heads) {
+      if (!isVisible(h)) continue;
+      if (h.closest?.('[role="feed"], [role="article"]')) continue;
+      const t = getTxt(h);
+      if (!t || t.length > 20 || !FILTER_HEAD_RE.test(t)) continue;
+      const rawInner = String(h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim();
+      if (rawInner && rawInner.length > 25) continue;
+
+      let best = h.parentElement || document;
+      let cur = h.parentElement;
+      for (let d = 0; d < 8 && cur && cur !== document.body; d++, cur = cur.parentElement) {
+        if (cur.querySelector?.('[role="feed"]')) break;
+        try {
+          const r = cur.getBoundingClientRect();
+          if (r && r.width > 520) break;
+        } catch (_) {}
+        best = cur;
+      }
+      return best;
+    }
+    return document;
+  };
+
+  const hasVisibleSubFilters = (root) => {
+    const scope = root || document;
+    const els = [...scope.querySelectorAll('span, div, label, [role="switch"], input[type="checkbox"]')];
     return els.some(el => {
+      if (el.closest?.('[role="feed"], [role="article"]')) return false;
+      const isCtrl = el.matches?.('input[type="checkbox"], [role="switch"], [role="checkbox"]');
+      if (isCtrl ? !hasNonZeroBox(el) : !isVisible(el)) return false;
       const t = getTxt(el);
       return t && t.length <= 45 && (RECENT_RE.test(t) || POSTS_FROM_RE.test(t) || PUBLIC_POSTS_RE.test(t));
     });
   };
 
-  const findSidebarAllButton = () => {
-    const els = [...document.querySelectorAll('a[role="link"], [role="link"], [role="button"], [role="tab"], [tabindex="0"], span, div')];
+  const findSidebarAllButton = (root) => {
+    const scope = root || document;
+    const els = [...scope.querySelectorAll('a[role="link"], [role="link"], [role="button"], [role="tab"], [tabindex="0"], span, div')];
     for (const el of els) {
       if (!isVisible(el)) continue;
-      if (el.closest?.('[role="main"], [role="feed"], [role="article"], [role="menu"], [role="listbox"]')) continue;
+      if (el.closest?.('[role="feed"], [role="article"], [role="menu"], [role="listbox"]')) continue;
       try {
         const r = el.getBoundingClientRect();
-        if (r && r.left > 440) continue; // Chỉ xét thanh Bộ lọc bên trái
+        if (r && r.left > 460) continue;
       } catch (_) {}
       const t = getTxt(el);
       if (!t || t.length > 20 || !ALL_TAB_RE.test(t)) continue;
@@ -5530,35 +5573,39 @@ async function enableRecentPostsFilterDomScript(enableRecent = true, enablePubli
   };
 
   try {
-    // 0. Chờ thanh Bộ lọc bên trái tải xong; nếu các nút con chưa hiện, bấm "Tất cả" để bung bộ lọc ra trước!
-    for (let wait = 0; wait < 14; wait++) {
-      if (hasSubFiltersNow() || findSidebarAllButton()) break;
+    // 0. Chờ thanh Bộ lọc bên trái tải xong (tối đa 4s)
+    let sidebar = document;
+    for (let wait = 0; wait < 16; wait++) {
+      sidebar = getFilterSidebarRoot();
+      if (hasVisibleSubFilters(sidebar) || findSidebarAllButton(sidebar)) break;
       await sleep(250);
     }
 
-    if (!hasSubFiltersNow()) {
-      const allBtn = findSidebarAllButton();
+    // Nếu các nút con ("Bài viết mới đây", "Bài viết của") chưa hiện -> BẤM NÚT "Tất cả" và chờ bung ra!
+    if (!hasVisibleSubFilters(sidebar)) {
+      const allBtn = findSidebarAllButton(sidebar);
       if (allBtn) {
         clickOnce(allBtn);
         result.allExpandedClicked = true;
         result.found = true;
-        // Đợi các nút con ("Bài viết mới đây", "Bài viết của") xuất hiện hoàn toàn
-        for (let w = 0; w < 16; w++) {
+        for (let w = 0; w < 18; w++) {
           await sleep(250);
-          if (hasSubFiltersNow()) break;
+          sidebar = getFilterSidebarRoot();
+          if (hasVisibleSubFilters(sidebar)) break;
         }
-        await sleep(400);
+        await sleep(500);
       }
     }
 
-    // 1. Bật nút "Bài viết mới đây" / "Bài viết gần đây"
+    // 1. Bật công tắc "Bài viết mới đây" / "Bài viết gần đây"
     if (enableRecent) {
+      sidebar = getFilterSidebarRoot();
       let targetCtrl = null;
       let fallbackContainer = null;
 
-      const directSwitches = [...document.querySelectorAll('input[type="checkbox"], [role="switch"], [role="checkbox"]')];
+      const directSwitches = [...sidebar.querySelectorAll('input[type="checkbox"], [role="switch"], [role="checkbox"]')];
       for (const sw of directSwitches) {
-        if (!sw.isConnected) continue;
+        if (!hasNonZeroBox(sw)) continue;
         const lbl = getTxt(sw);
         if (lbl && lbl.length <= 45 && RECENT_RE.test(lbl)) {
           targetCtrl = sw;
@@ -5568,9 +5615,10 @@ async function enableRecentPostsFilterDomScript(enableRecent = true, enablePubli
       }
 
       if (!targetCtrl) {
-        const labels = [...document.querySelectorAll('span, label, div')];
+        const labels = [...sidebar.querySelectorAll('span, label, div')];
         for (const el of labels) {
           if (!isVisible(el)) continue;
+          if (el.closest?.('[role="feed"], [role="article"]')) continue;
           const txt = getTxt(el);
           if (!txt || txt.length > 45 || !RECENT_RE.test(txt)) continue;
           let cur = el.parentElement;
@@ -5593,24 +5641,26 @@ async function enableRecentPostsFilterDomScript(enableRecent = true, enablePubli
           result.recentAlreadyOn = true;
         } else {
           clickOnce(targetCtrl);
-          await sleep(450);
+          await sleep(500);
           if (!isSwitchOn(targetCtrl) && fallbackContainer && fallbackContainer !== targetCtrl) {
             clickOnce(fallbackContainer);
-            await sleep(450);
+            await sleep(500);
           }
           result.recentClicked = true;
           result.clicked = true;
-          await sleep(1600);
+          await sleep(1800);
         }
       }
     }
 
-    // 2. Chọn "Bài viết của" -> "Bài viết công khai"
+    // 2. Mở "Bài viết của" -> chọn "Bài viết công khai"
     if (enablePublicPosts) {
-      const findVisibleByRe = (re, excludeMenu = false) => {
-        const els = [...document.querySelectorAll('[role="button"], [role="combobox"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], [tabindex="0"], span, div')];
+      sidebar = getFilterSidebarRoot();
+      const findVisibleByRe = (scope, re, excludeMenu = false) => {
+        const els = [...scope.querySelectorAll('[role="button"], [role="combobox"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], [tabindex="0"], span, div')];
         for (const el of els) {
           if (!isVisible(el)) continue;
+          if (el.closest?.('[role="feed"], [role="article"]')) continue;
           if (excludeMenu && el.closest?.('[role="menu"], [role="listbox"], [role="dialog"]')) continue;
           const t = getTxt(el);
           if (!t || t.length > 35 || !re.test(t)) continue;
@@ -5621,26 +5671,27 @@ async function enableRecentPostsFilterDomScript(enableRecent = true, enablePubli
         return null;
       };
 
-      const alreadyPublicEl = findVisibleByRe(PUBLIC_POSTS_RE, true);
+      const alreadyPublicEl = findVisibleByRe(sidebar, PUBLIC_POSTS_RE, true);
       if (alreadyPublicEl) {
         result.publicAlreadyOn = true;
         result.found = true;
       } else {
-        const postsFromEl = findVisibleByRe(POSTS_FROM_RE, true);
+        const postsFromEl = findVisibleByRe(sidebar, POSTS_FROM_RE, true);
         if (postsFromEl) {
           result.found = true;
           const trigger = postsFromEl.closest?.('[role="button"], [role="combobox"], [tabindex="0"]') || postsFromEl;
           clickOnce(trigger);
 
-          for (let attempt = 0; attempt < 12; attempt++) {
+          for (let attempt = 0; attempt < 14; attempt++) {
             await sleep(250);
-            const pubEl = findVisibleByRe(PUBLIC_POSTS_RE, false);
+            // Menu thả xuống của Facebook render dạng portal ở cuối document.body -> tìm trên toàn document
+            const pubEl = findVisibleByRe(document, PUBLIC_POSTS_RE, false);
             if (pubEl) {
               const clickTarget = pubEl.closest?.('[role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], [role="button"], [tabindex="0"]') || pubEl;
               clickOnce(clickTarget);
               result.publicClicked = true;
               result.clicked = true;
-              await sleep(1800);
+              await sleep(2000);
               break;
             }
           }
@@ -6522,6 +6573,9 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                 await chrome.tabs.update(postCommentCurrentTabId, { url: searchUrl, active: false }).catch(() => {});
                 if (!(await waitUntilLoaded(2400))) break;
               }
+
+              postCommentStatus.currentStep = `[${acc.name}] Đang bật Bộ lọc (Tất cả → Bài viết mới đây → Bài viết công khai) cho "${qStr}"...`;
+              broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
 
               const filterResArr = await chrome.scripting.executeScript({
                 target: { tabId: postCommentCurrentTabId },

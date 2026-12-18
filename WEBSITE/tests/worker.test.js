@@ -1776,7 +1776,11 @@ test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and 
     isConnected: true,
     innerText: 'Tất cả',
     textContent: 'Tất cả',
-    closest: (sel) => (sel.includes('role="button"') ? allTabBtn : null),
+    closest: (sel) => {
+      if (sel.includes('role="main"')) return { role: 'main' };
+      if (sel.includes('role="button"')) return allTabBtn;
+      return null;
+    },
     getAttribute: () => '',
     getBoundingClientRect: () => ({ left: 24, width: 160, height: 36 }),
     scrollIntoView: () => {},
