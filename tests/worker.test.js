@@ -1763,6 +1763,8 @@ test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and 
   assert.ok(start > 0 && end > start);
   const fnSrc = workerSrc.slice(start, end);
 
+  let allExpanded = false;
+  let allClickCount = 0;
   let recentChecked = false;
   let recentClickCount = 0;
   let dropdownOpen = false;
@@ -1770,11 +1772,22 @@ test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and 
   let publicSelected = false;
   let publicClickCount = 0;
 
+  const allTabBtn = {
+    isConnected: true,
+    innerText: 'Tất cả',
+    textContent: 'Tất cả',
+    closest: (sel) => (sel.includes('role="button"') ? allTabBtn : null),
+    getAttribute: () => '',
+    getBoundingClientRect: () => ({ left: 24, width: 160, height: 36 }),
+    scrollIntoView: () => {},
+    click: () => { allClickCount++; allExpanded = true; }
+  };
+
   const recentSwitch = {
     isConnected: true,
     get checked() { return recentChecked; },
     getAttribute: (k) => (k === 'aria-checked' ? String(recentChecked) : (k === 'aria-label' ? 'Bài viết mới đây' : '')),
-    getBoundingClientRect: () => ({ width: 40, height: 22 }),
+    getBoundingClientRect: () => ({ left: 24, width: 40, height: 22 }),
     scrollIntoView: () => {},
     dispatchEvent: () => {},
     click: () => { recentClickCount++; recentChecked = !recentChecked; }
@@ -1786,7 +1799,7 @@ test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and 
     textContent: 'Bài viết của',
     closest: () => null,
     getAttribute: () => '',
-    getBoundingClientRect: () => ({ width: 120, height: 24 }),
+    getBoundingClientRect: () => ({ left: 24, width: 120, height: 24 }),
     scrollIntoView: () => {},
     dispatchEvent: () => {},
     click: () => { postsFromClickCount++; dropdownOpen = !dropdownOpen; }
@@ -1798,7 +1811,7 @@ test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and 
     textContent: 'Bài viết công khai',
     closest: (sel) => (sel.includes('menuitem') ? publicOption : null),
     getAttribute: () => '',
-    getBoundingClientRect: () => ({ width: 140, height: 28 }),
+    getBoundingClientRect: () => ({ left: 24, width: 140, height: 28 }),
     scrollIntoView: () => {},
     dispatchEvent: () => {},
     click: () => { publicClickCount++; publicSelected = true; dropdownOpen = false; }
@@ -1818,6 +1831,8 @@ test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and 
     document: {
       body: {},
       querySelectorAll: (sel) => {
+        if (sel.includes('a[role="link"]')) return [allTabBtn];
+        if (!allExpanded) return [];
         if (sel.includes('input[type="checkbox"]') && !sel.includes('span')) return [recentSwitch];
         if (sel.includes('combobox')) return dropdownOpen ? [postsFromBtn, publicOption] : [postsFromBtn];
         return [recentSwitch, postsFromBtn];
@@ -1827,6 +1842,8 @@ test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and 
   vm.runInNewContext(fnSrc, ctx);
 
   const r = await ctx.enableRecentPostsFilterDomScript(true, true);
+  assert.equal(r.allExpandedClicked, true);
+  assert.equal(allClickCount, 1);
   assert.equal(r.recentClicked, true);
   assert.equal(r.publicClicked, true);
   assert.equal(r.clicked, true);
