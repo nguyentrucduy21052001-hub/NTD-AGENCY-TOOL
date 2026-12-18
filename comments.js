@@ -19,6 +19,33 @@ let accountGroupsList = [];
 let selectedIds = new Set();
 let logsList = [];
 let currentMode = 'own_posts';
+let livePollTimer = null;
+
+function stopLiveStatusPoll() {
+  if (livePollTimer) {
+    clearInterval(livePollTimer);
+    livePollTimer = null;
+  }
+}
+
+function startLiveStatusPoll() {
+  if (livePollTimer) return;
+  livePollTimer = setInterval(async () => {
+    try {
+      const stRes = await sendExtCommand({ type: 'POST_COMMENT_GET_STATUS' }).catch(() => null);
+      if (!stRes?.ok) return;
+      if (stRes.status) renderStatus(stRes.status);
+      if (Array.isArray(stRes.logs)) {
+        logsList = stRes.logs;
+        chrome.storage.local.set({ postCommentLogs: logsList }).catch(() => {});
+        renderLogs();
+      }
+      if (!stRes.running && !stRes.status?.running) {
+        stopLiveStatusPoll();
+      }
+    } catch (_) {}
+  }, 3000);
+}
 
 function escapeHtml(str) {
   return String(str || '')
@@ -211,6 +238,8 @@ function saveConfigDebounced() {
 
 function renderStatus(st = {}) {
   const running = Boolean(st?.running);
+  if (running) startLiveStatusPoll();
+  else stopLiveStatusPoll();
   if ($('cmStartBtn')) $('cmStartBtn').hidden = running;
   if ($('cmStopBtn')) $('cmStopBtn').hidden = !running;
 
@@ -405,6 +434,7 @@ $('cmStartBtn')?.addEventListener('click', async () => {
       accounts: allAccounts
     });
     if (res?.ok) {
+      startLiveStatusPoll();
       showToast(`🚀 Đã bắt đầu CMT tối đa ${config.postCountPerAccount} bài/nick (${ids.length} nick)!`);
     } else {
       alert(res?.error || 'Không khởi động được tiến trình CMT bài viết. Hãy kiểm tra Extension bản mới nhất.');
@@ -457,6 +487,7 @@ chrome.runtime?.onMessage?.addListener((msg) => {
   }
   if (msg.type === 'POST_COMMENT_LOG' && Array.isArray(msg.logs)) {
     logsList = msg.logs;
+    chrome.storage.local.set({ postCommentLogs: logsList }).catch(() => {});
     renderLogs();
   }
 });

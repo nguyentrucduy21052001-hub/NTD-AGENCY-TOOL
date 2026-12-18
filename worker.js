@@ -5373,27 +5373,27 @@ async function executeCommentOnPostDomScript(commentText = '') {
         if (typeof KeyboardEvent !== 'undefined') {
           const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
           box.dispatchEvent(new KeyboardEvent('keydown', opts));
-          box.dispatchEvent(new KeyboardEvent('keypress', opts));
           box.dispatchEvent(new KeyboardEvent('keyup', opts));
-        }
-        const rpKey = Object.keys(box).find(k => k.startsWith('__reactProps$'));
-        const rp = rpKey ? box[rpKey] : null;
-        if (rp && typeof rp.onKeyDown === 'function') {
-          rp.onKeyDown({
-            key: 'Enter',
-            code: 'Enter',
-            keyCode: 13,
-            which: 13,
-            shiftKey: false,
-            ctrlKey: false,
-            metaKey: false,
-            altKey: false,
-            target: box,
-            currentTarget: box,
-            preventDefault: () => {},
-            stopPropagation: () => {},
-            persist: () => {}
-          });
+        } else {
+          const rpKey = Object.keys(box).find(k => k.startsWith('__reactProps$'));
+          const rp = rpKey ? box[rpKey] : null;
+          if (rp && typeof rp.onKeyDown === 'function') {
+            rp.onKeyDown({
+              key: 'Enter',
+              code: 'Enter',
+              keyCode: 13,
+              which: 13,
+              shiftKey: false,
+              ctrlKey: false,
+              metaKey: false,
+              altKey: false,
+              target: box,
+              currentTarget: box,
+              preventDefault: () => {},
+              stopPropagation: () => {},
+              persist: () => {}
+            });
+          }
         }
       } catch (_) {}
     };
@@ -5431,6 +5431,7 @@ async function executeCommentOnPostDomScript(commentText = '') {
       if (attempt === 4 && !findSendButton(false)) {
         dispatchEnter();
         submitTriggered = true;
+        break;
       }
       await sleep(450);
     }
@@ -5439,8 +5440,8 @@ async function executeCommentOnPostDomScript(commentText = '') {
       dispatchEnter();
     }
 
-    // Chờ tối đa ~6s và XÁC THỰC thực sự xem comment đã rời ô nhập hoặc xuất hiện trên bài hay chưa
-    for (let v = 0; v < 12; v++) {
+    // Chờ tối đa ~7s và XÁC THỰC thực sự xem comment đã rời ô nhập hoặc xuất hiện trên bài hay chưa (KHÔNG bấm gửi lại để tránh đăng lặp!)
+    for (let v = 0; v < 14; v++) {
       await sleep(500);
 
       const postAlerts = [...document.querySelectorAll('[role="alert"], [aria-live="assertive"], [aria-live="polite"]')].filter(visible).map(e => e.innerText || '').join(' ');
@@ -5454,16 +5455,6 @@ async function executeCommentOnPostDomScript(commentText = '') {
       if (boxCleared() || commentRenderedInPost()) {
         await sleep(500);
         return { status: 'success', note: 'Đã bình luận thành công.' };
-      }
-
-      // Thử bấm lại nút Gửi / Enter một lần nữa sau 1.5s nếu chữ vẫn kẹt trong ô nhập
-      if (v === 2) {
-        const retryBtn = findSendButton(false);
-        if (retryBtn) {
-          clickSendButton(retryBtn);
-        } else {
-          dispatchEnter();
-        }
       }
     }
 
