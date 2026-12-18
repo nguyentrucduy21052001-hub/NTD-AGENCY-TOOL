@@ -371,7 +371,14 @@ async function init() {
         if (ext.postCommentStatus) renderStatus(ext.postCommentStatus);
       }
       const stRes = await sendExtCommand({ type: 'POST_COMMENT_GET_STATUS' }).catch(() => null);
-      if (stRes?.ok && stRes.status) renderStatus(stRes.status);
+      if (stRes?.ok) {
+        if (stRes.status) renderStatus(stRes.status);
+        if (Array.isArray(stRes.logs) && stRes.logs.length > 0) {
+          logsList = stRes.logs;
+          chrome.storage.local.set({ postCommentLogs: logsList }).catch(() => {});
+          renderLogs();
+        }
+      }
     } catch (_) {}
   }
 }
@@ -536,6 +543,11 @@ chrome.runtime?.onMessage?.addListener((msg) => {
   if (msg.type === 'POST_COMMENT_PROGRESS' && msg.status) renderStatus(msg.status);
   if (msg.type === 'POST_COMMENT_DONE' && msg.status) {
     renderStatus(msg.status);
+    if (Array.isArray(msg.logs)) {
+      logsList = msg.logs;
+      chrome.storage.local.set({ postCommentLogs: logsList }).catch(() => {});
+      renderLogs();
+    }
     showToast(`✅ Hoàn tất CMT bài viết: ${msg.status.successCount || 0} thành công!`);
   }
   if (msg.type === 'POST_COMMENT_LOG' && Array.isArray(msg.logs)) {

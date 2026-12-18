@@ -4696,7 +4696,22 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
             : accounts.find(p => p.type !== 'fanpage' && p.cookies);
           const effectiveCookies = (acc.cookies && acc.cookies.trim()) ? acc.cookies : (parentAcc?.cookies || '');
           const cookieObj = sanitizeFacebookCookieObj(parseUniversalCookies(effectiveCookies));
-          if (!cookieObj?.c_user || !cookieObj?.xs) continue;
+          if (!cookieObj?.c_user || !cookieObj?.xs) {
+            postCommentStatus.failCount++;
+            await appendPostCommentLog({
+              id: crypto.randomUUID(),
+              accountId: acc.id,
+              accountName: acc.name || 'Nick FB',
+              groupName: '',
+              searchQuery: config.mode === 'keyword_search' ? searchQueries.slice(0, 2).join(', ') : '',
+              postUrl: '',
+              commentText: '',
+              status: 'error',
+              note: 'Cookie tài khoản thiếu c_user hoặc xs — hãy bấm Đồng bộ cookie lại.',
+              at: Date.now()
+            });
+            continue;
+          }
 
           const proxyToUse = acc.proxy || parentAcc?.proxy || null;
           await ensureAccountProxyReady(proxyToUse, acc.name);
@@ -6537,6 +6552,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
             const processedKeys = new Set(excludeKeys);
             let accAttempted = 0;
             let stopAccountLoop = false;
+            let lastScriptError = '';
 
             const commentViaFallbackTab = async (targetUrl, textToSend) => {
               let tempTab = null;
@@ -6618,7 +6634,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                   world: 'MAIN',
                   func: extractSearchPostsDomScript,
                   args: [remaining, Array.from(processedKeys), includeKwList, excludeKwList, qStr, config.maxPostAgeDays, Boolean(config.recentOnly && searchUrl.includes('&filters='))]
-                }).catch(() => []);
+                }).catch((err) => { lastScriptError = err?.message || String(err); return []; });
 
                 const batch = extRes?.[0]?.result?.posts || [];
                 if (extRes?.[0]?.result?.stats) lastSearchDiag = extRes[0].result.stats;
@@ -6790,7 +6806,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                 postUrl: fallbackScanUrl,
                 commentText: '',
                 status: 'skipped',
-                note: `Không tìm thấy bài viết công khai nào đạt điều kiện${lastSearchDiag ? ` (Thấy ${lastSearchDiag.totalCards} thẻ: ${lastSearchDiag.tooOld} quá hạn, ${lastSearchDiag.noKwMatch} không khớp key, ${lastSearchDiag.noLink} không có nút CMT/link, ${lastSearchDiag.duped} đã CMT, ${lastSearchDiag.excludedKw} bị loại trừ)` : ''}.`,
+                note: `Không tìm thấy bài viết công khai nào đạt điều kiện${lastSearchDiag ? ` (Thấy ${lastSearchDiag.totalCards} thẻ: ${lastSearchDiag.tooOld} quá hạn, ${lastSearchDiag.noKwMatch} không khớp key, ${lastSearchDiag.noLink} không có nút CMT/link, ${lastSearchDiag.duped} đã CMT, ${lastSearchDiag.excludedKw} bị loại trừ)` : (lastScriptError ? ` (Lỗi chạy script trên tab: ${lastScriptError})` : ' (Tab Facebook chưa tải kịp hoặc chưa đăng nhập)')}.`,
                 at: Date.now()
               });
             }
@@ -6981,6 +6997,19 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
           }
         } catch (accErr) {
           console.warn('[PostComment] Lỗi nick:', acc.name, accErr?.message || accErr);
+          postCommentStatus.failCount++;
+          await appendPostCommentLog({
+            id: crypto.randomUUID(),
+            accountId: acc.id,
+            accountName: acc.name || 'Nick FB',
+            groupName: '',
+            searchQuery: config.mode === 'keyword_search' ? searchQueries.slice(0, 2).join(', ') : '',
+            postUrl: '',
+            commentText: '',
+            status: 'error',
+            note: `Lỗi tiến trình nick: ${accErr?.message || String(accErr)}`,
+            at: Date.now()
+          });
         }
       }
     } catch (e) {
@@ -7015,7 +7044,8 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
         finishedAt: Date.now()
       };
       await chrome.storage.local.set({ postCommentStatus }).catch(() => {});
-      broadcastPostCommentEvent({ type: 'POST_COMMENT_DONE', status: postCommentStatus });
+      const { postCommentLogs: finalLogs = [] } = await chrome.storage.local.get('postCommentLogs').catch(() => ({ postCommentLogs: [] }));
+      broadcastPostCommentEvent({ type: 'POST_COMMENT_DONE', status: postCommentStatus, logs: Array.isArray(finalLogs) ? finalLogs : [] });
     }
   })();
 
@@ -11518,7 +11548,11 @@ function handleRuntimeMessage(m, sender, reply) {
     return true;
   }
   if (m.type === 'POST_COMMENT_GET_STATUS') {
-    reply({ ok: true, running: postCommentRunning, status: { ...postCommentStatus, running: postCommentRunning } });
+    chrome.storage.local.get('postCommentLogs').then(({ postCommentLogs = [] }) => {
+      reply({ ok: true, running: postCommentRunning, status: { ...postCommentStatus, running: postCommentRunning }, logs: Array.isArray(postCommentLogs) ? postCommentLogs : [] });
+    }).catch(() => {
+      reply({ ok: true, running: postCommentRunning, status: { ...postCommentStatus, running: postCommentRunning }, logs: [] });
+    });
     return true;
   }
   if (m.type === 'POST_COMMENT_CLEAR_LOGS') {
