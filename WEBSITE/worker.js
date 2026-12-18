@@ -5704,7 +5704,7 @@ async function enableRecentPostsFilterDomScript(enableRecent = true, enablePubli
     return result;
   }
 }
-function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords = [], excludeKeywords = [], queryLabel = '', maxPostAgeDays = 2) {
+function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords = [], excludeKeywords = [], queryLabel = '', maxPostAgeDays = 2, allowDeferredAgeCheck = false) {
   const norm = (str) => String(str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
   const excludeSet = new Set(Array.isArray(excludeKeys) ? excludeKeys : []);
   const inclNorms = (Array.isArray(keywords) ? keywords : []).map(norm).filter(Boolean);
@@ -5875,7 +5875,7 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
     if (!(out.url && out.creationTime) && startFiber?.child) {
       const queue = [startFiber.child];
       let childSteps = 0;
-      while (queue.length > 0 && childSteps < 16 && !(out.url && out.creationTime)) {
+      while (queue.length > 0 && childSteps < 40 && !(out.url && out.creationTime)) {
         const node = queue.shift();
         childSteps++;
         if (node.memoizedProps) scanObject(node.memoizedProps, 0);
@@ -6013,9 +6013,17 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
       }
     };
 
+    const pushLabelledBy = (el) => {
+      const ids = String(el?.getAttribute?.('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean);
+      for (const id of ids) {
+        const ref = document.getElementById?.(id);
+        if (ref) pushCand(ref.innerText || ref.textContent || ref.getAttribute?.('aria-label') || '');
+      }
+    };
     for (const a of links) {
       pushCand(a.getAttribute?.('aria-label'));
       pushCand(a.getAttribute?.('title'));
+      pushLabelledBy(a);
       pushCand(getCleanVisibleLinkText(a));
     }
     const abbrs = [...(art.querySelectorAll?.('abbr[title], span[aria-label], span[id]') || [])].slice(0, 20);
@@ -6146,8 +6154,10 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
 
     const tsInfo = extractArticleTimestamp(art, links, fiberInfo.creationTime);
     if (enforceAge) {
-      // Fail-closed: khi bật lọc theo ngày (mặc định 2 ngày), bắt buộc xác minh được tuổi bài <= ageLimit
-      if (tsInfo.ageDays === null || tsInfo.ageDays > ageLimit) { stats.tooOld++; continue; }
+      if (tsInfo.ageDays !== null && tsInfo.ageDays > ageLimit) { stats.tooOld++; continue; }
+      if (tsInfo.ageDays === null) {
+        if (!allowDeferredAgeCheck || /\b20(?:1\d|2[0-5])\b/.test(normText)) { stats.tooOld++; continue; }
+      }
     }
 
     seenLocal.add(postKey);
@@ -6514,8 +6524,12 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
           let lastSearchDiag = null;
 
           if (config.mode === 'keyword_search') {
+            const rawSearchKwNorms = new Set(parseKeywordList(config.searchKeywords).map(k => String(k || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/\s+/g, ' ').trim()));
             const includeKwList = expandKeywordsWithSynonyms(config.searchKeywords, { enabled: config.expandSynonyms, maxPerGroup: 12 });
-            const excludeKwList = parseKeywordList(config.excludeKeywords);
+            const excludeKwList = parseKeywordList(config.excludeKeywords).filter(ek => {
+              const nek = String(ek || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/\s+/g, ' ').trim();
+              return nek && !rawSearchKwNorms.has(nek);
+            });
             const rotatedQueries = searchQueries.length > 1
               ? [...searchQueries.slice(accIdx % searchQueries.length), ...searchQueries.slice(0, accIdx % searchQueries.length)]
               : searchQueries;
@@ -6603,7 +6617,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                   target: { tabId: postCommentCurrentTabId },
                   world: 'MAIN',
                   func: extractSearchPostsDomScript,
-                  args: [remaining, Array.from(processedKeys), includeKwList, excludeKwList, qStr, config.maxPostAgeDays]
+                  args: [remaining, Array.from(processedKeys), includeKwList, excludeKwList, qStr, config.maxPostAgeDays, Boolean(config.recentOnly && searchUrl.includes('&filters='))]
                 }).catch(() => []);
 
                 const batch = extRes?.[0]?.result?.posts || [];
