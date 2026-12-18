@@ -5494,7 +5494,7 @@ function enableRecentPostsFilterDomScript() {
 }
 
 function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords = [], excludeKeywords = [], queryLabel = '', maxPostAgeDays = 2) {
-  const norm = (str) => String(str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/\s+/g, ' ').trim();
+  const norm = (str) => String(str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
   const excludeSet = new Set(Array.isArray(excludeKeys) ? excludeKeys : []);
   const inclNorms = (Array.isArray(keywords) ? keywords : []).map(norm).filter(Boolean);
   const exclNorms = (Array.isArray(excludeKeywords) ? excludeKeywords : []).map(norm).filter(Boolean);
@@ -5508,6 +5508,25 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
     jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
     may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
     sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12
+  };
+
+  const hashStr = (str) => {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  };
+
+  const matchesKeywords = (normText) => {
+    if (inclNorms.length === 0) return true;
+    for (const k of inclNorms) {
+      if (normText.includes(k)) return true;
+      const parts = k.split(' ').filter(w => w.length >= 2);
+      if (parts.length >= 2 && parts.every(w => normText.includes(w))) return true;
+    }
+    return false;
   };
 
   const normalizePostUrlAndKey = (rawHref) => {
@@ -5567,6 +5586,13 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
           postKey: `fbid/${fbid.toLowerCase()}`
         };
       }
+      const mNumericId = p.match(/^\/(\d{10,22})\/?$/);
+      if (mNumericId) {
+        return {
+          postUrl: `https://www.facebook.com/${mNumericId[1]}`,
+          postKey: `fbid/${mNumericId[1]}`
+        };
+      }
       return null;
     } catch (_) {
       return null;
@@ -5575,14 +5601,14 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
 
   // Trích xuất URL bài viết & creation_time (Unix epoch) trực tiếp từ cây React Fiber của Facebook (chạy trong world: MAIN)
   const extractFromReactFiber = (domNode) => {
-    const out = { url: '', creationTime: 0, groupName: '' };
+    const out = { url: '', creationTime: 0, groupName: '', fallbackPostId: '' };
     if (!domNode) return out;
     const fiberKey = Object.keys(domNode).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
     if (!fiberKey) return out;
 
     const visitedObjs = new Set();
     const scanObject = (obj, depth) => {
-      if (!obj || typeof obj !== 'object' || depth > 5 || visitedObjs.size > 220) return;
+      if (!obj || typeof obj !== 'object' || depth > 6 || visitedObjs.size > 260) return;
       if (visitedObjs.has(obj)) return;
       visitedObjs.add(obj);
 
@@ -5593,9 +5619,20 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
       }
 
       for (const urlField of ['wwwURL', 'permalink_url', 'url', 'href']) {
-        if (!out.url && typeof obj[urlField] === 'string' && obj[urlField].includes('facebook.com')) {
-          const parsed = normalizePostUrlAndKey(obj[urlField]);
+        const val = obj[urlField];
+        if (!out.url && typeof val === 'string' && (val.includes('facebook.com') || val.startsWith('/'))) {
+          const parsed = normalizePostUrlAndKey(val);
           if (parsed) out.url = parsed.postUrl;
+        }
+      }
+
+      if (!out.fallbackPostId) {
+        for (const idField of ['post_id', 'legacy_fbid', 'story_fbid']) {
+          const iv = obj[idField];
+          if ((typeof iv === 'string' || typeof iv === 'number') && /^\d{10,22}$/.test(String(iv))) {
+            out.fallbackPostId = String(iv);
+            break;
+          }
         }
       }
 
@@ -5605,7 +5642,7 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
 
       if (out.url && out.creationTime) return;
       const keys = Object.keys(obj);
-      for (let i = 0; i < keys.length && i < 28; i++) {
+      for (let i = 0; i < keys.length && i < 32; i++) {
         const k = keys[i];
         if (k === 'children' || k === '_owner' || k === 'stateNode' || k.startsWith('__')) continue;
         const v = obj[k];
@@ -5614,12 +5651,30 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
       }
     };
 
-    let cur = domNode[fiberKey];
+    const startFiber = domNode[fiberKey];
+    let cur = startFiber;
     let steps = 0;
     while (cur && steps < 30 && !(out.url && out.creationTime)) {
       if (cur.memoizedProps) scanObject(cur.memoizedProps, 0);
       cur = cur.return;
       steps++;
+    }
+
+    // Quét thêm tối đa 16 fiber con (trường hợp Relay story nằm ở component con của card)
+    if (!(out.url && out.creationTime) && startFiber?.child) {
+      const queue = [startFiber.child];
+      let childSteps = 0;
+      while (queue.length > 0 && childSteps < 16 && !(out.url && out.creationTime)) {
+        const node = queue.shift();
+        childSteps++;
+        if (node.memoizedProps) scanObject(node.memoizedProps, 0);
+        if (node.child) queue.push(node.child);
+        if (node.sibling) queue.push(node.sibling);
+      }
+    }
+
+    if (!out.url && out.fallbackPostId) {
+      out.url = `https://www.facebook.com/${out.fallbackPostId}`;
     }
     return out;
   };
@@ -5709,7 +5764,7 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
       const cleanTxt = getCleanVisibleLinkText(a);
       if (cleanTxt && cleanTxt.length <= 45) candidates.push(cleanTxt);
     }
-    const abbrs = [...art.querySelectorAll('abbr[title], span[aria-label]')];
+    const abbrs = [...(art.querySelectorAll?.('abbr[title], span[aria-label]') || [])];
     for (const ab of abbrs) {
       const t = String(ab.getAttribute('title') || ab.getAttribute('aria-label') || '').trim();
       if (t && t.length <= 60) candidates.push(t);
@@ -5724,6 +5779,34 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
       if (age !== null) return { label: line, ageDays: age };
     }
     return { label: '', ageDays: null };
+  };
+
+  const COMMENT_BTN_EXACT_RE = /^(?:bình luận|comment|viết bình luận|write a comment|để lại bình luận|leave a comment)$/i;
+  const COMMENT_BTN_LOOSE_RE = /(?:bình luận|comment)/i;
+  const COMMENT_BTN_IGNORE_RE = /(?:thích|like|chia sẻ|share|phản hồi|xem thêm|xem tất cả|tất cả bình luận|view more|all comments|sắp xếp|sort|lọc|filter|\d+\s*(?:bình luận|comment))/i;
+
+  const findCardCommentButton = (art) => {
+    const btns = [...(art.querySelectorAll?.('[role="button"], button') || [])];
+    for (const b of btns) {
+      try {
+        if (typeof window?.getComputedStyle === 'function' && b.isConnected !== false) {
+          const st = window.getComputedStyle(b);
+          if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+        }
+        if (typeof b.getBoundingClientRect === 'function') {
+          const r = b.getBoundingClientRect();
+          if (r && r.width === 0 && r.height === 0) continue;
+        }
+      } catch (_) {}
+      const aria = String(b.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim();
+      const txt = String(b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
+      if (COMMENT_BTN_EXACT_RE.test(aria) || COMMENT_BTN_EXACT_RE.test(txt)) return b;
+      const combined = (aria || txt);
+      if (combined && combined.length <= 32 && COMMENT_BTN_LOOSE_RE.test(combined) && !COMMENT_BTN_IGNORE_RE.test(combined)) {
+        return b;
+      }
+    }
+    return null;
   };
 
   let cards = [...document.querySelectorAll('[role="article"]')].filter(el => el.parentElement?.closest('[role="article"]') === null);
@@ -5745,10 +5828,10 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
 
     const normText = norm(rawText);
     if (exclNorms.some(b => normText.includes(b))) { stats.excludedKw++; continue; }
-    if (inclNorms.length > 0 && !inclNorms.some(k => normText.includes(k))) { stats.noKwMatch++; continue; }
+    if (!matchesKeywords(normText)) { stats.noKwMatch++; continue; }
 
     // Kích hoạt hydrate lazy href trên các thẻ link đầu bài viết của Facebook
-    const links = [...art.querySelectorAll('a[href], a[role="link"]')];
+    const links = [...(art.querySelectorAll?.('a[href], a[role="link"]') || [])];
     for (let li = 0; li < Math.min(links.length, 8); li++) {
       const hrefNow = links[li].getAttribute('href') || '';
       if (!hrefNow || hrefNow === '#') {
@@ -5781,8 +5864,23 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
       }
     }
 
-    if (!matchedLink || !matchedLink.postKey) { stats.noLink++; continue; }
-    if (excludeSet.has(matchedLink.postKey) || seenLocal.has(matchedLink.postKey)) { stats.duped++; continue; }
+    if (!groupName) {
+      const heading = art.querySelector?.('h2, h3, h4, strong');
+      const hTxt = String(heading?.innerText || heading?.textContent || '').replace(/\s+/g, ' ').trim();
+      if (hTxt && hTxt.length >= 2 && hTxt.length <= 90) groupName = hTxt;
+    }
+
+    const commentBtn = findCardCommentButton(art);
+    let postKey = matchedLink?.postKey || '';
+    let postUrl = matchedLink?.postUrl || '';
+
+    // Nếu Facebook ẩn href="#" nhưng thẻ bài viết có nút "Bình luận" hiển thị -> vẫn lấy để CMT trực tiếp ngay trên trang Search!
+    if (!postKey) {
+      if (!commentBtn) { stats.noLink++; continue; }
+      postKey = `card/${hashStr(norm((groupName || '') + '|' + rawText.slice(0, 120)))}`;
+    }
+
+    if (excludeSet.has(postKey) || seenLocal.has(postKey)) { stats.duped++; continue; }
 
     const tsInfo = extractArticleTimestamp(art, links, fiberInfo.creationTime);
     if (enforceAge) {
@@ -5790,17 +5888,19 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
       if (tsInfo.ageDays === null && /\b20(?:1\d|2[0-5])\b/.test(normText)) { stats.tooOld++; continue; }
     }
 
-    seenLocal.add(matchedLink.postKey);
+    seenLocal.add(postKey);
 
-    if (!groupName) {
-      const heading = art.querySelector('h2, h3, h4, strong');
-      const hTxt = String(heading?.innerText || heading?.textContent || '').replace(/\s+/g, ' ').trim();
-      if (hTxt && hTxt.length >= 2 && hTxt.length <= 90) groupName = hTxt;
+    let cardDomId = '';
+    if (commentBtn) {
+      cardDomId = art.getAttribute?.('data-ntd-kw-card-id') || `ntd_kw_${posts.length}_${hashStr(postKey)}`;
+      try { art.setAttribute?.('data-ntd-kw-card-id', cardDomId); } catch (_) {}
     }
 
     posts.push({
-      postUrl: matchedLink.postUrl,
-      postKey: matchedLink.postKey,
+      postUrl,
+      postKey,
+      cardDomId,
+      canInlineComment: Boolean(commentBtn && cardDomId),
       groupName,
       searchQuery: String(queryLabel || ''),
       postTimeLabel: tsInfo.label || '',
@@ -5813,6 +5913,128 @@ function extractSearchPostsDomScript(maxCount = 20, excludeKeys = [], keywords =
     stats,
     scrollHeight: document.body?.scrollHeight || 0
   };
+}
+
+async function openSearchPostCardCommentDomScript(cardDomId = '') {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const visible = el => {
+    if (!el || !el.isConnected) return false;
+    try {
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 6 && r.height > 6;
+    } catch (_) {
+      return Boolean(el.isConnected);
+    }
+  };
+  try {
+    const bodyTxt = (document.body?.innerText || '').slice(0, 4000);
+    if (/đăng nhập vào facebook|log in to facebook|tạo tài khoản mới|create new account/i.test(bodyTxt) &&
+        !document.querySelector('[role="navigation"] a[href*="/me"], [aria-label*="Tài khoản" i], [aria-label*="Account" i]')) {
+      return { opened: false, authExpired: true, note: 'Phiên đăng nhập Facebook đã hết hạn (bị đăng xuất).' };
+    }
+    if (/bạn tạm thời bị chặn|tạm thời không thể sử dụng tính năng|we limit how often you can|you.?re temporarily restricted|action blocked/i.test(bodyTxt)) {
+      return { opened: false, rateLimited: true, note: 'Facebook giới hạn tính năng bình luận / Spam Rate Limit.' };
+    }
+
+    const card = cardDomId ? document.querySelector(`[data-ntd-kw-card-id="${cardDomId}"]`) : null;
+    if (!card || !card.isConnected) {
+      return { opened: false, note: 'Không còn thấy thẻ bài viết trên trang tìm kiếm.' };
+    }
+
+    const COMMENT_BTN_EXACT_RE = /^(?:bình luận|comment|viết bình luận|write a comment|để lại bình luận|leave a comment)$/i;
+    const COMMENT_BTN_LOOSE_RE = /(?:bình luận|comment)/i;
+    const COMMENT_BTN_IGNORE_RE = /(?:thích|like|chia sẻ|share|phản hồi|xem thêm|xem tất cả|tất cả bình luận|view more|all comments|sắp xếp|sort|lọc|filter|\d+\s*(?:bình luận|comment))/i;
+    const MAIN_COMPOSER_RE = /(bạn viết gì đi|bạn đang nghĩ gì|write something|what's on your mind)/i;
+
+    const btns = [...card.querySelectorAll('[role="button"], button')].filter(visible);
+    const cmtBtn = btns.find(b => {
+      const aria = String(b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      const txt = String(b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
+      if (COMMENT_BTN_EXACT_RE.test(aria) || COMMENT_BTN_EXACT_RE.test(txt)) return true;
+      const combined = aria || txt;
+      return Boolean(combined) && combined.length <= 32 && COMMENT_BTN_LOOSE_RE.test(combined) && !COMMENT_BTN_IGNORE_RE.test(combined);
+    });
+    if (!cmtBtn) {
+      return { opened: false, note: 'Không tìm thấy nút Bình luận trên thẻ bài viết.' };
+    }
+
+    try { card.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+    await sleep(250);
+    try { cmtBtn.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+    await sleep(150);
+
+    try {
+      if (typeof MouseEvent !== 'undefined') {
+        cmtBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+        cmtBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+        cmtBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      }
+    } catch (_) {}
+    try { cmtBtn.click(); } catch (_) {}
+
+    const hasCommentBox = (root) => {
+      if (!root) return false;
+      const boxes = [...root.querySelectorAll('[role="textbox"][contenteditable="true"], [contenteditable="true"][role="textbox"]')].filter(visible);
+      return boxes.some(b => {
+        const meta = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('aria-placeholder') || ''}`;
+        return !MAIN_COMPOSER_RE.test(meta);
+      });
+    };
+
+    const pickDialogPostUrl = (dlg) => {
+      try {
+        if (location?.href && !/\/search\//i.test(location.href) && /facebook\.com/i.test(location.href)) {
+          return location.href;
+        }
+        if (!dlg) return '';
+        const links = [...dlg.querySelectorAll('a[href]')];
+        for (const a of links) {
+          const href = a.getAttribute('href') || '';
+          if (/\/(?:posts|permalink|share\/[pvr]|reel|photo|watch|story\.php|permalink\.php)/i.test(href)) {
+            return new URL(href, location.origin).href;
+          }
+        }
+      } catch (_) {}
+      return '';
+    };
+
+    for (let i = 0; i < 12; i++) {
+      const dlg = document.querySelector('[role="dialog"]');
+      if (dlg && hasCommentBox(dlg)) {
+        return { opened: true, mode: 'dialog', resolvedPostUrl: pickDialogPostUrl(dlg) };
+      }
+      if (hasCommentBox(card)) {
+        return { opened: true, mode: 'inline', resolvedPostUrl: '' };
+      }
+      await sleep(300);
+    }
+
+    return { opened: false, note: 'Đã bấm nút Bình luận nhưng chưa thấy ô nhập bình luận hiện ra.' };
+  } catch (err) {
+    return { opened: false, note: err?.message || 'Lỗi khi mở khung bình luận trên bài viết.' };
+  }
+}
+
+function closeSearchPostDialogDomScript() {
+  try {
+    const dlg = document.querySelector('[role="dialog"]');
+    if (dlg) {
+      const closeBtn = dlg.querySelector('[aria-label="Đóng" i], [aria-label="Close" i], [role="button"][aria-label*="Đóng" i], [role="button"][aria-label*="Close" i]');
+      if (closeBtn) {
+        try { closeBtn.click(); } catch (_) {}
+      }
+    }
+    try {
+      if (typeof KeyboardEvent !== 'undefined') {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+      }
+    } catch (_) {}
+    return { closed: true };
+  } catch (_) {
+    return { closed: false };
+  }
 }
 
 async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, directAccounts = []) {
@@ -5998,7 +6220,39 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
               ? [...searchQueries.slice(accIdx % searchQueries.length), ...searchQueries.slice(0, accIdx % searchQueries.length)]
               : searchQueries;
 
-            for (let qi = 0; qi < rotatedQueries.length && mergedByKey.size < config.postCountPerAccount && !postCommentStop; qi++) {
+            const processedKeys = new Set(excludeKeys);
+            let accAttempted = 0;
+            let stopAccountLoop = false;
+
+            const commentViaFallbackTab = async (targetUrl, textToSend) => {
+              let tempTab = null;
+              try {
+                tempTab = await chrome.tabs.create({ url: targetUrl, active: false });
+                if (!tempTab?.id) return { status: 'error', note: 'Không mở được tab phụ để bình luận bài viết.' };
+                const deadline = Date.now() + 16000;
+                while (Date.now() < deadline && !postCommentStop) {
+                  const t = await chrome.tabs.get(tempTab.id).catch(() => null);
+                  if (!t) return { status: 'error', note: 'Tab bình luận đã bị đóng.' };
+                  if (t.status === 'complete') break;
+                  await sleepMs(350);
+                }
+                if (postCommentStop) return { status: 'skipped', note: 'Đã dừng tiến trình.' };
+                await sleepMs(2400);
+                const execCmt = await chrome.scripting.executeScript({
+                  target: { tabId: tempTab.id },
+                  world: 'MAIN',
+                  func: executeCommentOnPostDomScript,
+                  args: [textToSend]
+                }).catch(() => []);
+                return execCmt?.[0]?.result || { status: 'error', note: 'Không thực thi được kịch bản bình luận trên tab phụ.' };
+              } finally {
+                if (tempTab?.id) {
+                  await chrome.tabs.remove(tempTab.id).catch(() => {});
+                }
+              }
+            };
+
+            for (let qi = 0; qi < rotatedQueries.length && accAttempted < config.postCountPerAccount && !postCommentStop && !stopAccountLoop; qi++) {
               const qStr = rotatedQueries[qi];
               const searchUrl = buildFacebookSearchPostsUrl(qStr);
               if (!fallbackScanUrl) fallbackScanUrl = searchUrl;
@@ -6034,23 +6288,150 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
 
               let lastScrollH = -1;
               let stagnantScrolls = 0;
-              for (let scrollStep = 0; scrollStep < 8 && mergedByKey.size < config.postCountPerAccount && !postCommentStop; scrollStep++) {
+              for (let scrollStep = 0; scrollStep < 8 && accAttempted < config.postCountPerAccount && !postCommentStop && !stopAccountLoop; scrollStep++) {
+                const remaining = Math.max(1, config.postCountPerAccount - accAttempted);
                 const extRes = await chrome.scripting.executeScript({
                   target: { tabId: postCommentCurrentTabId },
                   world: 'MAIN',
                   func: extractSearchPostsDomScript,
-                  args: [config.postCountPerAccount, excludeKeys, includeKwList, excludeKwList, qStr, config.maxPostAgeDays]
+                  args: [remaining, Array.from(processedKeys), includeKwList, excludeKwList, qStr, config.maxPostAgeDays]
                 }).catch(() => []);
 
                 const batch = extRes?.[0]?.result?.posts || [];
                 if (extRes?.[0]?.result?.stats) lastSearchDiag = extRes[0].result.stats;
                 const curScrollH = Number(extRes?.[0]?.result?.scrollHeight) || 0;
-                for (const p of batch) {
-                  if (p?.postKey && !mergedByKey.has(p.postKey) && mergedByKey.size < config.postCountPerAccount) {
-                    mergedByKey.set(p.postKey, p);
+
+                if (batch.length > 0) {
+                  postCommentStatus.scannedPostsCount += batch.length;
+                  broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
+                }
+
+                for (let bi = 0; bi < batch.length && accAttempted < config.postCountPerAccount && !postCommentStop && !stopAccountLoop; bi++) {
+                  const post = batch[bi];
+                  if (!post?.postKey || processedKeys.has(post.postKey)) continue;
+                  processedKeys.add(post.postKey);
+                  if (!(await doesActiveFbCookieMatch(cookieObj.c_user))) {
+                    stopAccountLoop = true;
+                    break;
+                  }
+
+                  const postIdxForAcc = accAttempted;
+                  accAttempted++;
+                  const textToSend = pickCommentTextForPost(config.commentText, config.multiSampleMode, postIdxForAcc);
+                  let finalPostUrl = post.postUrl || searchUrl;
+                  let res = null;
+
+                  postCommentStatus.currentStep = `[${acc.name}] Đang CMT bài ${accAttempted}/${config.postCountPerAccount} (từ khóa "${qStr}")${post.groupName ? ` · ${post.groupName}` : ''}...`;
+                  broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
+
+                  // Tier A: Bấm trực tiếp nút "Bình luận" ngay trên thẻ bài viết ở trang Search Posts
+                  if (post.canInlineComment && post.cardDomId) {
+                    const openResArr = await chrome.scripting.executeScript({
+                      target: { tabId: postCommentCurrentTabId },
+                      world: 'MAIN',
+                      func: openSearchPostCardCommentDomScript,
+                      args: [post.cardDomId]
+                    }).catch(() => []);
+                    const openRes = openResArr?.[0]?.result || {};
+                    if (openRes.resolvedPostUrl) finalPostUrl = openRes.resolvedPostUrl;
+
+                    if (openRes.authExpired) {
+                      res = { status: 'error', authExpired: true, note: openRes.note || 'Phiên đăng nhập Facebook đã hết hạn.' };
+                    } else if (openRes.rateLimited) {
+                      res = { status: 'blocked', rateLimited: true, note: openRes.note || 'Facebook giới hạn bình luận.' };
+                    } else if (openRes.opened) {
+                      const execCmt = await chrome.scripting.executeScript({
+                        target: { tabId: postCommentCurrentTabId },
+                        world: 'MAIN',
+                        func: executeCommentOnPostDomScript,
+                        args: [textToSend]
+                      }).catch(() => []);
+                      res = execCmt?.[0]?.result || { status: 'error', note: 'Không thực thi được kịch bản bình luận trực tiếp.' };
+
+                      await chrome.scripting.executeScript({
+                        target: { tabId: postCommentCurrentTabId },
+                        func: closeSearchPostDialogDomScript
+                      }).catch(() => {});
+                      await sleepMs(450);
+                    }
+                  }
+
+                  // Tier B: Nếu không mở được khung CMT trực tiếp nhưng có link bài viết -> mở tab phụ để CMT
+                  if ((!res || (res.status !== 'success' && !res.rateLimited && !res.authExpired)) && post.postUrl) {
+                    res = await commentViaFallbackTab(post.postUrl, textToSend);
+                  }
+
+                  if (!res) {
+                    res = { status: 'skipped', note: 'Không mở được khung bình luận trên thẻ bài viết này.' };
+                  }
+
+                  postCommentStatus.doneCount++;
+                  if (res.status === 'success') {
+                    postCommentStatus.successCount++;
+                    let histChanged = false;
+                    const prevList = Array.isArray(historyMap[acc.id]) ? historyMap[acc.id] : [];
+                    if (post.postKey && !prevList.includes(post.postKey)) {
+                      historyMap[acc.id] = [...prevList, post.postKey].slice(-1000);
+                      histChanged = true;
+                    }
+                    if (config.dedupeAcrossAccounts && post.postKey) {
+                      const prevGlobal = Array.isArray(historyMap.__global_keyword__) ? historyMap.__global_keyword__ : [];
+                      if (!prevGlobal.includes(post.postKey)) {
+                        historyMap.__global_keyword__ = [...prevGlobal, post.postKey].slice(-3000);
+                        histChanged = true;
+                      }
+                    }
+                    if (histChanged) {
+                      await chrome.storage.local.set({ postCommentHistory: historyMap }).catch(() => {});
+                    }
+                  } else {
+                    postCommentStatus.failCount++;
+                  }
+
+                  await appendPostCommentLog({
+                    id: crypto.randomUUID(),
+                    accountId: acc.id,
+                    accountName: acc.name || 'Nick FB',
+                    groupName: post.groupName || '',
+                    searchQuery: post.searchQuery || qStr,
+                    postTimeLabel: post.postTimeLabel || '',
+                    postUrl: finalPostUrl,
+                    commentText: textToSend,
+                    status: res.status || 'error',
+                    note: res.note || '',
+                    at: Date.now()
+                  });
+
+                  if (res.rateLimited || res.status === 'blocked') {
+                    await isolateAccountForSpamRateLimit(acc.id, res.note || 'Facebook Spam Rate Limit khi bình luận').catch(() => {});
+                    postCommentStatus.currentStep = `⛔ [${acc.name}] Gặp giới hạn spam Facebook — đã dừng nick này để bảo vệ tài khoản!`;
+                    broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
+                    stopAccountLoop = true;
+                    break;
+                  }
+                  if (res.authExpired) {
+                    await flagAccountNeedsRelogin(acc.id, res.note || 'Phiên đăng nhập hết hạn khi CMT bài viết').catch(() => {});
+                    postCommentStatus.currentStep = `🔑 [${acc.name}] Phiên đăng nhập hết hạn (đã chuyển vào "${RELOGIN_ACCOUNT_GROUP}") — chuyển sang nick tiếp theo.`;
+                    broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
+                    stopAccountLoop = true;
+                    break;
+                  }
+
+                  const hasMoreForAcc = accAttempted < config.postCountPerAccount;
+                  const hasMoreAccs = accIdx < targets.length - 1;
+                  if ((hasMoreForAcc || hasMoreAccs) && !postCommentStop) {
+                    const gapSec = Math.floor(Math.random() * (config.gapMax - config.gapMin + 1)) + config.gapMin;
+                    for (let s = gapSec; s > 0 && !postCommentStop; s--) {
+                      postCommentStatus.countdownSec = s;
+                      postCommentStatus.currentStep = `⏳ Chờ ${s}s trước lượt CMT tiếp theo...`;
+                      broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
+                      await sleepMs(1000);
+                    }
+                    postCommentStatus.countdownSec = 0;
                   }
                 }
-                if (mergedByKey.size >= config.postCountPerAccount) break;
+
+                if (accAttempted >= config.postCountPerAccount || stopAccountLoop || postCommentStop) break;
 
                 if (curScrollH === lastScrollH) {
                   stagnantScrolls++;
@@ -6067,6 +6448,22 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                 await sleepMs(1700);
               }
             }
+
+            if (accAttempted === 0 && !postCommentStop) {
+              await appendPostCommentLog({
+                id: crypto.randomUUID(),
+                accountId: acc.id,
+                accountName: acc.name || 'Nick FB',
+                groupName: '',
+                searchQuery: searchQueries.slice(0, 2).join(', '),
+                postUrl: fallbackScanUrl,
+                commentText: '',
+                status: 'skipped',
+                note: `Không tìm thấy bài viết công khai nào đạt điều kiện${lastSearchDiag ? ` (Thấy ${lastSearchDiag.totalCards} thẻ: ${lastSearchDiag.tooOld} quá hạn, ${lastSearchDiag.noKwMatch} không khớp key, ${lastSearchDiag.noLink} không có nút CMT/link, ${lastSearchDiag.duped} đã CMT, ${lastSearchDiag.excludedKw} bị loại trừ)` : ''}.`,
+                at: Date.now()
+              });
+            }
+            continue;
           } else {
             const profileIdForActivity = (acc.type === 'fanpage' && pageId) ? pageId : (cookieObj.c_user || acc.fbId || 'me');
             const activityUrl = buildFacebookActivityGroupPostsUrl(profileIdForActivity);

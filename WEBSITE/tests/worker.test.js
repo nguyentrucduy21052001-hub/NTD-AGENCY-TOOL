@@ -1570,3 +1570,98 @@ test('extractSearchPostsDomScript extracts lazy href="#" posts via React Fiber U
   assert.equal(res.posts[1].postUrl, 'https://www.facebook.com/share/p/1XyZ98765/');
   assert.equal(res.stats.tooOld, 1);
 });
+
+test('extractSearchPostsDomScript + openSearchPostCardCommentDomScript support direct in-page commenting when href="#" and no Fiber URL exists', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const start = workerSrc.indexOf('function extractSearchPostsDomScript(');
+  const end = workerSrc.indexOf('\nasync function startPostCommentCampaign(', start);
+  assert.ok(start > 0 && end > start);
+  const fnSrc = workerSrc.slice(start, end);
+
+  let dialogOpen = false;
+  const attrs = {};
+  const commentBtn = {
+    isConnected: true,
+    innerText: 'Bình luận',
+    textContent: 'Bình luận',
+    getAttribute: (k) => (k === 'aria-label' ? 'Viết bình luận' : ''),
+    getBoundingClientRect: () => ({ width: 80, height: 32 }),
+    scrollIntoView: () => {},
+    dispatchEvent: () => {},
+    click: () => { dialogOpen = true; }
+  };
+  const lazyLink = {
+    getAttribute: (k) => (k === 'href' ? '#' : (k === 'aria-label' ? '3 giờ trước' : '')),
+    innerText: '3 giờ',
+    textContent: '3 giờ',
+    dispatchEvent: () => {}
+  };
+  const card = {
+    isConnected: true,
+    innerText: 'Spa Hoa Hồng\n3 giờ\nChính thức khai-trương chi nhánh mới hôm nay, ưu đãi 50%!',
+    textContent: 'Spa Hoa Hồng\n3 giờ\nChính thức khai-trương chi nhánh mới hôm nay, ưu đãi 50%!',
+    parentElement: { closest: () => null },
+    getAttribute: (k) => attrs[k] || '',
+    setAttribute: (k, v) => { attrs[k] = v; },
+    scrollIntoView: () => {},
+    querySelectorAll: (sel) => {
+      if (sel.includes('a[')) return [lazyLink];
+      if (sel.includes('button')) return [commentBtn];
+      return [];
+    },
+    querySelector: (sel) => (sel.includes('h2') ? { innerText: 'Spa Hoa Hồng', textContent: 'Spa Hoa Hồng' } : null)
+  };
+  const dialogBox = {
+    isConnected: true,
+    getAttribute: (k) => (k === 'aria-label' ? 'Viết bình luận công khai...' : ''),
+    getBoundingClientRect: () => ({ width: 320, height: 40 })
+  };
+  const dialogEl = {
+    querySelectorAll: (sel) => {
+      if (sel.includes('textbox')) return [dialogBox];
+      if (sel.includes('a[href]')) return [{ getAttribute: () => '/spahoahong/posts/pfbid0777888' }];
+      return [];
+    }
+  };
+
+  const ctx = {
+    location: { origin: 'https://www.facebook.com', href: 'https://www.facebook.com/search/posts/?q=khai+truong' },
+    URL,
+    Date,
+    Math,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Promise,
+    setTimeout,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', fontSize: '13px', position: 'static' }),
+    MouseEvent: class {},
+    FocusEvent: class {},
+    window: { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', fontSize: '13px', position: 'static' }) },
+    document: {
+      body: { scrollHeight: 1800, innerText: 'Kết quả tìm kiếm bài viết' },
+      querySelectorAll: (sel) => (sel === '[role="article"]' ? [card] : []),
+      querySelector: (sel) => {
+        if (sel.includes('data-ntd-kw-card-id') && attrs['data-ntd-kw-card-id']) return card;
+        if (sel === '[role="dialog"]' && dialogOpen) return dialogEl;
+        return null;
+      }
+    }
+  };
+  vm.runInNewContext(fnSrc, ctx);
+
+  const extracted = ctx.extractSearchPostsDomScript(5, [], ['khai trương'], ['viettel'], 'khai trương', 2);
+  assert.equal(extracted.posts.length, 1);
+  assert.equal(extracted.posts[0].canInlineComment, true);
+  assert.ok(extracted.posts[0].cardDomId);
+  assert.match(extracted.posts[0].postKey, /^card\//);
+
+  const opened = await ctx.openSearchPostCardCommentDomScript(extracted.posts[0].cardDomId);
+  assert.equal(opened.opened, true);
+  assert.equal(opened.mode, 'dialog');
+  assert.equal(opened.resolvedPostUrl, 'https://www.facebook.com/spahoahong/posts/pfbid0777888');
+});
