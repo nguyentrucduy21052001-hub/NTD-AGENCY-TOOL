@@ -26,7 +26,7 @@ import {
   isNotificationWithinLast24Hours,
   dedupeDailyNotifications,
   pruneExpiredNotifications
-} from './fb_notifications_helper.js?v=20261217_1725';
+} from './fb_notifications_helper.js?v=20261218_1545';
 
 const $ = id => document.getElementById(id);
 
@@ -858,7 +858,8 @@ $('nfScanBtn')?.addEventListener('click', async () => {
       dedupeDaily: isDedupeDailyEnabled()
     });
     if (res?.ok) {
-      showToast(`🚀 Đã bắt đầu quét tin nhắn & bình luận (${res.totalAccounts || 0} nick)...`);
+      const scanNoun = ENABLE_FB_MESSENGER_SCAN ? 'tin nhắn & bình luận' : 'thông báo bình luận';
+      showToast(`🚀 Đã bắt đầu quét ${scanNoun} (${res.totalAccounts || 0} nick)...`);
       updateScanUI({ running: true, currentIndex: 0, totalAccounts: res.totalAccounts || 1, foundCount: 0, skippedCount: 0 });
     } else {
       alert(res?.error || 'Không thể khởi động quét. Hãy chắc chắn đã nạp Extension NTD Agency bản mới nhất.');
@@ -1050,11 +1051,13 @@ chrome.runtime?.onMessage?.addListener((msg) => {
     updateScanUI(msg.status);
     const found = msg.status.foundCount || 0;
     const skipped = msg.status.skippedCount || 0;
-    showToast(skipped > 0
+    const expired = Array.isArray(msg.status.expiredAccounts) ? msg.status.expiredAccounts : [];
+    const expiredSuffix = expired.length > 0 ? ` · ⚠️ ${expired.length} nick hết hạn Cookie (${expired.slice(0, 3).join(', ')}${expired.length > 3 ? '...' : ''})` : '';
+    showToast((skipped > 0
       ? `🎉 Đã quét xong! Thêm ${found} thông báo mới (tự động bỏ qua ${skipped} mục trùng).`
       : (ENABLE_FB_MESSENGER_SCAN
         ? `🎉 Đã quét xong! Phát hiện ${found} tin nhắn/bình luận mới.`
-        : `🎉 Đã quét xong! Phát hiện ${found} thông báo bình luận mới.`));
+        : `🎉 Đã quét xong! Phát hiện ${found} thông báo bình luận mới.`)) + expiredSuffix);
   }
 });
 

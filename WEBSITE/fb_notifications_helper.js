@@ -71,8 +71,8 @@ export function extractPostIdentityFromUrl(url = '') {
 }
 
 const NOTIF_HARD_REJECT_RE = /(@mọi người|@everyone|nhắc đến mọi người|mentioned everyone|mentioned @everyone|cùng bình luận|cũng đã bình luận|also commented|bài viết bạn theo dõi|bài viết mà bạn theo dõi|post you follow|đã duyệt bài viết|approved your post|đã bày tỏ cảm xúc|reacted to|đã thích bài|liked your|đã chia sẻ bài|shared your|lời mời kết bạn|sinh nhật|kỷ niệm|gợi ý kết bạn)/i;
-const OWN_POST_VI_RE = /(?:bình luận về (?:bài viết|ảnh|hình ảnh|video|thước phim|reels?|livestream|trạng thái|liên kết|bài đăng)|trả lời (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|nhắc đến bạn trong (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|viết lên dòng thời gian|đăng trên dòng thời gian)\s+của bạn/i;
-const OWN_POST_EN_RE = /(?:commented on your (?:post|photo|picture|video|reel|live video|status|link)|replied to a comment on your (?:post|photo|video)|mentioned you in a comment on your (?:post|photo|video)|posted on your timeline)/i;
+const OWN_POST_VI_RE = /(?:(?:bình luận về (?:bài viết|ảnh|hình ảnh|video|thước phim|reels?|livestream|trạng thái|liên kết|bài đăng)|trả lời (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|nhắc đến bạn trong (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|viết lên dòng thời gian|đăng trên dòng thời gian)\s+của bạn|trả lời (?:một )?bình luận (?:của bạn|mà bạn (?:đã )?(?:đưa ra|viết|đăng)))/i;
+const OWN_POST_EN_RE = /(?:commented on your (?:post|photo|picture|video|reel|live video|status|link)|replied to a comment on your (?:post|photo|video)|replied to your comment|replied to a comment you (?:made|left|posted)|mentioned you in a comment on your (?:post|photo|video)|posted on your timeline)/i;
 const MESSENGER_SYSTEM_NOISE_RE = /(?:bảo mật bằng tính năng mã hóa đầu cuối|mã hóa đầu cuối|end-to-end encrypt|cuộc gọi nhỡ|missed a call|missed your call|đã bật tin nhắn tự hủy|turned on disappearing messages|đã đặt biệt danh|changed the nickname|đã đổi chủ đề|changed the theme|bắt đầu cuộc trò chuyện|created this group|đã thêm bạn vào nhóm|added you to the group|đã rời khỏi nhóm|left the group|sent an attachment\.)/i;
 const GROUP_CHAT_NAME_RE = /(?:,\s*others\s*$|,\s*\d+\s*người khác\s*$|\bvà\s+\d+\s+người khác\s*$)/i;
 
@@ -94,7 +94,7 @@ export function sanitizeNotificationGroupName(name = '') {
 export function extractGroupNameFromNotifText(text = '') {
   const raw = String(text || '').replace(/\s+/g, ' ').trim();
   if (!raw) return '';
-  const mVi = raw.match(/(?:bài viết|ảnh|hình ảnh|video|thước phim|reels?|livestream|trạng thái|liên kết|bài đăng)\s+của\s+(?:bạn|[^.\n]{1,60}?)\s+trong\s+([^.\n:]{3,110}?)(?:[.!:]|\s+\d+\s*(?:phút|giờ|ngày|tuần|giây)\b|$)/i);
+  const mVi = raw.match(/(?:bài viết|ảnh|hình ảnh|video|thước phim|reels?|livestream|trạng thái|liên kết|bài đăng)\s+của\s+(?:bạn|[^.\n]{1,60}?)\s+trong\s+([^.\n:]{3,110}?)(?:[.!:]|\s+\d+\s*(?:phút|giờ|ngày|tuần|giây)(?![a-z\u00C0-\u1EF9])|$)/i);
   if (mVi && mVi[1]) {
     const clean = sanitizeNotificationGroupName(mVi[1]);
     if (clean) return clean;
@@ -246,7 +246,7 @@ export function parseNotificationTimeLabelAgeMs(timeLabel = '', now = Date.now()
   const minM = s.match(/(\d+)\s*(?:phút|phut|mins?|minutes?|m)\b/i);
   if (minM) return Number(minM[1]) * 60 * 1000;
 
-  const hrM = s.match(/(\d+)\s*(?:giờ|gio|tiếng|tieng|hrs?|hours?|h)\b/i);
+  const hrM = s.match(/(\d+)\s*(?:giờ|gio|tiếng|tieng|hrs?|hours?|h)(?![a-z\u00C0-\u1EF9])/i);
   if (hrM) return Number(hrM[1]) * 60 * 60 * 1000;
 
   const dayM = s.match(/(\d+)\s*(?:ngày|ngay|days?|d)\b/i);

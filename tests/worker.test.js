@@ -1861,3 +1861,340 @@ test('enableRecentPostsFilterDomScript toggles "Bài viết mới đây" ON and 
   assert.equal(publicClickCount, 1);
   assert.equal(publicSelected, true);
 });
+
+test('extractSearchPostsDomScript resolves group pcb/gm photo links to real group permalinks and never generates broken /posts/pcb. URLs', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const start = workerSrc.indexOf('function extractSearchPostsDomScript(');
+  const end = workerSrc.indexOf('\nasync function openSearchPostCardCommentDomScript(', start);
+  assert.ok(start > 0 && end > start);
+  const fnSrc = workerSrc.slice(start, end);
+
+  const makeCard = ({ text, hrefs, timeLabel = '20 phút trước' }) => {
+    const btn = {
+      isConnected: true,
+      innerText: 'Bình luận',
+      textContent: 'Bình luận',
+      getAttribute: (k) => (k === 'aria-label' ? 'Bình luận' : ''),
+      getBoundingClientRect: () => ({ width: 80, height: 32 })
+    };
+    const links = hrefs.map((h, i) => ({
+      getAttribute: (k) => (k === 'href' ? h.href : (k === 'aria-label' && i === 0 ? timeLabel : '')),
+      innerText: h.text || '',
+      textContent: h.text || '',
+      dispatchEvent: () => {}
+    }));
+    return {
+      isConnected: true,
+      innerText: `${text}\n${timeLabel}`,
+      textContent: `${text}\n${timeLabel}`,
+      parentElement: { closest: () => null },
+      getAttribute: () => '',
+      setAttribute: () => {},
+      querySelectorAll: (sel) => {
+        if (sel.includes('a[')) return links;
+        if (sel.includes('button')) return [btn];
+        return [];
+      },
+      querySelector: () => null
+    };
+  };
+
+  // Card 1: Group multi-photo post with set=pcb.<postId> -> must resolve to /groups/<gid>/permalink/<postId>/
+  const pcbGroupCard = makeCard({
+    text: 'Phòng Trọ Đà Nẵng\nCho thuê phòng có điện nước giá rẻ',
+    hrefs: [
+      { href: '/groups/199174037282039/?__cft__[0]=abc', text: 'Phòng Trọ Đà Nẵng' },
+      { href: 'https://www.facebook.com/photo/?fbid=4778180735745492&set=pcb.2559272421272177', text: '' }
+    ]
+  });
+
+  // Card 2: Group photo post with set=gm.<postId>&idorvanity=<gid> -> must resolve to /groups/<gid>/permalink/<postId>/
+  const gmGroupCard = makeCard({
+    text: 'Nhóm tìm việc\nTuyển thợ điện nước đi làm ngay',
+    hrefs: [
+      { href: 'https://www.facebook.com/photo/?fbid=1096593863395654&set=gm.2178039859462590&idorvanity=821813031751953', text: '' }
+    ]
+  });
+
+  // Card 3: Legacy /<uid>/photos/pcb.<postId>/<photoId> in a group -> must resolve to group permalink, NEVER /<uid>/posts/pcb.<postId>
+  const legacyPhotosPcbCard = makeCard({
+    text: 'Phòng Trọ Đà Nẵng 2\nPhòng mới sửa điện nước đầy đủ',
+    hrefs: [
+      { href: '/groups/777888999/', text: 'Phòng Trọ Đà Nẵng 2' },
+      { href: 'https://www.facebook.com/100079085876329/photos/pcb.28607538172256134/122249382918273/', text: '' }
+    ]
+  });
+
+  // Card 4: Non-group broken /<uid>/posts/pcb.<id> -> must NOT produce broken /posts/pcb. URL (falls back to inline card key)
+  const brokenNoGroupCard = makeCard({
+    text: 'Trang Cá Nhân\nDịch vụ sửa điện nước tại nhà',
+    hrefs: [
+      { href: 'https://www.facebook.com/100079085876329/posts/pcb.999888777666', text: '' }
+    ]
+  });
+
+  const ctx = {
+    location: { origin: 'https://www.facebook.com' },
+    URL,
+    Date,
+    Math,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    MouseEvent: class {},
+    FocusEvent: class {},
+    window: { getComputedStyle: () => ({ display: 'inline', visibility: 'visible', opacity: '1', fontSize: '13px', position: 'static' }) },
+    document: {
+      body: { scrollHeight: 2000 },
+      querySelectorAll: (sel) => (sel === '[role="article"]' ? [pcbGroupCard, gmGroupCard, legacyPhotosPcbCard, brokenNoGroupCard] : []),
+      querySelector: () => null
+    }
+  };
+  vm.runInNewContext(fnSrc, ctx);
+
+  const res = ctx.extractSearchPostsDomScript(10, [], ['điện nước'], [], 'điện nước', 2);
+  assert.equal(res.posts.length, 4);
+  assert.equal(res.posts[0].postUrl, 'https://www.facebook.com/groups/199174037282039/permalink/2559272421272177/');
+  assert.equal(res.posts[1].postUrl, 'https://www.facebook.com/groups/821813031751953/permalink/2178039859462590/');
+  assert.equal(res.posts[2].postUrl, 'https://www.facebook.com/groups/777888999/permalink/28607538172256134/');
+  assert.equal(res.posts[3].postUrl, '');
+  assert.equal(res.posts[3].canInlineComment, true);
+  assert.equal(res.posts.some(p => /\/posts\/pcb\./i.test(p.postUrl)), false);
+
+  // Passing legacy photo fbid key in excludeKeys must still dedupe the upgraded group permalink post via altKeys
+  const deduped = ctx.extractSearchPostsDomScript(10, ['fbid/4778180735745492'], ['điện nước'], [], 'điện nước', 2);
+  assert.equal(deduped.posts.some(p => p.postUrl.includes('2559272421272177')), false);
+});
+
+test('executeCommentOnPostDomScript ignores hidden 0x0 Messenger dialog and skips already-commented post in real dialog', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const start = workerSrc.indexOf('async function executeCommentOnPostDomScript(');
+  const end = workerSrc.indexOf('async function appendPostCommentLog(', start);
+  assert.ok(start > 0 && end > start);
+  const fnSrc = workerSrc.slice(start, end);
+
+  let sendClicked = 0;
+  const hiddenMessengerDlg = {
+    isConnected: true,
+    getAttribute: (k) => (k === 'aria-label' ? 'Messenger' : (k === 'role' ? 'dialog' : '')),
+    getBoundingClientRect: () => ({ width: 0, height: 0 }),
+    querySelectorAll: () => []
+  };
+
+  const existingCommentNode = {
+    innerText: 'Hỗ trợ lắp đặt wifi 6 FPT trả theo tháng cho nhà thuê, sinh viên',
+    textContent: 'Hỗ trợ lắp đặt wifi 6 FPT trả theo tháng cho nhà thuê, sinh viên',
+    closest: () => null,
+    contains: () => false
+  };
+
+  const realPostDlg = {
+    isConnected: true,
+    getAttribute: (k) => (k === 'role' ? 'dialog' : ''),
+    getBoundingClientRect: () => ({ width: 700, height: 610 }),
+    querySelectorAll: (sel) => (sel.includes('[role="article"]') ? [existingCommentNode] : [])
+  };
+
+  const box = {
+    isConnected: true,
+    innerText: '',
+    textContent: '',
+    getAttribute: (k) => (k === 'aria-label' ? 'Bình luận dưới tên Sang Trương' : ''),
+    getBoundingClientRect: () => ({ width: 400, height: 36 }),
+    closest: (sel) => (sel === '[role="dialog"]' ? realPostDlg : null),
+    contains: () => false,
+    focus: () => {},
+    click: () => { sendClicked++; }
+  };
+
+  const ctx = {
+    Promise,
+    setTimeout: (fn) => { fn(); return 0; },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    document: {
+      body: { innerText: 'Bài viết công khai', querySelectorAll: () => [] },
+      querySelector: (sel) => (sel === '[role="dialog"]' ? hiddenMessengerDlg : null),
+      querySelectorAll: (sel) => {
+        if (sel === '[role="dialog"]') return [hiddenMessengerDlg, realPostDlg];
+        if (sel.includes('[role="textbox"]')) return [box];
+        return [];
+      }
+    }
+  };
+  vm.runInNewContext(fnSrc, ctx);
+
+  const res = await ctx.executeCommentOnPostDomScript('Hỗ trợ lắp đặt wifi 6 FPT trả theo tháng cho nhà thuê, sinh viên');
+  assert.equal(res.status, 'skipped');
+  assert.match(res.note, /đã bình luận/i);
+  assert.equal(sendClicked, 0);
+});
+
+test('executeCommentOnPostDomScript waits past optimistic "Đang viết..." and catches Facebook "Không thể đăng bình luận của bạn" instead of faking success', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const start = workerSrc.indexOf('async function executeCommentOnPostDomScript(');
+  const end = workerSrc.indexOf('async function appendPostCommentLog(', start);
+  assert.ok(start > 0 && end > start);
+  const fnSrc = workerSrc.slice(start, end);
+
+  let tick = 0;
+  const dialog = {
+    isConnected: true,
+    innerText: 'Bài viết công khai',
+    getAttribute: (k) => (k === 'role' ? 'dialog' : ''),
+    getBoundingClientRect: () => ({ width: 700, height: 600 }),
+    querySelectorAll: () => []
+  };
+
+  let boxText = '';
+  const sendBtn = {
+    isConnected: true,
+    disabled: false,
+    getAttribute: (k) => (k === 'aria-label' ? 'Đăng bình luận' : (k === 'aria-disabled' ? 'false' : null)),
+    getBoundingClientRect: () => ({ width: 28, height: 28 }),
+    closest: (sel) => (sel === '#focused-state-composer-submit' ? sendBtn : null),
+    contains: () => false,
+    querySelector: () => ({ tagName: 'SVG' }),
+    dispatchEvent: () => {},
+    click: () => {
+      // Facebook optimistically clears box and renders "Đang viết..." first, then fails with "Không thể đăng bình luận của bạn"
+      boxText = '';
+      dialog.innerText = 'Bài viết công khai · Đang viết...';
+    }
+  };
+
+  const form = {
+    isConnected: true,
+    innerText: '',
+    getAttribute: () => null,
+    querySelector: (sel) => (sel.includes('focused-state-composer-submit') ? sendBtn : null),
+    querySelectorAll: () => [sendBtn]
+  };
+
+  const box = {
+    isConnected: true,
+    get innerText() { return boxText; },
+    get textContent() { return boxText; },
+    getAttribute: (k) => (k === 'aria-label' ? 'Viết bình luận công khai…' : ''),
+    getBoundingClientRect: () => ({ width: 420, height: 24 }),
+    closest: (sel) => (sel === 'form' ? form : (sel === '[role="dialog"]' ? dialog : null)),
+    contains: () => false,
+    querySelector: () => null,
+    focus: () => {},
+    click: () => {},
+    scrollIntoView: () => {},
+    dispatchEvent: () => {},
+    __reactProps$test: {
+      onPaste: (e) => { boxText = e.clipboardData.getData('text/plain'); }
+    }
+  };
+
+  const ctx = {
+    Promise,
+    setTimeout: (fn) => {
+      tick++;
+      if (tick >= 8 && dialog.innerText.includes('Đang viết...')) {
+        dialog.innerText = 'Bài viết công khai · Không thể đăng bình luận của bạn. Thử lạiChỉnh sửaBáo cáo lỗi';
+      }
+      fn();
+      return 0;
+    },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    DataTransfer: class {
+      constructor() { this.m = {}; }
+      setData(k, v) { this.m[k] = v; }
+      getData(k) { return this.m[k] || ''; }
+    },
+    window: { getSelection: () => null },
+    document: {
+      body: { innerText: 'Bài viết công khai', querySelectorAll: () => [] },
+      querySelector: (sel) => (sel === '[role="dialog"]' ? dialog : (sel.includes('focused-state-composer-submit') ? sendBtn : null)),
+      querySelectorAll: (sel) => {
+        if (sel === '[role="dialog"]') return [dialog];
+        if (sel.includes('[role="textbox"]')) return [box];
+        return [];
+      }
+    }
+  };
+  vm.runInNewContext(fnSrc, ctx);
+
+  const res = await ctx.executeCommentOnPostDomScript('Hỗ trợ lắp wifi 6 FPT 0935626841');
+  assert.equal(res.status, 'error');
+  assert.equal(res.postRejected, true);
+  assert.match(res.note, /Không thể đăng bình luận/i);
+});
+
+test('extractFbCommentDetailDomScript extracts comments with Vietnamese "Bình luận dưới tên ... vào ..." and "Phản hồi bình luận của ... dưới tên ... vào ..." aria-labels', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const start = workerSrc.indexOf('async function extractFbCommentDetailDomScript(');
+  const end = workerSrc.indexOf('async function waitForTabCompleteAndSettle(', start);
+  assert.ok(start > 0 && end > start);
+  const fnSrc = workerSrc.slice(start, end);
+
+  const makeDirNode = (txt, parentArt) => ({
+    innerText: txt,
+    textContent: txt,
+    querySelector: () => null,
+    closest: (sel) => (sel === '[role="article"]' ? parentArt : null)
+  });
+
+  const replyArt = {
+    isConnected: true,
+    getAttribute: (k) => (k === 'role' ? 'article' : (k === 'aria-label' ? 'Phản hồi bình luận của Sang Trương dưới tên Lắp Đặt Internet Đà Nẵng vào 4 giờ trước' : '')),
+    parentElement: { closest: () => null },
+    querySelector: () => null,
+    querySelectorAll: () => []
+  };
+  const replyNodes = [
+    makeDirNode('Lắp Đặt Internet Đà Nẵng', replyArt),
+    makeDirNode('Thứ Sáu, 18 Tháng 12, 2026 lúc 10:49', replyArt),
+    makeDirNode('Tác giả', replyArt),
+    makeDirNode('Dạ mình check Ib giúp em', replyArt)
+  ];
+  replyArt.querySelectorAll = (sel) => (sel.includes('dir="auto"') ? replyNodes : []);
+
+  const inputBox = {
+    isConnected: true,
+    getAttribute: (k) => (k === 'role' ? 'textbox' : (k === 'contenteditable' ? 'true' : (k === 'aria-label' ? 'Bình luận dưới tên Sang Trương' : ''))),
+    parentElement: { closest: () => null },
+    querySelector: () => null,
+    querySelectorAll: () => []
+  };
+
+  const mainEl = {
+    isConnected: true,
+    querySelector: (sel) => (sel.includes('article') ? replyArt : null),
+    querySelectorAll: (sel) => {
+      if (sel.includes('[role="article"]')) return [replyArt, inputBox];
+      return [];
+    }
+  };
+
+  const ctx = {
+    Promise,
+    setTimeout: (fn) => { fn(); return 0; },
+    location: { origin: 'https://www.facebook.com', pathname: '/reel/1038190808673695' },
+    URL,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    document: {
+      title: '(3) TUYỂN DỤNG HỘI AN | Bài viết mới - Facebook',
+      body: mainEl,
+      querySelector: (sel) => (sel === '[role="main"]' ? mainEl : null),
+      querySelectorAll: () => []
+    }
+  };
+  vm.runInNewContext(fnSrc, ctx);
+
+  const out = await ctx.extractFbCommentDetailDomScript('Lắp Đặt Internet Đà Nẵng', '');
+  assert.equal(out.commentText, 'Dạ mình check Ib giúp em');
+  assert.equal(out.groupName, 'TUYỂN DỤNG HỘI AN');
+});

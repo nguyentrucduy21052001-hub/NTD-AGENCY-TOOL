@@ -356,9 +356,12 @@ test('RBAC: Admin sees all owners notifications while Member only sees their own
 });
 
 test('own-post comment filter and system Messenger noise filter strip irrelevant alerts', () => {
-  // Own post comment phrasing (VI + EN + Fanpage)
+  // Own post comment phrasing (VI + EN + Fanpage + direct reply to your own comment)
   assert.equal(isOwnPostCommentText('Hoàng Nam đã bình luận về bài viết của bạn: Tư vấn giúp mình'), true);
+  assert.equal(isOwnPostCommentText('Lắp Đặt Internet Đà Nẵng đã trả lời bình luận mà bạn đưa ra cho thước phim của họ. 4 giờ'), true);
+  assert.equal(isOwnPostCommentText('Khách B đã trả lời bình luận của bạn: Ib mình với'), true);
   assert.equal(isOwnPostCommentText('John commented on your post: Price?'), true);
+  assert.equal(isOwnPostCommentText('Jane replied to your comment: Check inbox'), true);
   assert.equal(isOwnPostCommentText('Minh Anh đã bình luận về bài viết của FPT Telecom - CN An Giang', 'FPT Telecom - CN An Giang', 'fanpage'), true);
 
   // Foreign posts, @everyone bulk tags, approvals, reactions must be rejected
@@ -464,6 +467,10 @@ test('24-hour notification age filter excludes older items based on timeLabel an
 
   assert.equal(parseNotificationTimeLabelAgeMs('Vừa xong'), 0);
   assert.equal(parseNotificationTimeLabelAgeMs('40m'), 40 * 60_000);
+  assert.equal(parseNotificationTimeLabelAgeMs('4 giờ'), 4 * 3600_000);
+  assert.equal(parseNotificationTimeLabelAgeMs('23 giờ'), 23 * 3600_000);
+  assert.equal(isNotificationWithinLast24Hours({ timeLabel: '4 giờ' }, now), true);
+  assert.equal(isNotificationWithinLast24Hours({ timeLabel: '25 giờ' }, now), false);
   assert.equal(isNotificationWithinLast24Hours(freshMin, now), true);
   assert.equal(isNotificationWithinLast24Hours(freshHr, now), true);
   assert.equal(isNotificationWithinLast24Hours(freshClock, now), true);
