@@ -6554,7 +6554,7 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
 
             for (let qi = 0; qi < rotatedQueries.length && accAttempted < config.postCountPerAccount && !postCommentStop && !stopAccountLoop; qi++) {
               const qStr = rotatedQueries[qi];
-              const searchUrl = buildFacebookSearchPostsUrl(qStr);
+              const searchUrl = buildFacebookSearchPostsUrl(qStr, { recentOnly: Boolean(config.recentOnly), publicOnly: true });
               if (!fallbackScanUrl) fallbackScanUrl = searchUrl;
 
               postCommentStatus.currentStep = `[${acc.name}] Đang săn bài viết theo từ khóa "${qStr}" (${qi + 1}/${rotatedQueries.length})...`;
@@ -6574,23 +6574,25 @@ async function startPostCommentCampaign(targetAccountIds = [], rawConfig = {}, d
                 if (!(await waitUntilLoaded(2400))) break;
               }
 
-              postCommentStatus.currentStep = `[${acc.name}] Đang bật Bộ lọc (Tất cả → Bài viết mới đây → Bài viết công khai) cho "${qStr}"...`;
-              broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
-
-              const filterResArr = await chrome.scripting.executeScript({
-                target: { tabId: postCommentCurrentTabId },
-                world: 'MAIN',
-                func: enableRecentPostsFilterDomScript,
-                args: [Boolean(config.recentOnly), true]
-              }).catch(() => []);
-              const filterRes = filterResArr?.[0]?.result || {};
-              if (filterRes.clicked) {
-                const appliedParts = [];
-                if (filterRes.recentClicked || filterRes.recentAlreadyOn) appliedParts.push('Bài viết mới đây');
-                if (filterRes.publicClicked || filterRes.publicAlreadyOn) appliedParts.push('Bài viết công khai');
-                postCommentStatus.currentStep = `[${acc.name}] Đã bật lọc "${appliedParts.join(' + ') || 'Bộ lọc mới nhất'}" cho "${qStr}"...`;
+              if (!searchUrl.includes('&filters=')) {
+                postCommentStatus.currentStep = `[${acc.name}] Đang bật Bộ lọc (Tất cả → Bài viết mới đây → Bài viết công khai) cho "${qStr}"...`;
                 broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
-                await sleepMs(2200);
+
+                const filterResArr = await chrome.scripting.executeScript({
+                  target: { tabId: postCommentCurrentTabId },
+                  world: 'MAIN',
+                  func: enableRecentPostsFilterDomScript,
+                  args: [Boolean(config.recentOnly), true]
+                }).catch(() => []);
+                const filterRes = filterResArr?.[0]?.result || {};
+                if (filterRes.clicked) {
+                  const appliedParts = [];
+                  if (filterRes.recentClicked || filterRes.recentAlreadyOn) appliedParts.push('Bài viết mới đây');
+                  if (filterRes.publicClicked || filterRes.publicAlreadyOn) appliedParts.push('Bài viết công khai');
+                  postCommentStatus.currentStep = `[${acc.name}] Đã bật lọc "${appliedParts.join(' + ') || 'Bộ lọc mới nhất'}" cho "${qStr}"...`;
+                  broadcastPostCommentEvent({ type: 'POST_COMMENT_PROGRESS', status: postCommentStatus });
+                  await sleepMs(2200);
+                }
               }
 
               let lastScrollH = -1;

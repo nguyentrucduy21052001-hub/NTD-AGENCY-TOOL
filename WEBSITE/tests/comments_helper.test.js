@@ -84,6 +84,10 @@ test('keyword_search helpers parse keywords, build nationwide/location queries, 
     buildFacebookSearchPostsUrl('khai trương Đà Nẵng'),
     'https://www.facebook.com/search/posts/?q=khai%20tr%C6%B0%C6%A1ng%20%C4%90%C3%A0%20N%E1%BA%B5ng'
   );
+  assert.equal(
+    buildFacebookSearchPostsUrl('lắp wifi', { recentOnly: true, publicOnly: true }),
+    'https://www.facebook.com/search/top?q=l%E1%BA%AFp%20wifi&filters=eyJyZWNlbnRfcG9zdHM6MCI6IntcIm5hbWVcIjpcInJlY2VudF9wb3N0c1wiLFwiYXJnc1wiOlwiXCJ9IiwicnBfYXV0aG9yOjAiOiJ7XCJuYW1lXCI6XCJtZXJnZWRfcHVibGljX3Bvc3RzXCIsXCJhcmdzXCI6XCJcIn0ifQ%3D%3D'
+  );
 
   assert.equal(
     matchesSearchPostFilters('Nhà em chuẩn bị khai trương quán cà phê tuần sau ở Hải Châu!', {

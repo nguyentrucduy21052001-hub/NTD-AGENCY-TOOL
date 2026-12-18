@@ -192,10 +192,27 @@ export function buildKeywordSearchQueries(keywordsRaw = '', locationsRaw = '') {
   return queries;
 }
 
-export function buildFacebookSearchPostsUrl(query = '') {
+export const FB_SEARCH_FILTER_RECENT_AND_PUBLIC =
+  'eyJyZWNlbnRfcG9zdHM6MCI6IntcIm5hbWVcIjpcInJlY2VudF9wb3N0c1wiLFwiYXJnc1wiOlwiXCJ9IiwicnBfYXV0aG9yOjAiOiJ7XCJuYW1lXCI6XCJtZXJnZWRfcHVibGljX3Bvc3RzXCIsXCJhcmdzXCI6XCJcIn0ifQ%3D%3D';
+export const FB_SEARCH_FILTER_PUBLIC_ONLY =
+  'eyJycF9hdXRob3I6MCI6IntcIm5hbWVcIjpcIm1lcmdlZF9wdWJsaWNfcG9zdHNcIixcImFyZ3NcIjpcIlwifSJ9';
+export const FB_SEARCH_FILTER_RECENT_ONLY =
+  'eyJyZWNlbnRfcG9zdHM6MCI6IntcIm5hbWVcIjpcInJlY2VudF9wb3N0c1wiLFwiYXJnc1wiOlwiXCJ9In0%3D';
+
+export function buildFacebookSearchPostsUrl(query = '', { recentOnly = false, publicOnly = false } = {}) {
   const q = String(query || '').trim();
   if (!q) return 'https://www.facebook.com/search/posts/';
-  return `https://www.facebook.com/search/posts/?q=${encodeURIComponent(q)}`;
+  const encodedQ = encodeURIComponent(q);
+  if (recentOnly && publicOnly) {
+    return `https://www.facebook.com/search/top?q=${encodedQ}&filters=${FB_SEARCH_FILTER_RECENT_AND_PUBLIC}`;
+  }
+  if (publicOnly) {
+    return `https://www.facebook.com/search/top?q=${encodedQ}&filters=${FB_SEARCH_FILTER_PUBLIC_ONLY}`;
+  }
+  if (recentOnly) {
+    return `https://www.facebook.com/search/top?q=${encodedQ}&filters=${FB_SEARCH_FILTER_RECENT_ONLY}`;
+  }
+  return `https://www.facebook.com/search/posts/?q=${encodedQ}`;
 }
 
 export function matchesSearchPostFilters(postText = '', { keywords = [], excludeKeywords = [] } = {}) {
