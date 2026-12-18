@@ -104,6 +104,21 @@ export const DEFAULT_KEYWORD_GROUPS = [
     id: 'preset_wifi_internet',
     name: '📶 Cần lắp Wifi / Internet',
     keywords: ['lắp internet', 'lắp wifi', 'cần lắp wifi', 'lắp mạng nào tốt', 'nên lắp wifi hãng nào', 'wifi bị lag', 'kéo mạng']
+  },
+  {
+    id: 'preset_noi_that',
+    name: '🛋️ Nội thất / Decor',
+    keywords: ['nội thất', 'thi công nội thất', 'thiết kế nội thất', 'hoàn thiện nội thất', 'decor nhà']
+  },
+  {
+    id: 'preset_smart_home',
+    name: '🏡 Smart Home / Nhà thông minh',
+    keywords: ['smart home', 'nhà thông minh', 'khóa thông minh', 'khóa vân tay', 'lắp camera']
+  },
+  {
+    id: 'preset_dien_nuoc',
+    name: '⚡ Điện nước / Điện lạnh',
+    keywords: ['điện nước', 'thi công điện nước', 'sửa điện nước', 'lắp đặt điện nước', 'lắp điều hòa']
   }
 ];
 
@@ -112,7 +127,10 @@ export const KEYWORD_SYNONYM_GROUPS = [
   ['khai trương', 'grand opening', 'sắp khai trương', 'tưng bừng khai trương', 'mở quán', 'mở shop', 'khai trương cửa hàng', 'mở cửa hàng', 'khai trương spa', 'khai trương quán'],
   ['chuyển nhà', 'về nhà mới', 'dọn về nhà mới', 'tân gia', 'nhận bàn giao nhà', 'xây nhà mới', 'nhà mới'],
   ['tìm phòng trọ', 'cần thuê phòng trọ', 'nhà trọ sinh viên', 'thuê phòng trọ', 'phòng trọ', 'chuyển trọ', 'tìm trọ', 'thuê nhà nguyên căn', 'cần thuê nhà', 'tìm người ở ghép'],
-  ['thuê mặt bằng', 'tìm mặt bằng', 'sang nhượng mặt bằng', 'mở văn phòng', 'setup quán']
+  ['thuê mặt bằng', 'tìm mặt bằng', 'sang nhượng mặt bằng', 'mở văn phòng', 'setup quán'],
+  ['nội thất', 'thi công nội thất', 'thiết kế nội thất', 'làm nội thất', 'hoàn thiện nội thất', 'decor nhà', 'đồ nội thất', 'tủ bếp', 'rèm cửa', 'sofa', 'hoàn thiện nhà'],
+  ['smart home', 'smarthome', 'nhà thông minh', 'thiết bị thông minh', 'khóa thông minh', 'khóa vân tay', 'công tắc thông minh', 'rèm tự động', 'lắp camera', 'camera an ninh', 'gắn cam'],
+  ['điện nước', 'thi công điện nước', 'sửa điện nước', 'lắp đặt điện nước', 'đi dây điện', 'đi đường điện', 'thợ điện nước', 'điện lạnh', 'lắp điều hòa', 'lắp máy lạnh']
 ];
 
 export function expandKeywordsWithSynonyms(keywordsRaw = '', { enabled = true, maxPerGroup = 12 } = {}) {

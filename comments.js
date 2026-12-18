@@ -11,7 +11,7 @@ import {
   normalizePostCommentConfig,
   pickCommentTextForPost,
   buildKeywordSearchQueries
-} from './comments_helper.js?v=20261218_0925';
+} from './comments_helper.js?v=20261218_0945';
 
 const $ = id => document.getElementById(id);
 

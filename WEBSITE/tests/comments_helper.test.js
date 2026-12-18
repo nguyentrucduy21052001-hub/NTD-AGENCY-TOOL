@@ -182,6 +182,19 @@ test('expandKeywordsWithSynonyms and DEFAULT_KEYWORD_GROUPS expand "lắp intern
   const fastQueries = buildKeywordSearchQueries('lắp internet', 'Quy Nhơn');
   assert.deepEqual(fastQueries, ['lắp internet Quy Nhơn']);
 
+  // New clusters: Nội thất, Smart home, Điện nước
+  const noiThatExp = expandKeywordsWithSynonyms('nội thất', { enabled: true });
+  assert.equal(noiThatExp.includes('thi công nội thất'), true);
+  assert.equal(noiThatExp.includes('decor nhà'), true);
+
+  const smartHomeExp = expandKeywordsWithSynonyms('smart home', { enabled: true });
+  assert.equal(smartHomeExp.includes('nhà thông minh'), true);
+  assert.equal(smartHomeExp.includes('khóa vân tay'), true);
+
+  const dienNuocExp = expandKeywordsWithSynonyms('điện nước', { enabled: true });
+  assert.equal(dienNuocExp.includes('thi công điện nước'), true);
+  assert.equal(dienNuocExp.includes('lắp điều hòa'), true);
+
   assert.equal(normalizePostCommentConfig({ mode: 'keyword_search' }).expandSynonyms, true);
   assert.equal(normalizePostCommentConfig({ mode: 'keyword_search', expandSynonyms: false }).expandSynonyms, false);
 });
