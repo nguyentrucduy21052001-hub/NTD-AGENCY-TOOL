@@ -176,12 +176,27 @@ function applyStateToUI(st, hydrateInputs = false) {
   renderLogs(Array.isArray(st.logs) ? st.logs : []);
 }
 
+function isOutdatedExtensionError(errMsg = '') {
+  return /lệnh không hợp lệ|invalid command/i.test(String(errMsg || ''));
+}
+
+function formatChotcareExtError(errMsg = '', fallback = 'Không thực hiện được lệnh. Hãy chắc chắn bạn đã bật Extension NTD Agency bản mới nhất.') {
+  if (isOutdatedExtensionError(errMsg)) {
+    return '⚠️ Extension NTD Agency trên trình duyệt đang là phiên bản cũ (chưa có module Thông báo Chotcare).\n\nCách khắc phục:\n1. Mở tab mới gõ: chrome://extensions\n2. Tìm NTD Agency → bấm nút Reload (🔄) và kiểm tra đúng phiên bản v0.6.4 trở lên (trỏ đúng thư mục code mới nhất).\n3. Quay lại trang này bấm Ctrl + Shift + R rồi bật lại Bước 2.';
+  }
+  return String(errMsg || '').trim() || fallback;
+}
+
 async function refreshState(hydrateInputs = false) {
+  let outdatedExt = false;
   try {
     const res = await sendExtCommand({ type: 'CHOTCARE_GET_STATE' });
     if (res?.ok) {
       applyStateToUI(res, hydrateInputs);
       return;
+    }
+    if (isOutdatedExtensionError(res?.error)) {
+      outdatedExt = true;
     }
   } catch (_) {}
 
@@ -193,7 +208,9 @@ async function refreshState(hydrateInputs = false) {
     ]);
     applyStateToUI({
       enabled: Boolean(c.chotcareEnabled),
-      scanStatus: c.chotcareScanStatus || '',
+      scanStatus: outdatedExt
+        ? '⚠️ Extension NTD Agency trên Chrome đang là bản cũ (chưa hỗ trợ Chotcare). Hãy vào chrome://extensions bấm Reload lên v0.6.4+ rồi tải lại trang này (Ctrl+Shift+R).'
+        : (c.chotcareScanStatus || ''),
       outbox: c.chotcareOutbox || [],
       logs: c.chotcareLogs || [],
       alerts: c.chotcareAlerts || [],
@@ -211,7 +228,7 @@ async function saveBotConfig(silent = false) {
   await chrome.storage.local.set({ chotcareToken: token, chotcareChatId: chatId }).catch(() => {});
   if (!silent) {
     if (res?.ok) showToast('💾 Đã lưu cấu hình Zalo Bot Chotcare.');
-    else showToast('⚠️ ' + (res?.error || 'Đã lưu cục bộ (kiểm tra lại Extension).'));
+    else showToast('⚠️ ' + (isOutdatedExtensionError(res?.error) ? 'Extension đang là bản cũ — hãy Reload NTD Agency lên v0.6.4+ trong chrome://extensions.' : (res?.error || 'Đã lưu cục bộ (kiểm tra lại Extension).')));
   }
   await refreshState(false);
 }
@@ -228,7 +245,7 @@ async function setScanningEnabled(shouldEnable) {
       ? '🚀 Đã bật quét Chốt Care! Đang mở tab quét nền và tab làm việc.'
       : '⏹️ Đã dừng quét Chốt Care (hai tab được giữ nguyên).');
   } else {
-    alert(res?.error || 'Không thực hiện được lệnh. Hãy chắc chắn bạn đã bật Extension NTD Agency bản mới nhất.');
+    alert(formatChotcareExtError(res?.error));
   }
   await refreshState(false);
 }
