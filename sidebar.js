@@ -21,7 +21,7 @@ import {
   resolveWorkspaceForPage,
   resolveWorkspaceForRole,
   getVisibleNavItems
-} from './workspace_nav.js?v=20261221_1110';
+} from './workspace_nav.js?v=20261221_1135';
 
 // 0. Khởi tạo Chế độ Ban đêm / Ban ngày & Nút chuyển đổi góc trên bên phải NGAY TỨC THÌ
 applyTheme(getCurrentTheme());
@@ -281,8 +281,8 @@ if (!activeLicense) {
         <span class="ntd-sb-item-badge" id="sbBadgeZalo" style="display:inline-flex;background:rgba(0,104,255,0.16);color:#3b82f6;border:1px solid rgba(59,130,246,0.35)">Hub</span>
       </a>
 
-      <!-- [Zalo] Thông báo Chotcare (RIN CARE 0.3.1) -->
-      <a href="${urlChotcare}" data-page="chotcare.html" data-nav-key="chotcare" data-workspace="zalo" class="ntd-sb-item ${activeKey === 'chotcare' ? 'active' : ''} ${isItemVisible('chotcare') ? '' : 'ntd-sb-hidden'}" id="sbItemChotcare" data-tooltip="Thông báo Chotcare (Tự quét tin chưa đọc)" ${isItemVisible('chotcare') ? '' : 'hidden'} style="display:${isItemVisible('chotcare') ? 'flex' : 'none'}">
+      <!-- [Zalo] Thông báo Chotcare (ADMIN - RIN CARE 0.3.1) -->
+      <a href="${urlChotcare}" data-page="chotcare.html" data-nav-key="chotcare" data-workspace="zalo" class="ntd-sb-item ${activeKey === 'chotcare' ? 'active' : ''} ${isItemVisible('chotcare') ? '' : 'ntd-sb-hidden'}" id="sbItemChotcare" data-tooltip="Thông báo Chotcare (Chỉ dành cho Admin)" ${isItemVisible('chotcare') ? '' : 'hidden'} style="display:${isItemVisible('chotcare') ? 'flex' : 'none'}">
         <div class="ntd-sb-item-icon" style="color:#f97316">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
@@ -292,7 +292,7 @@ if (!activeLicense) {
         <div class="ntd-sb-item-content">
           <span class="ntd-sb-item-title">Thông báo Chotcare</span>
         </div>
-        <span class="ntd-sb-item-badge" id="sbBadgeChotcare" style="display:none"></span>
+        <span class="ntd-sb-item-badge" id="sbBadgeChotcare" style="background:#ea580c;color:#fff;display:inline-block;font-size:10px;padding:2px 6px;border-radius:4px;font-weight:700">Admin</span>
       </a>
 
       <!-- [Data] Quét data -->
@@ -937,7 +937,11 @@ if (!activeLicense) {
           badgeChotcare.style.background = '#ea580c';
           badgeChotcare.style.color = '#fff';
         } else {
-          badgeChotcare.style.display = 'none';
+          badgeChotcare.textContent = 'Admin';
+          badgeChotcare.title = 'Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin';
+          badgeChotcare.style.display = 'inline-block';
+          badgeChotcare.style.background = '#ea580c';
+          badgeChotcare.style.color = '#fff';
         }
       }
 

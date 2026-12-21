@@ -3,7 +3,18 @@
  * Điều khiển luồng 2 bước: Đăng nhập care.chotnhanh.vn/login -> Quét tự động bằng Extension (RIN-CARE 0.3.1).
  */
 import { enforceLicenseGate } from './license.js?v=20261218_1635';
-await enforceLicenseGate();
+import { normalizeUserRole } from './workspace_nav.js?v=20261221_1135';
+const activeLicense = await enforceLicenseGate();
+const isAdminUser = Boolean(activeLicense && normalizeUserRole(activeLicense.role, activeLicense.username) === 'admin');
+if (!isAdminUser) {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.style.display = 'none';
+  }
+  if (typeof window !== 'undefined') {
+    const fallbackUrl = window.chrome?.runtime?.getURL ? window.chrome.runtime.getURL('panel.html') : 'panel.html';
+    window.location.replace(fallbackUrl);
+  }
+}
 
 const $ = id => document.getElementById(id);
 
@@ -206,6 +217,10 @@ async function saveBotConfig(silent = false) {
 }
 
 async function setScanningEnabled(shouldEnable) {
+  if (!isAdminUser) {
+    alert('⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.');
+    return;
+  }
   await saveBotConfig(true);
   const res = await sendExtCommand({ type: shouldEnable ? 'CHOTCARE_LAUNCH' : 'CHOTCARE_STOP' });
   if (res?.ok) {
@@ -361,11 +376,13 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
   }
 });
 
-refreshState(true);
-pollTimer = setInterval(() => {
-  if (document.hidden) return;
-  if (lastState?.enabled) refreshState(false);
-}, 3000);
+if (isAdminUser) {
+  refreshState(true);
+  pollTimer = setInterval(() => {
+    if (document.hidden) return;
+    if (lastState?.enabled) refreshState(false);
+  }, 3000);
+}
 window.addEventListener('pagehide', () => {
   if (pollTimer) clearInterval(pollTimer);
 });

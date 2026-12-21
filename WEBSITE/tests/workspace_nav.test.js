@@ -64,6 +64,10 @@ test('getVisibleNavItems filters per workspace and keeps manage visible to admin
   assert.deepEqual(dataAdmin.primaryKeys, ['maps', 'contacts']);
   assert.deepEqual(dataAdmin.systemKeys, ['settings', 'manage']);
 
+  const zaloMember = getVisibleNavItems('zalo', false);
+  assert.deepEqual(zaloMember.primaryKeys, ['zalo']);
+  assert.equal(zaloMember.primaryKeys.includes('chotcare'), false);
+
   const fbMember = getVisibleNavItems('facebook', false);
   assert.deepEqual(fbMember.primaryKeys, ['panel', 'accounts', 'warmup', 'fanpages', 'groups', 'notifications']);
   assert.equal(fbMember.primaryKeys.includes('comments'), false);
@@ -107,11 +111,12 @@ test('intern role (Thực tập sinh) exposes only allowed Facebook & Data items
     assert.equal(canRoleAccessPage('intern', blocked), false, `Expected intern blocked from ${blocked}`);
   }
   assert.equal(canRoleAccessPage('member', 'zalo'), true);
-  assert.equal(canRoleAccessPage('member', 'chotcare'), true);
+  assert.equal(canRoleAccessPage('member', 'chotcare'), false);
   assert.equal(canRoleAccessPage('member', 'manage'), false);
   assert.equal(canRoleAccessPage('member', 'comments'), false);
   assert.equal(canRoleAccessPage('member', 'dashboard'), false);
   assert.equal(canRoleAccessPage('admin', 'manage'), true);
   assert.equal(canRoleAccessPage('admin', 'comments'), true);
   assert.equal(canRoleAccessPage('admin', 'dashboard'), true);
+  assert.equal(canRoleAccessPage('admin', 'chotcare'), true);
 });

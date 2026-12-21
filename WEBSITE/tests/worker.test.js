@@ -2361,6 +2361,25 @@ test('Chotcare scanner lifecycle: login, launch monitor+work tabs, strict monito
   };
 
   try {
+    const futureExpiry = new Date(Date.now() + 30 * 86400000).toISOString();
+
+    // 0. Member & Intern bị chặn hoàn toàn khỏi tính năng Thông báo Chotcare
+    data.license = { username: 'nhanvien_01', role: 'member', expiry: futureExpiry };
+    const memLaunch = await send('CHOTCARE_LAUNCH');
+    assert.equal(memLaunch.ok, false);
+    assert.match(memLaunch.error, /Admin/i);
+    const memLogin = await send('CHOTCARE_OPEN_LOGIN');
+    assert.equal(memLogin.ok, false);
+    assert.match(memLogin.error, /Admin/i);
+
+    data.license = { username: 'tts_01', role: 'intern', expiry: futureExpiry };
+    const internLaunch = await send('CHOTCARE_LAUNCH');
+    assert.equal(internLaunch.ok, false);
+    assert.match(internLaunch.error, /Admin/i);
+
+    // Chuyển sang Admin -> được phép dùng đầy đủ
+    data.license = { username: 'nguyentrucduy', role: 'admin', expiry: futureExpiry };
+
     // Bước 1: Mở trang đăng nhập care.chotnhanh.vn/login
     const loginRes = await send('CHOTCARE_OPEN_LOGIN');
     assert.equal(loginRes.ok, true);

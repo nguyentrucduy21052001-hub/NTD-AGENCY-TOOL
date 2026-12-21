@@ -331,6 +331,7 @@
   // Nạp ngầm Background Worker vào Web Platform để xử lý toàn bộ tác vụ đăng bài, chiến dịch và quét số
   let _workerLoadPromise = null;
   try {
+    _workerLoadPromise = window.__NTD_SKIP_EMBEDDED_WORKER__ ? Promise.resolve(false) : import('./worker.js?v=20261221_0915')
     _workerLoadPromise = window.__NTD_SKIP_EMBEDDED_WORKER__ ? Promise.resolve(false) : import('./worker.js?v=20261221_1110')
       .then(() => {
         console.log('✅ [NTD Agency] Background Worker đã nạp thành công vào Web Platform!');

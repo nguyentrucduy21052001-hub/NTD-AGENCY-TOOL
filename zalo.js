@@ -1,5 +1,5 @@
 import { checkCurrentLicense } from './license.js?v=20261218_1635';
-import { normalizeUserRole, canRoleAccessPage } from './workspace_nav.js?v=20261221_1110';
+import { normalizeUserRole, canRoleAccessPage } from './workspace_nav.js?v=20261221_1135';
 import { downloadXlsx } from './maps_export.js';
 import {
   clearDeadZaloConflict,
@@ -289,10 +289,10 @@ function renderTopHeader() {
           <button type="button" class="zalo-tab-btn ${state.tab === 'mgmt' ? 'active' : ''}" data-tab="mgmt">
             📊 Dashboard quản lý
           </button>
+          <button type="button" class="zalo-tab-btn" id="btnOpenChotcareNotify" style="border-color:rgba(249,115,22,0.45);color:#fb923c" title="Mở trang Thông báo Chotcare (Chỉ dành cho Admin)">
+            🔔 Thông báo Chotcare
+          </button>
         ` : ''}
-        <button type="button" class="zalo-tab-btn" id="btnOpenChotcareNotify" style="border-color:rgba(249,115,22,0.45);color:#fb923c" title="Mở trang Thông báo Chotcare (tự động quét tin chưa đọc)">
-          🔔 Thông báo Chotcare
-        </button>
       </div>
     </div>
   `;

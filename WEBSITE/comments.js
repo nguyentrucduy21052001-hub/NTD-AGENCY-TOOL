@@ -2,7 +2,7 @@
  * NTD Agency – Auto Comment on Own Group Posts (comments.js)
  */
 import { enforceLicenseGate } from './license.js?v=20261218_1635';
-import { normalizeUserRole } from './workspace_nav.js?v=20261221_1110';
+import { normalizeUserRole } from './workspace_nav.js?v=20261221_1135';
 const activeLicense = await enforceLicenseGate();
 const isAdminUser = Boolean(activeLicense && normalizeUserRole(activeLicense.role, activeLicense.username) === 'admin');
 if (!isAdminUser) {

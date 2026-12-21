@@ -10569,6 +10569,7 @@ async function getChotcareStateSnapshot() {
 chrome.alarms.onAlarm.addListener(async a => {
   if (a.name === CHOTCARE_WATCHDOG_ALARM) {
     await serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return;
       const c = await chrome.storage.local.get(['chotcareEnabled', 'chotcareHeartbeat']).catch(() => ({}));
       if (!c?.chotcareEnabled) return;
       await ensureChotcareTabs(false);
@@ -12179,15 +12180,18 @@ function handleRuntimeMessage(m, sender, reply) {
     return true;
   }
 
-  // ── Chotcare Unread Scanner & Zalo Bot messages ─────────────────────────────
+  // ── Chotcare Unread Scanner & Zalo Bot messages (CHỈ DÀNH CHO ADMIN) ────────
   if (m.type === 'CHOTCARE_SCAN_CONTEXT') {
-    chrome.storage.local.get(['chotcareEnabled', 'chotcareMonitorTabId'])
-      .then(c => reply({ active: Boolean(c?.chotcareEnabled) && sender?.tab?.id === c?.chotcareMonitorTabId }))
-      .catch(() => reply({ active: false }));
+    (async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ active: false });
+      const c = await chrome.storage.local.get(['chotcareEnabled', 'chotcareMonitorTabId']);
+      reply({ active: Boolean(c?.chotcareEnabled) && sender?.tab?.id === c?.chotcareMonitorTabId });
+    })().catch(() => reply({ active: false }));
     return true;
   }
   if (m.type === 'CHOTCARE_SCAN_STATUS') {
     serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ ok: false });
       const c = await chrome.storage.local.get(['chotcareMonitorTabId', 'chotcareEnabled']);
       if (c?.chotcareEnabled && sender?.tab?.id === c?.chotcareMonitorTabId) {
         await chrome.storage.local.set({
@@ -12201,6 +12205,7 @@ function handleRuntimeMessage(m, sender, reply) {
   }
   if (m.type === 'CHOTCARE_SCAN_REPORT') {
     serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' });
       const c = await chrome.storage.local.get(['chotcareEnabled', 'chotcareMonitorTabId', 'chotcareOutbox', 'chotcareAccepted', 'chotcareAlerts']);
       if (!c?.chotcareEnabled || sender?.tab?.id !== c?.chotcareMonitorTabId) {
         return reply({ ok: false });
@@ -12243,6 +12248,7 @@ function handleRuntimeMessage(m, sender, reply) {
   }
   if (m.type === 'CHOTCARE_OPEN_LOGIN') {
     serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' });
       const tab = await chrome.tabs.create({ url: CHOTCARE_LOGIN_URL, active: true });
       if (tab?.id) await chrome.storage.local.set({ chotcareWorkTabId: tab.id }).catch(() => {});
       reply({ ok: true, tabId: tab?.id || null });
@@ -12251,6 +12257,7 @@ function handleRuntimeMessage(m, sender, reply) {
   }
   if (m.type === 'CHOTCARE_OPEN_WORK') {
     serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' });
       const c = await chrome.storage.local.get(['chotcareWorkTabId', 'chotcareMonitorTabId']).catch(() => ({}));
       let work = await validChotcareTab(c.chotcareWorkTabId);
       if (!work || work.id === c.chotcareMonitorTabId) {
@@ -12265,6 +12272,7 @@ function handleRuntimeMessage(m, sender, reply) {
   }
   if (m.type === 'CHOTCARE_OPEN_MONITOR') {
     serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' });
       const c = await chrome.storage.local.get('chotcareMonitorTabId').catch(() => ({}));
       const monitor = await validChotcareTab(c?.chotcareMonitorTabId);
       if (!monitor) {
@@ -12277,6 +12285,7 @@ function handleRuntimeMessage(m, sender, reply) {
   }
   if (m.type === 'CHOTCARE_LAUNCH') {
     serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' });
       await ensureChotcareTabs(true);
       try { chrome.alarms.create(CHOTCARE_WATCHDOG_ALARM, { periodInMinutes: 0.5 }); } catch (_) {}
       const creds = await resolveChotcareBotCredentials();
@@ -12290,6 +12299,7 @@ function handleRuntimeMessage(m, sender, reply) {
   }
   if (m.type === 'CHOTCARE_STOP') {
     serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' });
       try { await chrome.alarms.clear(CHOTCARE_WATCHDOG_ALARM); } catch (_) {}
       await chrome.storage.local.set({
         chotcareEnabled: false,
@@ -12301,6 +12311,7 @@ function handleRuntimeMessage(m, sender, reply) {
   }
   if (m.type === 'CHOTCARE_SAVE_CONFIG') {
     serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' });
       await chrome.storage.local.set({
         chotcareToken: String(m.token || '').trim(),
         chotcareChatId: String(m.chatId || '').trim()
@@ -12311,6 +12322,7 @@ function handleRuntimeMessage(m, sender, reply) {
   }
   if (m.type === 'CHOTCARE_TEST_BOT') {
     serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' });
       await sendChotcareZaloMessage(m.text || 'RIN CARE: Kết nối Zalo Bot thành công.');
       await appendChotcareLog('Đã gửi', m.text || 'RIN CARE: Kết nối Zalo Bot thành công.');
       reply({ ok: true });
@@ -12318,7 +12330,10 @@ function handleRuntimeMessage(m, sender, reply) {
     return true;
   }
   if (m.type === 'CHOTCARE_PAIR_CHAT_ID') {
-    pairChotcareZaloChatId(m.token, m.code)
+    (async () => {
+      if (!(await isCurrentLicenseAdmin())) return { ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' };
+      return pairChotcareZaloChatId(m.token, m.code);
+    })()
       .then(reply)
       .catch(e => reply({ ok: false, error: e.message }));
     return true;
@@ -12332,13 +12347,17 @@ function handleRuntimeMessage(m, sender, reply) {
     return true;
   }
   if (m.type === 'CHOTCARE_GET_STATE') {
-    getChotcareStateSnapshot()
+    (async () => {
+      if (!(await isCurrentLicenseAdmin())) return { ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' };
+      return getChotcareStateSnapshot();
+    })()
       .then(reply)
       .catch(e => reply({ ok: false, error: e.message }));
     return true;
   }
   if (m.type === 'CHOTCARE_CLEAR_LOGS') {
     serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' });
       await chrome.storage.local.set({ chotcareLogs: [], chotcareAlerts: [], chotcareOutbox: [] });
       reply({ ok: true });
     }).catch(e => reply({ ok: false, error: e.message }));
@@ -12346,6 +12365,7 @@ function handleRuntimeMessage(m, sender, reply) {
   }
   if (m.type === 'CHOTCARE_TOGGLE_ALERT_HANDLED') {
     serialChotcare(async () => {
+      if (!(await isCurrentLicenseAdmin())) return reply({ ok: false, error: '⛔ Tính năng Thông báo Chotcare chỉ dành riêng cho tài khoản Admin.' });
       const { chotcareAlerts = [] } = await chrome.storage.local.get('chotcareAlerts').catch(() => ({}));
       const next = (Array.isArray(chotcareAlerts) ? chotcareAlerts : []).map(a =>
         a && a.id === m.id ? { ...a, handled: !a.handled } : a

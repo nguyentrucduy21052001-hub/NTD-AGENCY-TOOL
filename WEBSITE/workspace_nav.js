@@ -34,7 +34,7 @@ export const VALID_WORKSPACE_IDS = WORKSPACES.map(w => w.id);
 
 export const SYSTEM_ITEM_KEYS = ['settings', 'manage'];
 
-export const ADMIN_ONLY_ITEM_KEYS = ['manage', 'comments', 'dashboard'];
+export const ADMIN_ONLY_ITEM_KEYS = ['manage', 'comments', 'dashboard', 'chotcare'];
 
 export const INTERN_ALLOWED_ITEM_KEYS = ['panel', 'accounts', 'warmup', 'fanpages', 'groups', 'maps'];
 export const INTERN_ALLOWED_WORKSPACES = ['facebook', 'data'];
