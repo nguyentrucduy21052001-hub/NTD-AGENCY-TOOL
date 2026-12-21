@@ -4148,7 +4148,7 @@ async function extractFbCommentDetailDomScript(senderName = '', commentId = '') 
       }
     }
 
-    const COMMENT_BTN_RE = /^(?:thích|bình luận|trả lời|phản hồi|chia sẻ|xem thêm|xem bản dịch|ẩn|báo cáo|đã chỉnh sửa|tác giả|fan cứng|người đóng góp nổi bật|người kiểm duyệt|quản trị viên|bình luận hàng đầu|tất cả bình luận|phù hợp nhất|mới nhất|like|comment|reply|share|see more|see translation|author|top fan|top contributor|moderator|admin|edited|all comments|most relevant|newest)$/i;
+    const COMMENT_BTN_RE = /^(?:thích|bình luận|trả lời|phản hồi|chia sẻ|xem thêm|xem bản dịch|ẩn|báo cáo|đã chỉnh sửa|tác giả|của tác giả|bình luận của tác giả|phản hồi của tác giả|tác giả đã thích|fan cứng|người đóng góp nổi bật|người đóng góp hàng đầu|ngôi sao đang lên|người kiểm duyệt|quản trị viên|đã ghim|bình luận đã ghim|theo dõi|đang theo dõi|kết bạn|bình luận hàng đầu|tất cả bình luận|phù hợp nhất|mới nhất|like|comment|reply|share|see more|see translation|author|by author|top fan|top contributor|rising contributor|moderator|admin|edited|pinned|pinned comment|follow|following|all comments|most relevant|newest)$/i;
     const TIME_ONLY_RE = /^(?:\d+\s*(?:phút|giờ|ngày|tuần|tháng|năm|giây|min|mins|hr|hrs|h|m|d|w)(?:\s*trước)?|vừa xong|just now|hôm nay|today|hôm qua|yesterday)$/i;
 
     const FULL_DATE_LINE_RE = /^(?:(?:thứ\s+(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|monday|tuesday|wednesday|thursday|friday|saturday|sunday)[^\n]{0,40}(?:lúc|at)\s+\d{1,2}:\d{2}|[·•])$/i;

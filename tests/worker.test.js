@@ -610,6 +610,7 @@ test('Zalo Bot rinPair, rinTest, and rinZalo cleanup work and bypass CORS via we
     };
     fakeWin.window = fakeWin;
     fakeWin.document = fakeDoc;
+    fakeWin.__NTD_SKIP_EMBEDDED_WORKER__ = true;
     vm.runInNewContext(adapterSrc, fakeWin);
 
     fakeWin.chrome.runtime.sendToExtension = async (msg) => {
@@ -2192,6 +2193,8 @@ test('extractFbCommentDetailDomScript extracts comments with Vietnamese "Bình l
     makeDirNode('Lắp Đặt Internet Đà Nẵng', replyArt),
     makeDirNode('Thứ Sáu, 18 Tháng 12, 2026 lúc 10:49', replyArt),
     makeDirNode('Tác giả', replyArt),
+    makeDirNode('của tác giả', replyArt),
+    makeDirNode('Theo dõi', replyArt),
     makeDirNode('Dạ mình check Ib giúp em', replyArt)
   ];
   replyArt.querySelectorAll = (sel) => (sel.includes('dir="auto"') ? replyNodes : []);

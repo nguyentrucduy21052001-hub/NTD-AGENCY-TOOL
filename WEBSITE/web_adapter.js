@@ -104,11 +104,11 @@
       for (const [k, newVal] of Object.entries(items)) {
         const fullKey = STORAGE_PREFIX + k;
         let oldVal;
-        try { oldVal = readStoreKey(k); } catch (_) {}
+        try { oldVal = readStoreKey(k); } catch (_) { }
 
         if (newVal === undefined) {
           memoryStoreFallback.delete(k);
-          try { localStorage.removeItem(fullKey); } catch (_) {}
+          try { localStorage.removeItem(fullKey); } catch (_) { }
         } else {
           const serialized = serializeValue(newVal);
           try {
@@ -117,7 +117,7 @@
           } catch (quotaErr) {
             // Tránh văng QuotaExceededError làm chết render()/scheduleNextRender() trên Web Platform
             memoryStoreFallback.set(k, newVal);
-            try { localStorage.removeItem(fullKey); } catch (_) {}
+            try { localStorage.removeItem(fullKey); } catch (_) { }
             console.warn(`[WebAdapter Storage fallback RAM] Key "${k}" vượt quota localStorage:`, quotaErr?.message || quotaErr);
           }
         }
@@ -138,7 +138,7 @@
         if (typeof BroadcastChannel !== 'undefined') {
           bc.postMessage({ type: '__STORAGE_CHANGE__', changes, area: 'local' });
         }
-      } catch (_) {}
+      } catch (_) { }
     },
 
     async remove(keys) {
@@ -148,9 +148,9 @@
       for (const k of keyList) {
         const fullKey = STORAGE_PREFIX + k;
         let oldVal;
-        try { oldVal = readStoreKey(k); } catch (_) {}
+        try { oldVal = readStoreKey(k); } catch (_) { }
         memoryStoreFallback.delete(k);
-        try { localStorage.removeItem(fullKey); } catch (_) {}
+        try { localStorage.removeItem(fullKey); } catch (_) { }
         changes[k] = { oldValue: oldVal, newValue: undefined };
       }
 
@@ -166,7 +166,7 @@
         if (typeof BroadcastChannel !== 'undefined') {
           bc.postMessage({ type: '__STORAGE_CHANGE__', changes, area: 'local' });
         }
-      } catch (_) {}
+      } catch (_) { }
     },
 
     async clear() {
@@ -207,7 +207,7 @@
 
         if (data.type === '__STORAGE_CHANGE__') {
           storageListeners.forEach(listener => {
-            try { listener(data.changes, data.area || 'local'); } catch (_) {}
+            try { listener(data.changes, data.area || 'local'); } catch (_) { }
           });
           return;
         }
@@ -221,14 +221,14 @@
                   const replyBc = new BroadcastChannel(data.replyChannel);
                   replyBc.postMessage(reply);
                   replyBc.close();
-                } catch (_) {}
+                } catch (_) { }
               }
             });
-          } catch (_) {}
+          } catch (_) { }
         });
       };
     }
-  } catch (_) {}
+  } catch (_) { }
 
   window.chrome.runtime = window.chrome.runtime || {};
   window.chrome.runtime.id = 'ntd-agency-webapp';
@@ -247,7 +247,7 @@
         if (!resolved) {
           resolved = true;
           if (typeof callback === 'function') {
-            try { callback(resp); } catch (_) {}
+            try { callback(resp); } catch (_) { }
           }
           resolve(resp);
         }
@@ -321,8 +321,8 @@
         const payload = e.data.payload;
         messageListeners.forEach(fn => {
           try {
-            fn(payload, { id: NTD_EXTENSION_ID, isExternal: true }, () => {});
-          } catch (_) {}
+            fn(payload, { id: NTD_EXTENSION_ID, isExternal: true }, () => { });
+          } catch (_) { }
         });
       }
     });
@@ -331,7 +331,7 @@
   // Nạp ngầm Background Worker vào Web Platform để xử lý toàn bộ tác vụ đăng bài, chiến dịch và quét số
   let _workerLoadPromise = null;
   try {
-    _workerLoadPromise = import('./worker.js?v=20261221_0915')
+    _workerLoadPromise = window.__NTD_SKIP_EMBEDDED_WORKER__ ? Promise.resolve(false) : import('./worker.js?v=20261221_0915')
       .then(() => {
         console.log('✅ [NTD Agency] Background Worker đã nạp thành công vào Web Platform!');
         return true;
@@ -340,7 +340,7 @@
         console.warn('⚠️ [NTD Agency] Lỗi nạp worker.js trên Web Platform:', err);
         return false;
       });
-  } catch (_) {}
+  } catch (_) { }
 
   window.chrome.runtime.getURL = function (path) {
     if (!path) return '';
@@ -375,17 +375,17 @@
       postMessage(msg) {
         if (msg?.type === 'PING') {
           setTimeout(() => {
-            portListeners.forEach(l => { try { l({ type: 'PONG' }); } catch (_) {} });
+            portListeners.forEach(l => { try { l({ type: 'PONG' }); } catch (_) { } });
           }, 50);
         }
       },
       disconnect() {
-        disconnectListeners.forEach(fn => { try { fn(); } catch (_) {} });
+        disconnectListeners.forEach(fn => { try { fn(); } catch (_) { } });
       }
     };
 
     setTimeout(() => {
-      connectListeners.forEach(fn => { try { fn(port); } catch (_) {} });
+      connectListeners.forEach(fn => { try { fn(port); } catch (_) { } });
     }, 0);
 
     return port;
@@ -394,7 +394,7 @@
   window.chrome.runtime.sendMessage = function (message, callback) {
     return new Promise(async (resolve) => {
       if (_workerLoadPromise) {
-        try { await _workerLoadPromise; } catch (_) {}
+        try { await _workerLoadPromise; } catch (_) { }
       }
 
       let resolved = false;
@@ -402,7 +402,7 @@
         if (!resolved) {
           resolved = true;
           if (typeof callback === 'function') {
-            try { callback(resp); } catch (_) {}
+            try { callback(resp); } catch (_) { }
           }
           resolve(resp);
         }
@@ -480,7 +480,7 @@
             type: 'SYNC_DATA_TO_EXTENSION',
             data: { accounts, warmupConfig: { ...warmupConfig, ...(message.config || {}), autoCloseTab: false } }
           });
-        } catch (_) {}
+        } catch (_) { }
       }
 
       const GROUP_SEARCH_CMDS = new Set([
@@ -546,7 +546,7 @@
               });
               return;
             }
-          } catch (_) {}
+          } catch (_) { }
         }
 
         sendResponse({
@@ -590,7 +590,7 @@
             });
             return;
           }
-        } catch (_) {}
+        } catch (_) { }
       }
 
       if (isPostCommentCmd) {
@@ -721,12 +721,12 @@
   const tabUpdatedListeners = new Set();
   const tabRemovedListeners = new Set();
 
-  window.setWebPostingTab = function(win) {
+  window.setWebPostingTab = function (win) {
     if (win && !win.closed) {
       _webManagedTabWin = win;
     }
   };
-  window.getWebPostingTab = function() {
+  window.getWebPostingTab = function () {
     return _webManagedTabWin;
   };
 
@@ -743,7 +743,7 @@
         if (resp && resp.ok && resp.tabId) {
           return { id: resp.tabId, url, active: Boolean(active), status: 'complete' };
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     const newTabId = Date.now();
@@ -752,7 +752,7 @@
         if (_webManagedTabWin && !_webManagedTabWin.closed) {
           _webManagedTabWin.location.href = url;
           if (active) {
-            try { _webManagedTabWin.focus(); } catch (_) {}
+            try { _webManagedTabWin.focus(); } catch (_) { }
           }
         } else {
           _webManagedTabWin = window.open(url, 'ntd_fb_posting_tab');
@@ -761,13 +761,13 @@
     } catch (_) {
       try {
         _webManagedTabWin = window.open(url, 'ntd_fb_posting_tab');
-      } catch (_) {}
+      } catch (_) { }
     }
 
     // Thông báo sự kiện tab được nạp xong cho worker
     setTimeout(() => {
       tabUpdatedListeners.forEach(listener => {
-        try { listener(newTabId, { status: 'complete' }, { id: newTabId, url, status: 'complete' }); } catch (_) {}
+        try { listener(newTabId, { status: 'complete' }, { id: newTabId, url, status: 'complete' }); } catch (_) { }
       });
     }, 1000);
 
@@ -784,7 +784,7 @@
         if (resp && resp.ok && resp.tab) {
           return resp.tab;
         }
-      } catch (_) {}
+      } catch (_) { }
     }
     return { id: tabId, url: window.location.href, status: 'complete' };
   };
@@ -800,7 +800,7 @@
         if (resp && resp.ok && resp.tab) {
           return resp.tab;
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     if (props && props.url) {
@@ -815,7 +815,7 @@
       }
     }
     if (props && props.active && _webManagedTabWin) {
-      try { _webManagedTabWin.focus(); } catch (_) {}
+      try { _webManagedTabWin.focus(); } catch (_) { }
     }
     return { id: tabId, ...props, status: 'complete' };
   };
@@ -827,17 +827,17 @@
           type: 'UNIVERSAL_TABS_REMOVE',
           tabId
         });
-      } catch (_) {}
+      } catch (_) { }
     }
 
     try {
       if (_webManagedTabWin && !_webManagedTabWin.closed) {
         _webManagedTabWin.close();
       }
-    } catch (_) {}
+    } catch (_) { }
     _webManagedTabWin = null;
     tabRemovedListeners.forEach(listener => {
-      try { listener(tabId); } catch (_) {}
+      try { listener(tabId); } catch (_) { }
     });
     return true;
   };
@@ -856,7 +856,7 @@
           message
         });
         if (resp) return resp;
-      } catch (_) {}
+      } catch (_) { }
     }
     return { ok: true, status: 'success' };
   };
@@ -897,7 +897,7 @@
           if (resp && resp.ok && resp.result !== undefined) {
             return [{ result: resp.result }];
           }
-        } catch (_) {}
+        } catch (_) { }
       }
       return [{ result: null }];
     }
@@ -925,7 +925,7 @@
         const ms = Math.max(50, alarmInfo.when - Date.now());
         const timer = setTimeout(() => {
           alarmListeners.forEach(listener => {
-            try { listener({ name }); } catch (_) {}
+            try { listener({ name }); } catch (_) { }
           });
         }, ms);
         alarmsMap.set(name, timer);
@@ -935,7 +935,7 @@
       const ms = Math.max(periodInMinutes * 60 * 1000, 1000);
       const timer = setInterval(() => {
         alarmListeners.forEach(listener => {
-          try { listener({ name }); } catch (_) {}
+          try { listener({ name }); } catch (_) { }
         });
       }, ms);
       alarmsMap.set(name, timer);
@@ -999,7 +999,7 @@
         try {
           const resp = await window.chrome.runtime.sendToExtension({ type: 'UNIVERSAL_COOKIES_GET', details });
           if (resp && resp.ok) return resp.result;
-        } catch (_) {}
+        } catch (_) { }
       }
       return null;
     },
@@ -1008,7 +1008,7 @@
         try {
           const resp = await window.chrome.runtime.sendToExtension({ type: 'UNIVERSAL_COOKIES_GET_ALL', details });
           if (resp && resp.ok && Array.isArray(resp.result)) return resp.result;
-        } catch (_) {}
+        } catch (_) { }
       }
       return [];
     },
@@ -1017,7 +1017,7 @@
         try {
           const resp = await window.chrome.runtime.sendToExtension({ type: 'UNIVERSAL_COOKIES_GET_STORES' });
           if (resp && resp.ok && Array.isArray(resp.result)) return resp.result;
-        } catch (_) {}
+        } catch (_) { }
       }
       return [{ id: '0' }];
     },
@@ -1026,7 +1026,7 @@
         try {
           const resp = await window.chrome.runtime.sendToExtension({ type: 'UNIVERSAL_COOKIES_SET', details });
           if (resp && resp.ok) return resp.result;
-        } catch (_) {}
+        } catch (_) { }
       }
       return true;
     },
@@ -1035,19 +1035,19 @@
         try {
           const resp = await window.chrome.runtime.sendToExtension({ type: 'UNIVERSAL_COOKIES_REMOVE', details });
           if (resp && resp.ok) return resp.result;
-        } catch (_) {}
+        } catch (_) { }
       }
       return true;
     },
     onChanged: {
-      addListener() {},
-      removeListener() {}
+      addListener() { },
+      removeListener() { }
     }
   };
 
   window.chrome.runtime.onStartup = window.chrome.runtime.onStartup || {
-    addListener() {},
-    removeListener() {}
+    addListener() { },
+    removeListener() { }
   };
 
   console.log('✅ [NTD Agency] Web Adapter đã được kích hoạt thành công!');

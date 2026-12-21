@@ -1516,6 +1516,8 @@
     align-items: center;
     gap: 8px;
     justify-content: space-between;
+    flex-wrap: wrap;
+    min-width: 0;
   }
 
   .cfg-search-input {
@@ -1886,13 +1888,18 @@
   /* Sắp xếp grid 2 cột cân xứng 1fr 1fr cho Bước 1 & Bước 2 */
   .grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 22px;
   }
 
-  @media (max-width: 850px) {
+  .grid > section {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  @media (max-width: 1024px) {
     .grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
