@@ -576,6 +576,8 @@
       const isScheduleCmd = Boolean(message?.type && message.type.startsWith('SCHEDULE_'));
       const isZaloCmd = message?.type === 'rinPair' || message?.type === 'rinTest' || message?.type === 'rinNotify' || message?.type === 'rinPower';
       const isPostCommentCmd = Boolean(message?.type && message.type.startsWith('POST_COMMENT_'));
+      const isFbNotifyCmd = Boolean(message?.type && message.type.startsWith('FB_NOTIFY_'));
+      const isChotcareCmd = Boolean(message?.type && message.type.startsWith('CHOTCARE_'));
 
       if (message?.type && EXT_PRIVILEGED.has(message.type) && typeof window.chrome?.runtime?.sendToExtension === 'function') {
         try {
@@ -616,6 +618,38 @@
           webFallback: true,
           extensionUnsupported: true,
           error: 'Tính năng CMT bài viết yêu cầu cài đặt và bật Extension NTD Agency trên Chrome.'
+        });
+        return;
+      }
+
+      if (isFbNotifyCmd) {
+        if (message.type === 'FB_NOTIFY_SCAN_GET_STATUS') {
+          sendResponse({ ok: false, webFallback: true, extensionUnsupported: true, running: false });
+          return;
+        }
+        if (message.type === 'FB_NOTIFY_SCAN_STOP') {
+          sendResponse({ ok: false, webFallback: true, extensionUnsupported: true, stopped: false, error: 'Không kết nối được Extension NTD Agency để dừng quét.' });
+          return;
+        }
+        sendResponse({
+          ok: false,
+          webFallback: true,
+          extensionUnsupported: true,
+          error: 'Tính năng quét Thông báo Facebook yêu cầu cài đặt và bật Extension NTD Agency trên Chrome (hãy vào chrome://extensions bấm Reload Extension rồi thử lại).'
+        });
+        return;
+      }
+
+      if (isChotcareCmd) {
+        if (message.type === 'CHOTCARE_GET_STATE') {
+          sendResponse({ ok: false, webFallback: true, extensionUnsupported: true });
+          return;
+        }
+        sendResponse({
+          ok: false,
+          webFallback: true,
+          extensionUnsupported: true,
+          error: 'Tính năng Thông báo Chotcare yêu cầu cài đặt và bật Extension NTD Agency trên Chrome.'
         });
         return;
       }
@@ -731,6 +765,9 @@
 
   // ── 3. TABS & SCRIPTING EMULATION ───────────────────────────────────────────
   let _webManagedTabWin = null;
+  const _extCreatedTabIds = new Set();
+  const isRealExtTabId = (tabId) => typeof tabId === 'number' && tabId > 0 && (_extCreatedTabIds.has(tabId) || tabId < 1000000000000);
+  const tabCreatedListeners = new Set();
   const tabUpdatedListeners = new Set();
   const tabRemovedListeners = new Set();
 
@@ -754,6 +791,7 @@
           active: Boolean(active)
         });
         if (resp && resp.ok && resp.tabId) {
+          _extCreatedTabIds.add(resp.tabId);
           return { id: resp.tabId, url, active: Boolean(active), status: 'complete' };
         }
       } catch (_) { }
@@ -788,7 +826,7 @@
   };
 
   window.chrome.tabs.get = async function (tabId) {
-    if (typeof window.chrome?.runtime?.sendToExtension === 'function' && typeof tabId === 'number' && tabId < 1000000000) {
+    if (typeof window.chrome?.runtime?.sendToExtension === 'function' && isRealExtTabId(tabId)) {
       try {
         const resp = await window.chrome.runtime.sendToExtension({
           type: 'UNIVERSAL_TABS_GET',
@@ -803,7 +841,7 @@
   };
 
   window.chrome.tabs.update = async function (tabId, props) {
-    if (typeof window.chrome?.runtime?.sendToExtension === 'function' && typeof tabId === 'number' && tabId < 1000000000) {
+    if (typeof window.chrome?.runtime?.sendToExtension === 'function' && isRealExtTabId(tabId)) {
       try {
         const resp = await window.chrome.runtime.sendToExtension({
           type: 'UNIVERSAL_TABS_UPDATE',
@@ -834,7 +872,8 @@
   };
 
   window.chrome.tabs.remove = async function (tabId) {
-    if (typeof window.chrome?.runtime?.sendToExtension === 'function' && typeof tabId === 'number' && tabId < 1000000000) {
+    if (typeof window.chrome?.runtime?.sendToExtension === 'function' && isRealExtTabId(tabId)) {
+      _extCreatedTabIds.delete(tabId);
       try {
         await window.chrome.runtime.sendToExtension({
           type: 'UNIVERSAL_TABS_REMOVE',
@@ -853,6 +892,15 @@
       try { listener(tabId); } catch (_) { }
     });
     return true;
+  };
+
+  window.chrome.tabs.onCreated = {
+    addListener(fn) {
+      if (typeof fn === 'function') tabCreatedListeners.add(fn);
+    },
+    removeListener(fn) {
+      tabCreatedListeners.delete(fn);
+    }
   };
 
   window.chrome.tabs.query = async function () {

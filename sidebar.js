@@ -1233,7 +1233,7 @@ if (!activeLicense) {
       if (lastHydrate && (Date.now() - lastHydrate) < 90000) {
         return;
       }
-    } catch (_) {}
+    } catch (_) { }
 
     try {
       const sb = await import('./supabase.js?v=20261218_1635');
@@ -1244,14 +1244,14 @@ if (!activeLicense) {
       try {
         hydrateRes = await sb.hydrateLocalFromSupabase(username, { force: false });
         if (hydrateRes && hydrateRes.ok) {
-          try { sessionStorage.setItem(hydrateTsKey, String(Date.now())); } catch (_) {}
+          try { sessionStorage.setItem(hydrateTsKey, String(Date.now())); } catch (_) { }
           if (hydrateRes.updatedKeys?.includes('rinZalo') && window.chrome?.runtime?.sendToExtension) {
             const stZalo = await chrome.storage.local.get('rinZalo').catch(() => ({}));
             if (stZalo?.rinZalo && typeof stZalo.rinZalo === 'object') {
               window.chrome.runtime.sendToExtension({
                 type: 'SYNC_DATA_TO_EXTENSION',
                 data: { rinZalo: stZalo.rinZalo }
-              }).catch(() => {});
+              }).catch(() => { });
             }
           }
         }
@@ -1311,8 +1311,8 @@ if (!activeLicense) {
     if (typeof window !== 'undefined') {
       window.ntdForceReportActivity = () => reportUserActivity(true, { allowZeroAccountCounts: false });
       window.addEventListener('ntd_force_telemetry', () => {
-        reportUserActivity(true, { allowZeroAccountCounts: false }).catch(() => {});
-        flushPendingCloudSync().catch(() => {});
+        reportUserActivity(true, { allowZeroAccountCounts: false }).catch(() => { });
+        flushPendingCloudSync().catch(() => { });
       });
     }
 

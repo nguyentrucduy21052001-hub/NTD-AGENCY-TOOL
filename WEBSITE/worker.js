@@ -94,11 +94,29 @@ if (!isWebEmbeddedWorker && !globalThis.__NTD_TEST_ENV__ && typeof chrome !== 'u
 // Tập tabId đang được chủ động đóng bởi Worker để chrome.tabs.onRemoved không báo lỗi giả
 const closingTabIds = new Set();
 async function safeRemoveFbTab(tabId) {
-  if (!tabId) return;
+  if (!tabId) return true;
   closingTabIds.add(tabId);
+  const delays = globalThis.__NTD_TEST_ENV__ ? [10, 15, 20, 25] : [150, 300, 500, 750];
   try {
-    await chrome.tabs.remove(tabId).catch(() => {});
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        await chrome.tabs.remove(tabId);
+        return true;
+      } catch (err) {
+        const msg = String(err?.message || err || '');
+        if (/no tab with id|invalid tab/i.test(msg)) return true;
+        if (typeof chrome.tabs?.get === 'function') {
+          const stillThere = await chrome.tabs.get(tabId).catch(() => null);
+          if (!stillThere) return true;
+        }
+        if (attempt < delays.length) {
+          await new Promise(r => setTimeout(r, delays[attempt]));
+        }
+      }
+    }
+    return false;
   } catch (_) {
+    return false;
   } finally {
     setTimeout(() => closingTabIds.delete(tabId), 3000);
   }
@@ -3143,36 +3161,157 @@ async function sendFacebookInteractionsZaloNotify(items = []) {
   }
 }
 
+const FB_NOTIFY_TRACKED_TABS_KEY = 'fbNotifyScanTrackedTabIds';
 let fbNotifyScanRunning = false;
 let fbNotifyScanStarting = false;
 let fbNotifyScanStop = false;
 let fbNotifyScanTabId = null;
 let fbNotifyScanIsAuto = false;
 let fbNotifyScanRunId = 0;
+let fbNotifyScanKeepAliveTimer = null;
 const fbNotifyScanActiveTabIds = new Set();
 let fbNotifyAutoScanPrevLastRunAt = null;
 let fbNotifyAutoScanChecking = false;
 let fbLoginInProgressCount = 0;
 let fbNotifyScanStatus = { running: false, isAuto: false, currentIndex: 0, totalAccounts: 0, currentAccountName: '', foundCount: 0, skippedCount: 0, lastScanAt: 0, error: null };
 
-async function closeFbNotifyScanTabs(extraTabId = null) {
-  const ids = new Set();
-  if (extraTabId) ids.add(extraTabId);
-  if (fbNotifyScanTabId) ids.add(fbNotifyScanTabId);
-  for (const id of fbNotifyScanActiveTabIds) ids.add(id);
-  fbNotifyScanTabId = null;
-  fbNotifyScanActiveTabIds.clear();
-  for (const id of ids) {
-    await safeRemoveFbTab(id);
+function startFbNotifyKeepAlive() {
+  if (globalThis.__NTD_TEST_ENV__ || isWebEmbeddedWorker) return;
+  if (fbNotifyScanKeepAliveTimer) return;
+  fbNotifyScanKeepAliveTimer = setInterval(() => {
+    if (!fbNotifyScanRunning) {
+      stopFbNotifyKeepAlive();
+      return;
+    }
+    try { chrome.runtime?.getPlatformInfo?.(() => {}); } catch (_) {}
+    chrome.storage?.local?.set?.({ fbNotifyScanHeartbeat: Date.now() }).catch(() => {});
+  }, 20000);
+}
+
+function stopFbNotifyKeepAlive() {
+  if (fbNotifyScanKeepAliveTimer) {
+    clearInterval(fbNotifyScanKeepAliveTimer);
+    fbNotifyScanKeepAliveTimer = null;
   }
 }
 
-// Reset trạng thái quét kẹt nếu Service Worker từng bị reload/tắt ngang giữa phiên
+async function readPersistedFbNotifyTabIds() {
+  try {
+    const st = await chrome.storage?.local?.get?.(FB_NOTIFY_TRACKED_TABS_KEY).catch(() => ({}));
+    return Array.isArray(st?.[FB_NOTIFY_TRACKED_TABS_KEY])
+      ? st[FB_NOTIFY_TRACKED_TABS_KEY].filter(id => typeof id === 'number' && id > 0)
+      : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+async function persistFbNotifyScanTabIds() {
+  try {
+    const ids = Array.from(fbNotifyScanActiveTabIds).filter(id => typeof id === 'number' && id > 0);
+    await chrome.storage?.local?.set?.({ [FB_NOTIFY_TRACKED_TABS_KEY]: ids }).catch(() => {});
+  } catch (_) {}
+}
+
+async function registerFbNotifyScanTab(tabId, { isPrimary = true } = {}) {
+  if (typeof tabId !== 'number' || tabId <= 0) return;
+  if (isPrimary) fbNotifyScanTabId = tabId;
+  fbNotifyScanActiveTabIds.add(tabId);
+  await persistFbNotifyScanTabIds();
+}
+
+async function closeFbNotifyScanTabs(extraTabId = null, { preScanTabIds = null } = {}) {
+  const ids = new Set();
+  if (Array.isArray(extraTabId)) {
+    for (const id of extraTabId) if (typeof id === 'number' && id > 0) ids.add(id);
+  } else if (typeof extraTabId === 'number' && extraTabId > 0) {
+    ids.add(extraTabId);
+  }
+  if (typeof fbNotifyScanTabId === 'number' && fbNotifyScanTabId > 0) ids.add(fbNotifyScanTabId);
+  for (const id of fbNotifyScanActiveTabIds) {
+    if (typeof id === 'number' && id > 0) ids.add(id);
+  }
+  const persistedIds = await readPersistedFbNotifyTabIds();
+  for (const id of persistedIds) ids.add(id);
+
+  // Bắt thêm tab con (popup / _blank) mở từ tab quét và các tab Facebook chạy ngầm phát sinh mới trong phiên quét
+  try {
+    const allTabs = await chrome.tabs?.query?.({}).catch(() => []);
+    if (Array.isArray(allTabs) && allTabs.length > 0) {
+      let protectedIds = null;
+      if (preScanTabIds instanceof Set) {
+        protectedIds = new Set(preScanTabIds);
+        if (typeof warmupCurrentTabId === 'number') protectedIds.add(warmupCurrentTabId);
+        if (typeof postCommentCurrentTabId === 'number') protectedIds.add(postCommentCurrentTabId);
+        if (typeof groupSearchCurrentTabId === 'number') protectedIds.add(groupSearchCurrentTabId);
+        if (typeof fbGroupScanTabId === 'number') protectedIds.add(fbGroupScanTabId);
+        try {
+          const camps = await readCampaigns().catch(() => ({}));
+          for (const c of Object.values(camps || {})) {
+            if (c?.active?.tabId) protectedIds.add(c.active.tabId);
+          }
+        } catch (_) {}
+      }
+
+      let addedChild = true;
+      while (addedChild) {
+        addedChild = false;
+        for (const t of allTabs) {
+          if (!t?.id || ids.has(t.id)) continue;
+          if (t.openerTabId && ids.has(t.openerTabId)) {
+            ids.add(t.id);
+            addedChild = true;
+          }
+        }
+      }
+
+      if (protectedIds) {
+        for (const t of allTabs) {
+          if (!t?.id || ids.has(t.id) || protectedIds.has(t.id)) continue;
+          const u = String(t.url || t.pendingUrl || '');
+          const isFbUrl = /^https?:\/\/(?:[a-z0-9-]+\.)?(?:facebook\.com|fb\.com)\//i.test(u);
+          if (isFbUrl && !t.active) {
+            ids.add(t.id);
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
+  const failedIds = new Set();
+  for (const id of ids) {
+    const closed = await safeRemoveFbTab(id);
+    if (!closed) failedIds.add(id);
+  }
+
+  fbNotifyScanActiveTabIds.clear();
+  for (const id of failedIds) fbNotifyScanActiveTabIds.add(id);
+  fbNotifyScanTabId = (fbNotifyScanTabId && failedIds.has(fbNotifyScanTabId)) ? fbNotifyScanTabId : null;
+  await persistFbNotifyScanTabIds();
+}
+
+// Tự động ghi nhận các tab con mở ra từ tab đang quét thông báo để đóng sạch cùng lúc
+if (typeof chrome !== 'undefined' && chrome.tabs?.onCreated?.addListener) {
+  chrome.tabs.onCreated.addListener((tab) => {
+    if (!tab?.id) return;
+    if (!(fbNotifyScanRunning || fbNotifyScanStarting)) return;
+    if (tab.openerTabId && (tab.openerTabId === fbNotifyScanTabId || fbNotifyScanActiveTabIds.has(tab.openerTabId))) {
+      fbNotifyScanActiveTabIds.add(tab.id);
+      persistFbNotifyScanTabIds().catch(() => {});
+    }
+  });
+}
+
+// Reset trạng thái quét kẹt & đóng sạch mọi tab quét bị bỏ sót nếu Service Worker từng bị reload/tắt ngang giữa phiên
 if (typeof chrome !== 'undefined' && chrome.storage?.local?.get && !globalThis.__NTD_TEST_ENV__) {
-  chrome.storage.local.get('fbNotifyScanStatus').then(st => {
+  chrome.storage.local.get(['fbNotifyScanStatus', FB_NOTIFY_TRACKED_TABS_KEY]).then(async st => {
     if (st?.fbNotifyScanStatus?.running) {
       fbNotifyScanStatus = { ...st.fbNotifyScanStatus, running: false };
-      chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});
+      await chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});
+    }
+    const staleTabs = Array.isArray(st?.[FB_NOTIFY_TRACKED_TABS_KEY]) ? st[FB_NOTIFY_TRACKED_TABS_KEY] : [];
+    if (staleTabs.length > 0) {
+      await closeFbNotifyScanTabs();
     }
   }).catch(() => {});
 }
@@ -3444,6 +3583,7 @@ async function extractFbNotificationsDomScript(accountName = '', accountType = '
         const href = a.getAttribute('href') || '';
         if (!href || href === '#' || href.startsWith('javascript:')) return false;
         if (/\/notifications\/?$/i.test(href)) return false;
+        if (/(?:fb_profile_edit_entry_point=|\/edit_profile\b|\/settings\b)/i.test(href)) return false;
         return true;
       });
     };
@@ -4609,6 +4749,7 @@ async function runPassiveInteractionCheckForAccount(accountId) {
   _passiveInteractionCheckedAt.set(accountId, Date.now());
   let tabId = null;
   let acquiredRunning = false;
+  let passivePreScanTabIds = null;
   try {
     try {
       const st = await chrome.storage.local.get(['fbNotifyAutoScanEnabled', 'license']).catch(() => ({}));
@@ -4634,11 +4775,13 @@ async function runPassiveInteractionCheckForAccount(accountId) {
     const recheckBusy = await getActiveFacebookProcessStatus({ ignoreNotifyScan: true });
     if (recheckBusy.busy || fbNotifyScanStop || fbNotifyScanRunId !== runId) return;
     await closeFbNotifyScanTabs();
+    passivePreScanTabIds = new Set(
+      ((await chrome.tabs?.query?.({}).catch(() => [])) || []).map(t => t?.id).filter(Boolean)
+    );
     const tab = await chrome.tabs.create({ url: 'https://www.facebook.com/notifications/', active: false });
     tabId = tab?.id || null;
     if (!tabId) return;
-    fbNotifyScanTabId = tabId;
-    fbNotifyScanActiveTabIds.add(tabId);
+    await registerFbNotifyScanTab(tabId, { isPrimary: true });
     if (fbNotifyScanStop || fbNotifyScanRunId !== runId) return;
     await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
     const items = await scanAccountInteractionsInTab(acc, tabId, expectedCUser, { isAuto: true, skipInitialNotifNav: true });
@@ -4648,7 +4791,7 @@ async function runPassiveInteractionCheckForAccount(accountId) {
   } catch (_) {
   } finally {
     fbNotifyScanStarting = false;
-    await closeFbNotifyScanTabs(tabId);
+    await closeFbNotifyScanTabs(tabId, { preScanTabIds: passivePreScanTabIds });
     if (acquiredRunning) {
       fbNotifyScanRunning = false;
       fbNotifyScanStop = false;
@@ -4658,6 +4801,12 @@ async function runPassiveInteractionCheckForAccount(accountId) {
 }
 
 async function startFbNotificationScan(targetAccountIds = [], directAccounts = [], scanOptions = {}) {
+  if (isWebEmbeddedWorker && !globalThis.__NTD_TEST_ENV__) {
+    return {
+      ok: false,
+      error: 'Tính năng quét thông báo Facebook chỉ chạy qua Chrome Extension NTD Agency. Vui lòng bật hoặc Reload Extension rồi thử lại.'
+    };
+  }
   if (fbNotifyScanRunning || fbNotifyScanStarting) {
     return { ok: false, error: 'Tiến trình quét thông báo & tin nhắn đang chạy.' };
   }
@@ -4747,9 +4896,14 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
   (async () => {
     let totalFound = 0;
     let totalSkipped = 0;
+    let preScanTabIds = null;
+    startFbNotifyKeepAlive();
     try {
-      // Đảm bảo đóng sạch mọi tab quét cũ còn sót trước khi bắt đầu vòng lặp từng tài khoản
+      // Đảm bảo đóng sạch mọi tab quét cũ còn sót (kể cả từ phiên trước khi SW bị tắt) trước khi bắt đầu vòng lặp từng tài khoản
       await closeFbNotifyScanTabs();
+      preScanTabIds = new Set(
+        ((await chrome.tabs?.query?.({}).catch(() => [])) || []).map(t => t?.id).filter(Boolean)
+      );
 
       for (let i = 0; i < targets.length && !isCancelled(); i++) {
         if (isAutoScan) {
@@ -4771,8 +4925,8 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
 
         let accTabId = null;
         try {
-          // Chắc chắn tab tài khoản trước đã đóng hẳn trước khi đổi Cookie và mở tab cho tài khoản này
-          await closeFbNotifyScanTabs();
+          // Chắc chắn tab tài khoản trước (và mọi tab con phát sinh) đã đóng hẳn trước khi đổi Cookie và mở tab cho tài khoản này
+          await closeFbNotifyScanTabs(null, { preScanTabIds });
 
           const parentAcc = (acc.type === 'fanpage' && acc.parentAccountId)
             ? accounts.find(p => p.id === acc.parentAccountId)
@@ -4813,12 +4967,11 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
 
           if (isCancelled()) break;
 
-          // Mở đúng 1 tab Facebook riêng cho tài khoản hiện tại, quét xong sẽ tắt ngay trong finally trước khi sang nick kế tiếp
+          // Mở đúng 1 tab Facebook riêng cho tài khoản hiện tại, lưu bền vào storage để không bao giờ rò rỉ tab nếu SW khởi động lại
           const accTab = await chrome.tabs.create({ url: 'https://www.facebook.com/notifications/', active: false });
           accTabId = accTab?.id || null;
           if (!accTabId) continue;
-          fbNotifyScanTabId = accTabId;
-          fbNotifyScanActiveTabIds.add(accTabId);
+          await registerFbNotifyScanTab(accTabId, { isPrimary: true });
           if (isCancelled()) break;
           await chrome.tabs.update(accTabId, { autoDiscardable: false }).catch(() => {});
 
@@ -4847,8 +5000,8 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
         } catch (accErr) {
           console.warn('[FbNotifyScan] Lỗi quét nick:', acc.name, accErr?.message || accErr);
         } finally {
-          // Tự động tắt tab của tài khoản vừa quét xong trước khi mở tab mới cho tài khoản tiếp theo
-          await closeFbNotifyScanTabs(accTabId);
+          // Tự động tắt tab của tài khoản vừa quét xong (và mọi tab con phát sinh) trước khi mở tab mới cho tài khoản tiếp theo
+          await closeFbNotifyScanTabs(accTabId, { preScanTabIds });
           if (!isCancelled() && i < targets.length - 1) {
             await sleepMs(globalThis.__NTD_TEST_ENV__ ? 15 : 250);
           }
@@ -4859,7 +5012,8 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
         fbNotifyScanStatus.error = e?.message || 'Lỗi quét thông báo';
       }
     } finally {
-      await closeFbNotifyScanTabs();
+      stopFbNotifyKeepAlive();
+      await closeFbNotifyScanTabs(null, { preScanTabIds });
       if (preScanFbCookies.some(c => c.name === 'c_user')) {
         try {
           await clearFacebookCookiesOnly(false);
@@ -4894,17 +5048,20 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
 }
 
 async function stopFbNotificationScan() {
+  const persistedTabs = await readPersistedFbNotifyTabIds();
   const wasRunning = Boolean(
     fbNotifyScanRunning ||
     fbNotifyScanStarting ||
     fbNotifyScanTabId ||
-    fbNotifyScanActiveTabIds.size > 0
+    fbNotifyScanActiveTabIds.size > 0 ||
+    persistedTabs.length > 0
   );
   fbNotifyScanRunId++;
   fbNotifyScanStop = true;
   fbNotifyScanRunning = false;
   fbNotifyScanStarting = false;
   fbNotifyScanIsAuto = false;
+  stopFbNotifyKeepAlive();
   await closeFbNotifyScanTabs();
   fbNotifyScanStatus = { ...fbNotifyScanStatus, running: false, isAuto: false, stoppedByUser: true };
   await chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});

@@ -2337,6 +2337,154 @@ test('FB_NOTIFY_SCAN_START closes each account tab before opening the next accou
   }
 });
 
+test('FB_NOTIFY_SCAN recovers persisted orphan tabs, retries transient tabs.remove errors, and closes spawned child/bg FB tabs without closing pre-existing user tabs', async () => {
+  resetMockState();
+  await send('STOP_ALL');
+  await send('FB_NOTIFY_SCAN_STOP');
+
+  data.accounts = [
+    { id: 'acc_r1', name: 'Nick Retry 1', type: 'personal', fbId: '1000444', cookies: 'c_user=1000444; xs=xs_444' },
+    { id: 'acc_r2', name: 'Nick Retry 2', type: 'personal', fbId: '1000555', cookies: 'c_user=1000555; xs=xs_555' }
+  ];
+  // Giả lập 2 tab bị bỏ sót từ phiên trước khi Service Worker bị tắt ngang
+  data.fbNotifyScanTrackedTabIds = [9001, 9002];
+
+  const origCreate = chrome.tabs.create;
+  const origRemove = chrome.tabs.remove;
+  const origGet = chrome.tabs.get;
+  const origQuery = chrome.tabs.query;
+
+  const liveTabs = new Map([
+    [7000, { id: 7000, active: true, url: 'https://www.facebook.com/' }], // Tab Facebook người dùng mở sẵn trước khi quét
+    [9001, { id: 9001, active: false, url: 'https://www.facebook.com/notifications/' }], // Tab mồ côi cũ
+    [9002, { id: 9002, active: false, url: 'https://www.facebook.com/vannn.anhh/about/' }] // Tab mồ côi cũ
+  ]);
+  const removeAttempts = new Map();
+  let nextTabId = 9100;
+  let injectedChildForFirstAcc = false;
+
+  chrome.tabs.query = async () => Array.from(liveTabs.values());
+  chrome.tabs.get = async (id) => {
+    const t = liveTabs.get(id);
+    if (!t) throw new Error(`No tab with id: ${id}`);
+    return t;
+  };
+  chrome.tabs.create = async (props = {}) => {
+    const id = ++nextTabId;
+    const tab = { id, active: Boolean(props.active), url: props.url || 'https://www.facebook.com/notifications/', status: 'complete' };
+    liveTabs.set(id, tab);
+    // Ở nick đầu tiên, giả lập Facebook bật thêm 1 tab con (openerTabId) và 1 tab FB chạy ngầm phát sinh
+    if (!injectedChildForFirstAcc) {
+      injectedChildForFirstAcc = true;
+      liveTabs.set(9501, { id: 9501, openerTabId: id, active: false, url: 'https://www.facebook.com/vannn.anhh/about/?fb_profile_edit_entry_point=1' });
+      liveTabs.set(9502, { id: 9502, active: false, url: 'https://www.facebook.com/groups/extra_popup' });
+    }
+    return tab;
+  };
+  chrome.tabs.remove = async (id) => {
+    const count = (removeAttempts.get(id) || 0) + 1;
+    removeAttempts.set(id, count);
+    // Giả lập lỗi Chrome "Tabs cannot be edited right now" ở 2 lần đầu cho tab quét đầu tiên (9101)
+    if (id === 9101 && count <= 2) {
+      throw new Error('Tabs cannot be edited right now (user may be dragging a tab).');
+    }
+    liveTabs.delete(id);
+  };
+
+  try {
+    const startRes = await send('FB_NOTIFY_SCAN_START', { accountIds: [], accounts: data.accounts });
+    assert.equal(startRes.ok, true);
+
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const st = await send('FB_NOTIFY_SCAN_GET_STATUS');
+      if (!st?.running) break;
+      await new Promise(r => setTimeout(r, 30));
+    }
+
+    // 1. Tab mồ côi 9001 & 9002, tab quét 9101 (dù lỗi 2 lần đầu) & 9102, tab con 9501 & tab phát sinh 9502 đều phải bị đóng sạch
+    assert.equal(liveTabs.has(9001), false, 'Orphan tab 9001 must be closed');
+    assert.equal(liveTabs.has(9002), false, 'Orphan tab 9002 must be closed');
+    assert.equal(liveTabs.has(9101), false, 'Scan tab 9101 must be closed after retrying transient remove error');
+    assert.equal(liveTabs.has(9102), false, 'Scan tab 9102 must be closed');
+    assert.equal(liveTabs.has(9501), false, 'Child opener tab 9501 must be closed');
+    assert.equal(liveTabs.has(9502), false, 'Spawned background FB tab 9502 must be closed');
+    assert.ok((removeAttempts.get(9101) || 0) >= 3, 'Expected safeRemoveFbTab to retry tab 9101 after transient errors');
+
+    // 2. Tab người dùng mở sẵn trước khi quét (7000) PHẢI được giữ nguyên
+    assert.equal(liveTabs.has(7000), true, 'Pre-existing user Facebook tab 7000 must be preserved');
+
+    // 3. Danh sách tab theo dõi trong storage phải rỗng sau khi xong
+    assert.deepEqual(data.fbNotifyScanTrackedTabIds, []);
+  } finally {
+    chrome.tabs.create = origCreate;
+    chrome.tabs.remove = origRemove;
+    chrome.tabs.get = origGet;
+    chrome.tabs.query = origQuery;
+  }
+});
+
+test('web_adapter blocks FB_NOTIFY_* embedded fallback and forwards 10-digit Chrome tabId (>= 1e9) to UNIVERSAL_TABS_REMOVE', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const adapterSrc = fs.readFileSync(new URL('../web_adapter.js', import.meta.url), 'utf8');
+  const lsMap = new Map();
+  const fakeDoc = { documentElement: { dataset: {} }, addEventListener() {} };
+  const extCalls = [];
+  const fakeWin = {
+    __NTD_SKIP_EMBEDDED_WORKER__: true,
+    location: { href: 'https://nguyentrucduy21052001-hub.github.io/notifications.html' },
+    addEventListener() {},
+    removeEventListener() {},
+    postMessage() {},
+    dispatchEvent() {},
+    chrome: { runtime: {} },
+    localStorage: {
+      get length() { return lsMap.size; },
+      key(i) { return Array.from(lsMap.keys())[i] ?? null; },
+      getItem(k) { return lsMap.has(k) ? lsMap.get(k) : null; },
+      setItem(k, v) { lsMap.set(k, String(v)); },
+      removeItem(k) { lsMap.delete(k); }
+    },
+    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    setTimeout,
+    clearTimeout,
+    console
+  };
+  const ctx = vm.createContext({ window: fakeWin, document: fakeDoc, localStorage: fakeWin.localStorage, setTimeout, clearTimeout, console });
+  vm.runInContext(adapterSrc, ctx);
+
+  // 1. Khi Extension không phản hồi, FB_NOTIFY_SCAN_START không được rơi xuống embedded worker
+  let embeddedInvoked = false;
+  fakeWin.chrome.runtime.onMessage.addListener((msg) => {
+    if (msg?.type === 'FB_NOTIFY_SCAN_START') embeddedInvoked = true;
+  });
+  fakeWin.chrome.runtime.sendToExtension = async (msg) => {
+    extCalls.push(msg);
+    if (msg.type === 'FB_NOTIFY_SCAN_START') {
+      return { ok: false, extensionUnavailable: true, error: 'Extension Runner timeout' };
+    }
+    if (msg.type === 'UNIVERSAL_TABS_CREATE') {
+      return { ok: true, tabId: 1847293012 }; // 10-digit modern Chrome tabId >= 1e9
+    }
+    return { ok: true };
+  };
+
+  const scanRes = await new Promise(resolve => fakeWin.chrome.runtime.sendMessage({ type: 'FB_NOTIFY_SCAN_START' }, resolve));
+  assert.equal(scanRes.ok, false);
+  assert.equal(scanRes.webFallback, true);
+  assert.equal(embeddedInvoked, false, 'FB_NOTIFY_SCAN_START must never fall through to embedded web worker');
+
+  // 2. Chrome tabId 10 chữ số (>= 1,000,000,000) vẫn phải được chuyển tiếp sang UNIVERSAL_TABS_REMOVE / UPDATE / GET
+  const created = await fakeWin.chrome.tabs.create({ url: 'https://www.facebook.com/notifications/', active: false });
+  assert.equal(created.id, 1847293012);
+  await fakeWin.chrome.tabs.update(1847293012, { autoDiscardable: false });
+  await fakeWin.chrome.tabs.remove(1847293012);
+
+  assert.ok(extCalls.some(c => c.type === 'UNIVERSAL_TABS_UPDATE' && c.tabId === 1847293012), 'Expected 10-digit tabId to forward UNIVERSAL_TABS_UPDATE');
+  assert.ok(extCalls.some(c => c.type === 'UNIVERSAL_TABS_REMOVE' && c.tabId === 1847293012), 'Expected 10-digit tabId to forward UNIVERSAL_TABS_REMOVE');
+});
+
 test('Chotcare scanner lifecycle: login, launch monitor+work tabs, strict monitorTabId context, report dedup & Zalo Bot send, stop', async () => {
   resetMockState();
   const origCreate = chrome.tabs.create;
