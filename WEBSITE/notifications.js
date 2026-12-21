@@ -847,7 +847,12 @@ function renderAll() {
 }
 
 // Button handlers
+let scanStartPending = false;
 $('nfScanBtn')?.addEventListener('click', async () => {
+  const btn = $('nfScanBtn');
+  if (scanStartPending || btn?.disabled) return;
+  scanStartPending = true;
+  if (btn) btn.disabled = true;
   const targetVal = $('nfScanTargetSelect')?.value || 'all';
   const accountIds = targetVal === 'all' ? [] : [targetVal];
   try {
@@ -862,10 +867,14 @@ $('nfScanBtn')?.addEventListener('click', async () => {
       showToast(`🚀 Đã bắt đầu quét ${scanNoun} (${res.totalAccounts || 0} nick)...`);
       updateScanUI({ running: true, currentIndex: 0, totalAccounts: res.totalAccounts || 1, foundCount: 0, skippedCount: 0 });
     } else {
+      if (btn) btn.disabled = false;
       alert(res?.error || 'Không thể khởi động quét. Hãy chắc chắn đã nạp Extension NTD Agency bản mới nhất.');
     }
   } catch (e) {
+    if (btn) btn.disabled = false;
     alert('❌ Lỗi kết nối Extension: ' + (e?.message || e));
+  } finally {
+    scanStartPending = false;
   }
 });
 

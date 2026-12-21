@@ -3144,13 +3144,28 @@ async function sendFacebookInteractionsZaloNotify(items = []) {
 }
 
 let fbNotifyScanRunning = false;
+let fbNotifyScanStarting = false;
 let fbNotifyScanStop = false;
 let fbNotifyScanTabId = null;
 let fbNotifyScanIsAuto = false;
+let fbNotifyScanRunId = 0;
+const fbNotifyScanActiveTabIds = new Set();
 let fbNotifyAutoScanPrevLastRunAt = null;
 let fbNotifyAutoScanChecking = false;
 let fbLoginInProgressCount = 0;
 let fbNotifyScanStatus = { running: false, isAuto: false, currentIndex: 0, totalAccounts: 0, currentAccountName: '', foundCount: 0, skippedCount: 0, lastScanAt: 0, error: null };
+
+async function closeFbNotifyScanTabs(extraTabId = null) {
+  const ids = new Set();
+  if (extraTabId) ids.add(extraTabId);
+  if (fbNotifyScanTabId) ids.add(fbNotifyScanTabId);
+  for (const id of fbNotifyScanActiveTabIds) ids.add(id);
+  fbNotifyScanTabId = null;
+  fbNotifyScanActiveTabIds.clear();
+  for (const id of ids) {
+    await safeRemoveFbTab(id);
+  }
+}
 
 // Reset trạng thái quét kẹt nếu Service Worker từng bị reload/tắt ngang giữa phiên
 if (typeof chrome !== 'undefined' && chrome.storage?.local?.get && !globalThis.__NTD_TEST_ENV__) {
@@ -4355,8 +4370,10 @@ async function scanAccountInteractionsInTab(acc, tabId, expectedCUser = '', scan
     });
   };
 
-  await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/notifications/', active: false }).catch(() => {});
-  const readyNotif = await waitForTabCompleteAndSettle(tabId, 16000, 2200);
+  if (!scanOpts?.skipInitialNotifNav) {
+    await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/notifications/', active: false }).catch(() => {});
+  }
+  const readyNotif = await waitForTabCompleteAndSettle(tabId, 16000, globalThis.__NTD_TEST_ENV__ ? 60 : 2200);
   const notifTabInfo = await chrome.tabs.get(tabId).catch(() => null);
   if (notifTabInfo?.url && /(?:\/index\.php\?.*next=|\/login\b|\/checkpoint\b)/i.test(notifTabInfo.url)) {
     collected.__authExpired = true;
@@ -4587,129 +4604,153 @@ function shouldTriggerPassiveInteractionCheck(accountId) {
 }
 
 async function runPassiveInteractionCheckForAccount(accountId) {
+  if (fbNotifyScanRunning || fbNotifyScanStarting) return;
+  fbNotifyScanStarting = true;
   _passiveInteractionCheckedAt.set(accountId, Date.now());
-  try {
-    const st = await chrome.storage.local.get(['fbNotifyAutoScanEnabled', 'license']).catch(() => ({}));
-    if (st?.fbNotifyAutoScanEnabled === false) return;
-    if (String(st?.license?.role || '').toLowerCase() === 'intern') return;
-  } catch (_) {}
-  const activeFb = await getActiveFacebookProcessStatus();
-  if (activeFb.busy) return;
-  const accounts = await readAccounts();
-  const acc = accounts.find(a => a.id === accountId);
-  if (!acc) return;
-  const parentAcc = (acc.type === 'fanpage' && acc.parentAccountId)
-    ? accounts.find(p => p.id === acc.parentAccountId)
-    : null;
-  const expectedCUser = parseUniversalCookies((acc.cookies && acc.cookies.trim()) ? acc.cookies : (parentAcc?.cookies || ''))['c_user'] || acc.fbId || '';
   let tabId = null;
-  fbNotifyScanRunning = true;
-  fbNotifyScanStop = false;
-  fbNotifyScanIsAuto = true;
+  let acquiredRunning = false;
   try {
+    try {
+      const st = await chrome.storage.local.get(['fbNotifyAutoScanEnabled', 'license']).catch(() => ({}));
+      if (st?.fbNotifyAutoScanEnabled === false) return;
+      if (String(st?.license?.role || '').toLowerCase() === 'intern') return;
+    } catch (_) {}
+    const activeFb = await getActiveFacebookProcessStatus();
+    if (activeFb.busy) return;
+    const accounts = await readAccounts();
+    const acc = accounts.find(a => a.id === accountId);
+    if (!acc) return;
+    const parentAcc = (acc.type === 'fanpage' && acc.parentAccountId)
+      ? accounts.find(p => p.id === acc.parentAccountId)
+      : null;
+    const expectedCUser = parseUniversalCookies((acc.cookies && acc.cookies.trim()) ? acc.cookies : (parentAcc?.cookies || ''))['c_user'] || acc.fbId || '';
+    const runId = ++fbNotifyScanRunId;
+    fbNotifyScanRunning = true;
+    fbNotifyScanStop = false;
+    fbNotifyScanIsAuto = true;
+    acquiredRunning = true;
+    fbNotifyScanStarting = false;
+
     const recheckBusy = await getActiveFacebookProcessStatus({ ignoreNotifyScan: true });
-    if (recheckBusy.busy) return;
+    if (recheckBusy.busy || fbNotifyScanStop || fbNotifyScanRunId !== runId) return;
+    await closeFbNotifyScanTabs();
     const tab = await chrome.tabs.create({ url: 'https://www.facebook.com/notifications/', active: false });
     tabId = tab?.id || null;
     if (!tabId) return;
+    fbNotifyScanTabId = tabId;
+    fbNotifyScanActiveTabIds.add(tabId);
+    if (fbNotifyScanStop || fbNotifyScanRunId !== runId) return;
     await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
-    const items = await scanAccountInteractionsInTab(acc, tabId, expectedCUser, { isAuto: true });
-    if (items.length > 0 && !fbNotifyScanStop) {
+    const items = await scanAccountInteractionsInTab(acc, tabId, expectedCUser, { isAuto: true, skipInitialNotifNav: true });
+    if (items.length > 0 && !fbNotifyScanStop && fbNotifyScanRunId === runId) {
       await persistFbNotifications(items, { notifyZalo: true });
     }
   } catch (_) {
   } finally {
-    if (tabId) await safeRemoveFbTab(tabId);
-    fbNotifyScanRunning = false;
-    fbNotifyScanStop = false;
-    fbNotifyScanIsAuto = false;
+    fbNotifyScanStarting = false;
+    await closeFbNotifyScanTabs(tabId);
+    if (acquiredRunning) {
+      fbNotifyScanRunning = false;
+      fbNotifyScanStop = false;
+      fbNotifyScanIsAuto = false;
+    }
   }
 }
 
 async function startFbNotificationScan(targetAccountIds = [], directAccounts = [], scanOptions = {}) {
-  if (fbNotifyScanRunning) {
+  if (fbNotifyScanRunning || fbNotifyScanStarting) {
     return { ok: false, error: 'Tiến trình quét thông báo & tin nhắn đang chạy.' };
   }
-  if (typeof scanOptions?.dedupeDaily === 'boolean') {
-    await chrome.storage.local.set({ fbNotifyDedupeDaily: scanOptions.dedupeDaily }).catch(() => {});
-  }
-  const activeFb = await getActiveFacebookProcessStatus({ ignoreNotifyScan: true });
-  if (activeFb.busy) {
-    return {
-      ok: false,
-      busy: true,
-      error: `${activeFb.reason}. Hãy tạm dừng hoặc đợi tiến trình Facebook hoàn tất rồi quét để tránh xung đột Cookie.`
-    };
-  }
+  fbNotifyScanStarting = true;
 
-  let accounts = await readAccounts();
-  if (Array.isArray(directAccounts) && directAccounts.length > 0) {
-    if (accounts.length === 0) {
-      accounts = directAccounts;
-    } else {
-      const mergedMap = new Map(accounts.map(a => [a.id, a]));
-      for (const da of directAccounts) {
-        if (!da?.id) continue;
-        const cur = mergedMap.get(da.id);
-        mergedMap.set(da.id, cur ? { ...cur, ...da, messengerPin: da.messengerPin || cur.messengerPin || null, cookies: da.cookies || cur.cookies || '' } : da);
-      }
-      accounts = Array.from(mergedMap.values());
-    }
-  }
-  const idSet = new Set(Array.isArray(targetAccountIds) ? targetAccountIds.filter(Boolean) : []);
-  const targets = accounts.filter(a => {
-    if (!a) return false;
-    if (idSet.size > 0 && !idSet.has(a.id)) return false;
-    if (a.type === 'fanpage') {
-      const parent = a.parentAccountId ? accounts.find(p => p.id === a.parentAccountId) : null;
-      return Boolean((a.cookies && a.cookies.trim()) || (parent?.cookies && parent.cookies.trim()));
-    }
-    return Boolean(a.cookies && a.cookies.trim());
-  });
-
-  if (!targets.length) {
-    return { ok: false, error: 'Không có tài khoản Facebook nào có Cookie hợp lệ để quét.' };
-  }
-
-  // Ghi nhận session Facebook đang mở tay trước khi quét để khôi phục lại sau khi xong
+  let targets = [];
+  let accounts = [];
   let preScanFbCookies = [];
-  if (targets.length >= 1 && !globalThis.__NTD_TEST_ENV__) {
-    try {
-      const existingCookies = await chrome.cookies.getAll({}).catch(() => []);
-      preScanFbCookies = existingCookies.filter(c => c.domain && (c.domain.includes('facebook.com') || c.domain.includes('fb.com')));
-    } catch (_) {}
+  const isAutoScan = Boolean(scanOptions?.isAuto);
+  let runId = 0;
+
+  try {
+    if (typeof scanOptions?.dedupeDaily === 'boolean') {
+      await chrome.storage.local.set({ fbNotifyDedupeDaily: scanOptions.dedupeDaily }).catch(() => {});
+    }
+    const activeFb = await getActiveFacebookProcessStatus({ ignoreNotifyScan: true });
+    if (activeFb.busy) {
+      return {
+        ok: false,
+        busy: true,
+        error: `${activeFb.reason}. Hãy tạm dừng hoặc đợi tiến trình Facebook hoàn tất rồi quét để tránh xung đột Cookie.`
+      };
+    }
+
+    accounts = await readAccounts();
+    if (Array.isArray(directAccounts) && directAccounts.length > 0) {
+      if (accounts.length === 0) {
+        accounts = directAccounts;
+      } else {
+        const mergedMap = new Map(accounts.map(a => [a.id, a]));
+        for (const da of directAccounts) {
+          if (!da?.id) continue;
+          const cur = mergedMap.get(da.id);
+          mergedMap.set(da.id, cur ? { ...cur, ...da, messengerPin: da.messengerPin || cur.messengerPin || null, cookies: da.cookies || cur.cookies || '' } : da);
+        }
+        accounts = Array.from(mergedMap.values());
+      }
+    }
+    const idSet = new Set(Array.isArray(targetAccountIds) ? targetAccountIds.filter(Boolean) : []);
+    targets = accounts.filter(a => {
+      if (!a) return false;
+      if (idSet.size > 0 && !idSet.has(a.id)) return false;
+      if (a.type === 'fanpage') {
+        const parent = a.parentAccountId ? accounts.find(p => p.id === a.parentAccountId) : null;
+        return Boolean((a.cookies && a.cookies.trim()) || (parent?.cookies && parent.cookies.trim()));
+      }
+      return Boolean(a.cookies && a.cookies.trim());
+    });
+
+    if (!targets.length) {
+      return { ok: false, error: 'Không có tài khoản Facebook nào có Cookie hợp lệ để quét.' };
+    }
+
+    // Ghi nhận session Facebook đang mở tay trước khi quét để khôi phục lại sau khi xong
+    if (targets.length >= 1 && !globalThis.__NTD_TEST_ENV__) {
+      try {
+        const existingCookies = await chrome.cookies.getAll({}).catch(() => []);
+        preScanFbCookies = existingCookies.filter(c => c.domain && (c.domain.includes('facebook.com') || c.domain.includes('fb.com')));
+      } catch (_) {}
+    }
+
+    runId = ++fbNotifyScanRunId;
+    fbNotifyScanRunning = true;
+    fbNotifyScanStop = false;
+    fbNotifyScanIsAuto = isAutoScan;
+    fbNotifyScanStatus = {
+      running: true,
+      isAuto: isAutoScan,
+      currentIndex: 0,
+      totalAccounts: targets.length,
+      currentAccountName: '',
+      foundCount: 0,
+      skippedCount: 0,
+      expiredAccounts: [],
+      lastScanAt: Date.now(),
+      error: null
+    };
+    await chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});
+    broadcastFbNotifyEvent({ type: 'FB_NOTIFY_SCAN_PROGRESS', status: fbNotifyScanStatus });
+  } finally {
+    fbNotifyScanStarting = false;
   }
 
-  const isAutoScan = Boolean(scanOptions?.isAuto);
-  fbNotifyScanRunning = true;
-  fbNotifyScanStop = false;
-  fbNotifyScanIsAuto = isAutoScan;
-  fbNotifyScanStatus = {
-    running: true,
-    isAuto: isAutoScan,
-    currentIndex: 0,
-    totalAccounts: targets.length,
-    currentAccountName: '',
-    foundCount: 0,
-    skippedCount: 0,
-    expiredAccounts: [],
-    lastScanAt: Date.now(),
-    error: null
-  };
-  await chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});
-  broadcastFbNotifyEvent({ type: 'FB_NOTIFY_SCAN_PROGRESS', status: fbNotifyScanStatus });
+  const isCancelled = () => fbNotifyScanStop || fbNotifyScanRunId !== runId;
 
   (async () => {
     let totalFound = 0;
     let totalSkipped = 0;
     try {
-      const firstTab = await chrome.tabs.create({ url: 'about:blank', active: false });
-      fbNotifyScanTabId = firstTab?.id || null;
-      if (fbNotifyScanTabId) {
-        await chrome.tabs.update(fbNotifyScanTabId, { autoDiscardable: false }).catch(() => {});
-      }
+      // Đảm bảo đóng sạch mọi tab quét cũ còn sót trước khi bắt đầu vòng lặp từng tài khoản
+      await closeFbNotifyScanTabs();
 
-      for (let i = 0; i < targets.length && !fbNotifyScanStop; i++) {
+      for (let i = 0; i < targets.length && !isCancelled(); i++) {
         if (isAutoScan) {
           const midBusy = await getActiveFacebookProcessStatus({ ignoreNotifyScan: true });
           if (midBusy.busy) {
@@ -4727,7 +4768,11 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
         await chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});
         broadcastFbNotifyEvent({ type: 'FB_NOTIFY_SCAN_PROGRESS', status: fbNotifyScanStatus });
 
+        let accTabId = null;
         try {
+          // Chắc chắn tab tài khoản trước đã đóng hẳn trước khi đổi Cookie và mở tab cho tài khoản này
+          await closeFbNotifyScanTabs();
+
           const parentAcc = (acc.type === 'fanpage' && acc.parentAccountId)
             ? accounts.find(p => p.id === acc.parentAccountId)
             : accounts.find(p => p.type !== 'fanpage' && p.cookies);
@@ -4746,9 +4791,9 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
 
           await clearFacebookCookiesOnly(false);
           await clearFacebookStorageForSwitch();
-          await sleepMs(200);
+          await sleepMs(globalThis.__NTD_TEST_ENV__ ? 20 : 200);
           await injectCookies(cookieObj);
-          await sleepMs(250);
+          await sleepMs(globalThis.__NTD_TEST_ENV__ ? 20 : 250);
 
           const pageId = acc.type === 'fanpage' ? String(acc.pageId || acc.fbId || '') : null;
           if (acc.type === 'fanpage' && pageId) {
@@ -4765,15 +4810,28 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
             await chrome.cookies.remove({ url: 'https://www.facebook.com/', name: 'i_user' }).catch(() => {});
           }
 
-          if (!fbNotifyScanTabId) break;
-          const items = await scanAccountInteractionsInTab(acc, fbNotifyScanTabId, cookieObj.c_user, scanOptions);
+          if (isCancelled()) break;
+
+          // Mở đúng 1 tab Facebook riêng cho tài khoản hiện tại, quét xong sẽ tắt ngay trong finally trước khi sang nick kế tiếp
+          const accTab = await chrome.tabs.create({ url: 'https://www.facebook.com/notifications/', active: false });
+          accTabId = accTab?.id || null;
+          if (!accTabId) continue;
+          fbNotifyScanTabId = accTabId;
+          fbNotifyScanActiveTabIds.add(accTabId);
+          if (isCancelled()) break;
+          await chrome.tabs.update(accTabId, { autoDiscardable: false }).catch(() => {});
+
+          const items = await scanAccountInteractionsInTab(acc, accTabId, cookieObj.c_user, {
+            ...scanOptions,
+            skipInitialNotifNav: true
+          });
           if (items?.__authExpired) {
             if (!Array.isArray(fbNotifyScanStatus.expiredAccounts)) fbNotifyScanStatus.expiredAccounts = [];
             if (!fbNotifyScanStatus.expiredAccounts.includes(acc.name || acc.id)) {
               fbNotifyScanStatus.expiredAccounts.push(acc.name || acc.id);
             }
           }
-          if (items.length > 0) {
+          if (items.length > 0 && !isCancelled()) {
             const { newlyAdded, skippedDuplicates = 0 } = await persistFbNotifications(items, {
               notifyZalo: true,
               dedupeDaily: typeof scanOptions?.dedupeDaily === 'boolean' ? scanOptions.dedupeDaily : undefined
@@ -4787,15 +4845,20 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
           }
         } catch (accErr) {
           console.warn('[FbNotifyScan] Lỗi quét nick:', acc.name, accErr?.message || accErr);
+        } finally {
+          // Tự động tắt tab của tài khoản vừa quét xong trước khi mở tab mới cho tài khoản tiếp theo
+          await closeFbNotifyScanTabs(accTabId);
+          if (!isCancelled() && i < targets.length - 1) {
+            await sleepMs(globalThis.__NTD_TEST_ENV__ ? 15 : 250);
+          }
         }
       }
     } catch (e) {
-      fbNotifyScanStatus.error = e?.message || 'Lỗi quét thông báo';
-    } finally {
-      if (fbNotifyScanTabId) {
-        await safeRemoveFbTab(fbNotifyScanTabId);
-        fbNotifyScanTabId = null;
+      if (fbNotifyScanRunId === runId) {
+        fbNotifyScanStatus.error = e?.message || 'Lỗi quét thông báo';
       }
+    } finally {
+      await closeFbNotifyScanTabs();
       if (preScanFbCookies.some(c => c.name === 'c_user')) {
         try {
           await clearFacebookCookiesOnly(false);
@@ -4810,17 +4873,19 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
         } catch (_) {}
       }
       await clearExtensionProxy().catch(() => {});
-      fbNotifyScanRunning = false;
-      fbNotifyScanStop = false;
-      fbNotifyScanIsAuto = false;
-      fbNotifyScanStatus = {
-        ...fbNotifyScanStatus,
-        running: false,
-        isAuto: false,
-        lastScanAt: Date.now()
-      };
-      await chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});
-      broadcastFbNotifyEvent({ type: 'FB_NOTIFY_SCAN_DONE', status: fbNotifyScanStatus });
+      if (fbNotifyScanRunId === runId) {
+        fbNotifyScanRunning = false;
+        fbNotifyScanStop = false;
+        fbNotifyScanIsAuto = false;
+        fbNotifyScanStatus = {
+          ...fbNotifyScanStatus,
+          running: false,
+          isAuto: false,
+          lastScanAt: Date.now()
+        };
+        await chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});
+        broadcastFbNotifyEvent({ type: 'FB_NOTIFY_SCAN_DONE', status: fbNotifyScanStatus });
+      }
     }
   })();
 
@@ -4828,13 +4893,12 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
 }
 
 async function stopFbNotificationScan() {
+  fbNotifyScanRunId++;
   fbNotifyScanStop = true;
   fbNotifyScanRunning = false;
+  fbNotifyScanStarting = false;
   fbNotifyScanIsAuto = false;
-  if (fbNotifyScanTabId) {
-    await safeRemoveFbTab(fbNotifyScanTabId);
-    fbNotifyScanTabId = null;
-  }
+  await closeFbNotifyScanTabs();
   fbNotifyScanStatus = { ...fbNotifyScanStatus, running: false, isAuto: false };
   await chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});
   broadcastFbNotifyEvent({ type: 'FB_NOTIFY_SCAN_DONE', status: fbNotifyScanStatus });
@@ -4909,7 +4973,7 @@ async function autoRemoveFailedGroupUrl({ groupUrl = '', accountId = '', isGloba
 }
 
 export async function getActiveFacebookProcessStatus(options = {}) {
-  if (!options?.ignoreNotifyScan && fbNotifyScanRunning) {
+  if (!options?.ignoreNotifyScan && (fbNotifyScanRunning || fbNotifyScanStarting)) {
     return { busy: true, reason: 'Đang quét tin nhắn & bình luận Facebook' };
   }
   if (warmupRunning) {

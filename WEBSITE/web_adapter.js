@@ -331,7 +331,7 @@
   // Nạp ngầm Background Worker vào Web Platform để xử lý toàn bộ tác vụ đăng bài, chiến dịch và quét số
   let _workerLoadPromise = null;
   try {
-    _workerLoadPromise = import('./worker.js?v=20261218_1655')
+    _workerLoadPromise = import('./worker.js?v=20261221_0915')
       .then(() => {
         console.log('✅ [NTD Agency] Background Worker đã nạp thành công vào Web Platform!');
         return true;
@@ -447,6 +447,8 @@
         'FB_NOTIFY_SCAN_START',
         'FB_NOTIFY_SCAN_STOP',
         'FB_NOTIFY_SCAN_GET_STATUS',
+        'FB_NOTIFY_SET_AUTO_SCAN',
+        'FB_NOTIFY_GET_AUTO_SCAN_STATUS',
         'FB_NOTIFY_AUTO_SCAN_SET',
         'FB_NOTIFY_AUTO_SCAN_GET',
         'POST_COMMENT_START',

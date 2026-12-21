@@ -2232,3 +2232,87 @@ test('extractFbCommentDetailDomScript extracts comments with Vietnamese "Bình l
   assert.equal(out.commentText, 'Dạ mình check Ib giúp em');
   assert.equal(out.groupName, 'TUYỂN DỤNG HỘI AN');
 });
+
+test('FB_NOTIFY_SCAN_START closes each account tab before opening the next account tab and prevents concurrent duplicate scans', async () => {
+  resetMockState();
+  await send('STOP_ALL');
+  await send('POST_COMMENT_STOP');
+  await send('FB_NOTIFY_SCAN_STOP');
+  const workerMod = await import('../worker.js');
+  const idleWaitDeadline = Date.now() + 2000;
+  while (Date.now() < idleWaitDeadline) {
+    const active = await workerMod.getActiveFacebookProcessStatus();
+    if (!active.busy) break;
+    await new Promise(r => setTimeout(r, 40));
+  }
+  data.accounts = [
+    { id: 'acc_n1', name: 'Nick 1', type: 'personal', fbId: '1000111', cookies: 'c_user=1000111; xs=xs_111' },
+    { id: 'acc_n2', name: 'Nick 2', type: 'personal', fbId: '1000222', cookies: 'c_user=1000222; xs=xs_222' },
+    { id: 'acc_n3', name: 'Nick 3', type: 'personal', fbId: '1000333', cookies: 'c_user=1000333; xs=xs_333' }
+  ];
+
+  const origCreate = chrome.tabs.create;
+  const origRemove = chrome.tabs.remove;
+  const origGet = chrome.tabs.get;
+  const eventsLog = [];
+  const openTabs = new Set();
+  let maxConcurrentOpen = 0;
+
+  chrome.tabs.create = async (props = {}) => {
+    const t = await origCreate(props);
+    openTabs.add(t.id);
+    if (openTabs.size > maxConcurrentOpen) maxConcurrentOpen = openTabs.size;
+    eventsLog.push({ op: 'create', id: t.id, url: props.url || '' });
+    return t;
+  };
+  chrome.tabs.remove = async (id) => {
+    openTabs.delete(id);
+    eventsLog.push({ op: 'remove', id });
+    return origRemove(id);
+  };
+  chrome.tabs.get = async (id) => ({ id, status: 'complete', url: 'https://www.facebook.com/notifications/' });
+
+  try {
+    // 1. Bấm đúp đồng thời -> chỉ 1 tiến trình được phép chạy, tiến trình thứ 2 bị chặn ngay
+    const [r1, r2] = await Promise.all([
+      send('FB_NOTIFY_SCAN_START', { accountIds: [], accounts: data.accounts }),
+      send('FB_NOTIFY_SCAN_START', { accountIds: [], accounts: data.accounts })
+    ]);
+    const okCount = [r1, r2].filter(r => r?.ok).length;
+    const failCount = [r1, r2].filter(r => !r?.ok).length;
+    assert.equal(okCount, 1, `Expected exactly 1 scan to start on simultaneous calls; got r1=${JSON.stringify(r1)} r2=${JSON.stringify(r2)}`);
+    assert.equal(failCount, 1, 'Expected duplicate simultaneous call to be rejected');
+
+    // Chờ vòng quét 3 tài khoản hoàn tất
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const st = await send('FB_NOTIFY_SCAN_GET_STATUS');
+      if (!st?.running) break;
+      await new Promise(r => setTimeout(r, 30));
+    }
+
+    const finalSt = await send('FB_NOTIFY_SCAN_GET_STATUS');
+    assert.equal(finalSt.running, false);
+
+    // 2. Xác minh đúng 3 tab được mở lần lượt và tab trước LUÔN đóng trước khi mở tab sau
+    const creates = eventsLog.filter(e => e.op === 'create');
+    assert.equal(creates.length, 3, `Expected 3 sequential tabs created (1 per account), got ${creates.length}`);
+    assert.equal(maxConcurrentOpen, 1, `Expected at most 1 tab open at any moment, got ${maxConcurrentOpen}`);
+    assert.equal(openTabs.size, 0, 'Expected 0 leftover open tabs after scan finishes');
+
+    // Kiểm tra thứ tự nghiêm ngặt: create(1) -> remove(1) -> create(2) -> remove(2) -> create(3) -> remove(3)
+    const seq = eventsLog.map(e => `${e.op}:${e.id}`);
+    assert.deepEqual(seq, [
+      `create:${creates[0].id}`,
+      `remove:${creates[0].id}`,
+      `create:${creates[1].id}`,
+      `remove:${creates[1].id}`,
+      `create:${creates[2].id}`,
+      `remove:${creates[2].id}`
+    ]);
+  } finally {
+    chrome.tabs.create = origCreate;
+    chrome.tabs.remove = origRemove;
+    chrome.tabs.get = origGet;
+  }
+});
