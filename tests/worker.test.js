@@ -2313,6 +2313,23 @@ test('FB_NOTIFY_SCAN_START closes each account tab before opening the next accou
       `create:${creates[2].id}`,
       `remove:${creates[2].id}`
     ]);
+
+    // 3. Bấm Dừng quét khi đang chạy -> dừng ngay lượt này, đóng tab và giữ nguyên cài đặt Tự quét 1h
+    data.fbNotifyAutoScanEnabled = true;
+    const idleStop = await send('FB_NOTIFY_SCAN_STOP');
+    assert.equal(idleStop.ok, true);
+    assert.equal(idleStop.wasRunning, false);
+
+    const startAgain = await send('FB_NOTIFY_SCAN_START', { accountIds: [], accounts: data.accounts });
+    assert.equal(startAgain.ok, true);
+    await new Promise(r => setTimeout(r, 60));
+    const midStop = await send('FB_NOTIFY_SCAN_STOP');
+    assert.equal(midStop.ok, true);
+    assert.equal(midStop.stopped, true);
+    assert.equal(midStop.wasRunning, true);
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(openTabs.size, 0, 'Expected 0 open tabs after stopping current round');
+    assert.equal(data.fbNotifyAutoScanEnabled, true, 'Stopping current round must NOT disable 1h auto-scan setting');
   } finally {
     chrome.tabs.create = origCreate;
     chrome.tabs.remove = origRemove;

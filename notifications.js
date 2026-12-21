@@ -545,15 +545,53 @@ function renderList() {
   });
 }
 
+let liveScanPollTimer = null;
+
+function stopLiveScanPoll() {
+  if (liveScanPollTimer) {
+    clearInterval(liveScanPollTimer);
+    liveScanPollTimer = null;
+  }
+}
+
+function startLiveScanPoll() {
+  if (liveScanPollTimer) return;
+  liveScanPollTimer = setInterval(async () => {
+    try {
+      const stRes = await sendExtCommand({ type: 'FB_NOTIFY_SCAN_GET_STATUS' }).catch(() => null);
+      if (!stRes?.ok) return;
+      updateScanUI(stRes.status || { running: Boolean(stRes.running) });
+      if (!stRes.running && !stRes.status?.running) {
+        stopLiveScanPoll();
+      }
+    } catch (_) {}
+  }, 2500);
+}
+
 function updateScanUI(status) {
   const banner = $('nfProgressBanner');
   const scanBtn = $('nfScanBtn');
   const stopBtn = $('nfStopScanBtn');
   const isRunning = Boolean(status?.running);
 
-  if (scanBtn) scanBtn.style.display = isRunning ? 'none' : 'inline-flex';
-  if (stopBtn) stopBtn.style.display = isRunning ? 'inline-flex' : 'none';
+  if (scanBtn) {
+    scanBtn.style.display = 'inline-flex';
+    scanBtn.disabled = isRunning;
+    scanBtn.textContent = isRunning
+      ? '⏳ Đang quét...'
+      : (ENABLE_FB_MESSENGER_SCAN ? '🔄 Quét tin nhắn & bình luận' : '🔄 Quét thông báo');
+  }
+  if (stopBtn) {
+    stopBtn.style.display = 'inline-flex';
+    stopBtn.classList.toggle('is-active', isRunning);
+  }
   if (banner) banner.hidden = !isRunning;
+
+  if (isRunning) {
+    startLiveScanPoll();
+  } else {
+    stopLiveScanPoll();
+  }
 
   if (isRunning && status) {
     const total = Math.max(1, Number(status.totalAccounts) || 1);
@@ -879,9 +917,21 @@ $('nfScanBtn')?.addEventListener('click', async () => {
 });
 
 $('nfStopScanBtn')?.addEventListener('click', async () => {
-  await sendExtCommand({ type: 'FB_NOTIFY_SCAN_STOP' }).catch(() => {});
-  updateScanUI({ running: false });
-  showToast('⏹️ Đã dừng quét.');
+  const stopBtn = $('nfStopScanBtn');
+  if (stopBtn) stopBtn.disabled = true;
+  try {
+    const res = await sendExtCommand({ type: 'FB_NOTIFY_SCAN_STOP' }).catch(() => null);
+    updateScanUI({ running: false });
+    if (res?.ok && res?.wasRunning === false) {
+      showToast('ℹ️ Hiện không có lượt quét thông báo nào đang chạy.');
+    } else if (res?.ok) {
+      showToast('⏹️ Đã dừng lượt quét thông báo bình luận này và đóng tab Facebook đang quét.');
+    } else {
+      showToast('⏹️ Đã gửi lệnh dừng lượt quét thông báo.');
+    }
+  } finally {
+    if (stopBtn) stopBtn.disabled = false;
+  }
 });
 
 $('nfMarkAllReadBtn')?.addEventListener('click', async () => {
@@ -1058,6 +1108,7 @@ chrome.runtime?.onMessage?.addListener((msg) => {
   }
   if (msg.type === 'FB_NOTIFY_SCAN_DONE' && msg.status) {
     updateScanUI(msg.status);
+    if (msg.status.stoppedByUser) return;
     const found = msg.status.foundCount || 0;
     const skipped = msg.status.skippedCount || 0;
     const expired = Array.isArray(msg.status.expiredAccounts) ? msg.status.expiredAccounts : [];

@@ -6,11 +6,11 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#070b14">
   <title>Thông báo Facebook – NTD Agency</title>
-  <script src="web_adapter.js?v=20261221_0915"></script>
+  <script src="web_adapter.js?v=20261221_0955"></script>
   <script src="theme_init.js?v=20261218_1655"></script>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="sidebar.css?v=20261217_1725">
-  <link rel="stylesheet" href="notifications.css?v=20261217_1725">
+  <link rel="stylesheet" href="notifications.css?v=20261221_0955">
 </head>
 <body class="notif-page ntd-dark-theme">
   <main class="nf-main">
@@ -33,7 +33,7 @@
 
       <div class="nf-header-actions">
         <button type="button" class="nf-btn primary" id="nfScanBtn">🔄 Quét thông báo</button>
-        <button type="button" class="nf-btn danger" id="nfStopScanBtn" style="display:none">⏹️ Dừng quét</button>
+        <button type="button" class="nf-btn stop-scan" id="nfStopScanBtn" title="Dừng ngay lượt quét thông báo bình luận hiện tại và đóng tab Facebook đang quét (không tắt Tự quét 1h)">⏹️ Dừng quét lượt này</button>
         <button type="button" class="nf-btn" id="nfMarkAllReadBtn">✓ Đánh dấu tất cả đã đọc</button>
         <button type="button" class="nf-btn" id="nfClearHandledBtn">🧹 Xóa mục đã xử lý</button>
         <button type="button" class="nf-btn danger" id="nfPruneNoiseBtn" title="Xóa vĩnh viễn các thông báo quá 24h, bình luận không thuộc bài nick đăng và tin hệ thống cũ">🗑️ Dọn tin rác / &gt;24h</button>
@@ -149,7 +149,7 @@
 
   <div class="nf-toast" id="nfToast"></div>
 
-  <script type="module" src="notifications.js?v=20261221_0915"></script>
+  <script type="module" src="notifications.js?v=20261221_0955"></script>
   <script type="module" src="sidebar.js?v=20261218_1655"></script>
 </body>
 </html>

@@ -4732,6 +4732,7 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
       foundCount: 0,
       skippedCount: 0,
       expiredAccounts: [],
+      stoppedByUser: false,
       lastScanAt: Date.now(),
       error: null
     };
@@ -4893,16 +4894,22 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
 }
 
 async function stopFbNotificationScan() {
+  const wasRunning = Boolean(
+    fbNotifyScanRunning ||
+    fbNotifyScanStarting ||
+    fbNotifyScanTabId ||
+    fbNotifyScanActiveTabIds.size > 0
+  );
   fbNotifyScanRunId++;
   fbNotifyScanStop = true;
   fbNotifyScanRunning = false;
   fbNotifyScanStarting = false;
   fbNotifyScanIsAuto = false;
   await closeFbNotifyScanTabs();
-  fbNotifyScanStatus = { ...fbNotifyScanStatus, running: false, isAuto: false };
+  fbNotifyScanStatus = { ...fbNotifyScanStatus, running: false, isAuto: false, stoppedByUser: true };
   await chrome.storage.local.set({ fbNotifyScanStatus }).catch(() => {});
   broadcastFbNotifyEvent({ type: 'FB_NOTIFY_SCAN_DONE', status: fbNotifyScanStatus });
-  return { ok: true, stopped: true };
+  return { ok: true, stopped: true, wasRunning };
 }
 
 let _groupListCleanupQueue = Promise.resolve();
