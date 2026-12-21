@@ -2485,6 +2485,63 @@ test('web_adapter blocks FB_NOTIFY_* embedded fallback and forwards 10-digit Chr
   assert.ok(extCalls.some(c => c.type === 'UNIVERSAL_TABS_REMOVE' && c.tabId === 1847293012), 'Expected 10-digit tabId to forward UNIVERSAL_TABS_REMOVE');
 });
 
+test('extractFbNotificationsDomScript ignores old weekday/week notifications even when comment text contains 24h/100m, and parses "27 phút · Page"', async () => {
+  const workerMod = await import('../worker.js');
+  const prevDoc = globalThis.document;
+  const makeRow = ({ href, sender, innerText }) => {
+    const strong = { innerText: sender };
+    const anchor = {
+      href,
+      isConnected: true,
+      innerText,
+      getAttribute: (k) => (k === 'href' ? href : ''),
+      getBoundingClientRect: () => ({ width: 320, height: 48 }),
+      closest: () => row
+    };
+    const row = {
+      innerText,
+      querySelector: (sel) => (sel.includes('strong') ? strong : null),
+      querySelectorAll: () => []
+    };
+    return { row, anchor };
+  };
+
+  const oldSat = makeRow({
+    href: 'https://www.facebook.com/groups/g1/posts/p1/?comment_id=c_sat',
+    sender: 'Vinh Quang',
+    innerText: 'Vinh Quang đã bình luận về bài viết của bạn: "Hỗ trợ lắp 24h cách 100m ko"\nThứ 7 lúc 14:20'
+  });
+  const oldWeek = makeRow({
+    href: 'https://www.facebook.com/groups/g1/posts/p2/?comment_id=c_wk',
+    sender: 'Minh Anh',
+    innerText: 'Minh Anh đã bình luận về bài viết của bạn: "Lắp nhanh 1h nhé"\n1 tuần'
+  });
+  const freshDot = makeRow({
+    href: 'https://www.facebook.com/reel/990126190471925/?comment_id=c_fresh',
+    sender: 'THanh Đặng',
+    innerText: 'THanh Đặng và Ngoc Duc đã bình luận về thước phim của bạn.\n27 phút · FPT Telecom Hồ Chí Minh'
+  });
+
+  const anchors = [oldSat.anchor, oldWeek.anchor, freshDot.anchor];
+  globalThis.document = {
+    body: { innerText: anchors.map(a => a.innerText).join('\n') },
+    querySelector: (sel) => {
+      if (sel === '[role="main"]') return { querySelectorAll: () => anchors };
+      if (sel === '[role="listitem"] a[href]') return anchors[0];
+      return null;
+    }
+  };
+
+  try {
+    const res = await workerMod.extractFbNotificationsDomScript('Anh Tú', 'personal', []);
+    assert.equal(res.length, 1, `Expected only the 27-min notification to pass 24h filter, got ${JSON.stringify(res)}`);
+    assert.equal(res[0].commentId, 'c_fresh');
+    assert.equal(res[0].timeLabel, '27 phút');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
 test('Chotcare scanner lifecycle: login, launch monitor+work tabs, strict monitorTabId context, report dedup & Zalo Bot send, stop', async () => {
   resetMockState();
   const origCreate = chrome.tabs.create;

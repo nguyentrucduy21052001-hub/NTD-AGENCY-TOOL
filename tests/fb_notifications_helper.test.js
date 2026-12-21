@@ -21,6 +21,8 @@ import {
   isNoisySystemMessage,
   isNotificationRelevantToOwnPosts,
   parseNotificationTimeLabelAgeMs,
+  resolveNotificationEventTimestamp,
+  formatNotificationRelativeTime,
   isNotificationWithinLast24Hours,
   isNotificationOlderThanRetention,
   pruneExpiredNotifications,
@@ -489,6 +491,40 @@ test('24-hour notification age filter excludes older items based on timeLabel an
     { within24h: true, now }
   );
   assert.deepEqual(only24h.map(x => x.id), ['f1', 'f2', 'f3', 'f4']);
+
+  // Regression: Thông báo lưu từ Thứ 7 tuần trước với timeLabel tĩnh "1 giờ" + vừa bấm "Đã xử lý" (updatedAt = now)
+  // PHẢI bị lọc khỏi "Trong 24h" và hiển thị đúng thời gian thực thay vì đóng băng "1 giờ"
+  const satCreatedAt = now - 50 * 3600_000;
+  const staleSatItem = {
+    id: 'sat_vinh_quang',
+    type: 'comment',
+    senderName: 'Vinh Quang',
+    snippet: 'Có lắp khu đô thị Tây Bắc ko',
+    timeLabel: '1 giờ',
+    createdAt: satCreatedAt,
+    updatedAt: now, // giả lập vừa bấm Đã xử lý hôm nay
+    status: 'handled'
+  };
+  assert.equal(resolveNotificationEventTimestamp(staleSatItem, now), satCreatedAt - 3600_000);
+  assert.equal(isNotificationWithinLast24Hours(staleSatItem, now), false);
+  const satDisplay = formatNotificationRelativeTime(staleSatItem, now);
+  assert.ok(!/^1 giờ$/i.test(satDisplay) && satDisplay.includes('ngày trước'), `Expected dynamic age in days, got: ${satDisplay}`);
+
+  // Thông báo lưu cách đây 2 giờ với timeLabel "1 giờ" -> phải tính động thành "3 giờ trước" và vẫn trong 24h
+  const tickingItem = {
+    id: 'tick_3h',
+    type: 'comment',
+    timeLabel: '1 giờ',
+    createdAt: now - 2 * 3600_000,
+    updatedAt: now
+  };
+  assert.equal(isNotificationWithinLast24Hours(tickingItem, now), true);
+  assert.equal(formatNotificationRelativeTime(tickingItem, now), '3 giờ trước');
+
+  // Parse chuẩn các dạng "Thứ 7 lúc 14:20", "Hôm qua lúc 20:15", "Thứ 7, 12 tháng 12"
+  assert.equal(isNotificationWithinLast24Hours({ timeLabel: 'Thứ 7 lúc 14:20' }, now), false);
+  assert.equal(isNotificationWithinLast24Hours({ timeLabel: 'Hôm qua lúc 20:15' }, now), false);
+  assert.equal(isNotificationWithinLast24Hours({ timeLabel: 'Thứ bảy, 12 tháng 12' }, now), false);
 });
 
 test('7-day retention auto-deletes expired notifications and cleans stale tombstones', () => {

@@ -9,7 +9,7 @@
 import { logoutAccount, checkCurrentLicense } from './license.js?v=20261218_1635';
 import { applyTheme, mountThemeToggle, getCurrentTheme } from './theme_toggle.js';
 import { initSyncModal } from './sync_helper.js';
-import { filterNotificationsByViewerAccess, normalizeNotificationOwner, isNotificationRelevantToOwnPosts, isNotificationWithinLast24Hours } from './fb_notifications_helper.js?v=20261218_1635';
+import { filterNotificationsByViewerAccess, normalizeNotificationOwner, isNotificationRelevantToOwnPosts, isNotificationWithinLast24Hours } from './fb_notifications_helper.js?v=20261221_1425';
 import {
   WORKSPACES,
   getWorkspaceConfig,

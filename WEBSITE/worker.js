@@ -3533,7 +3533,7 @@ async function persistFbNotifications(rawIncomingItems = [], { notifyZalo = true
   return { merged: finalMerged, newlyAdded, skippedDuplicates };
 }
 
-async function extractFbNotificationsDomScript(accountName = '', accountType = 'personal', trackedPostIdsList = []) {
+export async function extractFbNotificationsDomScript(accountName = '', accountType = 'personal', trackedPostIdsList = []) {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   try {
     const results = [];
@@ -3547,17 +3547,43 @@ async function extractFbNotificationsDomScript(accountName = '', accountType = '
     const HARD_REJECT_RE = /(@mọi người|@everyone|nhắc đến mọi người|mentioned everyone|mentioned @everyone|cùng bình luận|cũng đã bình luận|also commented|bài viết bạn theo dõi|bài viết mà bạn theo dõi|post you follow|đã duyệt bài viết|approved your post|đã bày tỏ cảm xúc|reacted to|đã thích bài|liked your|đã chia sẻ bài|shared your|lời mời kết bạn|sinh nhật|kỷ niệm|gợi ý kết bạn)/i;
     const OWN_POST_COMMENT_RE = /(?:(?:bình luận về (?:bài viết|ảnh|hình ảnh|video|thước phim|reels?|livestream|trạng thái|liên kết|bài đăng)|trả lời (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|nhắc đến bạn trong (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|viết lên dòng thời gian|đăng trên dòng thời gian)\s+của bạn|trả lời (?:một )?bình luận (?:của bạn|mà bạn (?:đã )?(?:đưa ra|viết|đăng))|(?:commented on your (?:post|photo|picture|video|reel|live video|status|link)|replied to a comment on your (?:post|photo|video)|replied to your comment|replied to a comment you (?:made|left|posted)|mentioned you in a comment on your (?:post|photo|video)|posted on your timeline))/i;
     const DIRECT_MSG_RE = /(đã nhắn tin cho bạn|đã gửi tin nhắn cho bạn|tin nhắn mới|sent you a message|messaged you)/i;
-    const TIME_RE = /(\d+\s*(?:phút|giờ|ngày|tuần|tháng|năm|giây|min|mins|hr|hrs|h|m|d|w|mo|y)(?:\s*trước)?|vừa xong|just now|hôm nay|hôm qua|yesterday|\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2})/i;
+    const STANDALONE_TIME_RE = /^(?:(?:khoảng|about)\s+)?(?:\d+\s*(?:phút|giờ|tiếng|ngày|tuần|tháng|năm|giây|mins?|minutes?|hrs?|hours?|days?|weeks?|wks?|months?|mos?|years?|yrs?|secs?|seconds?|h|m|d|w|mo|y)(?:\s*(?:trước|ago))?|vừa xong|just now|hôm nay(?:\s+lúc\s+\d{1,2}:\d{2})?|today(?:\s+at\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?|hôm qua(?:\s+lúc\s+\d{1,2}:\d{2})?|yesterday(?:\s+at\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?|(?:thứ\s+(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|t[2-7]|cn|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)(?:\s+(?:lúc|at)\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?|\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2}(?:\s*(?:năm|\/|,)\s*\d{2,4})?(?:\s+(?:lúc|at)\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?|\d{1,2}:\d{2})$/i;
+    const TIME_RE_GLOBAL = /(?<![a-z\u00C0-\u1EF9\d])(?:\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2}(?:\s*(?:năm|\/|,)\s*\d{2,4})?(?:\s+(?:lúc|at)\s+\d{1,2}:\d{2})?|(?:thứ\s+(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:lúc|at)\s+\d{1,2}:\d{2})?|(?:hôm qua|yesterday|hôm nay|today)(?:\s+(?:lúc|at)\s+\d{1,2}:\d{2})?|vừa xong|just now|\d+\s*(?:phút|giờ|tiếng|ngày|tuần|tháng|năm|giây|mins?|minutes?|hrs?|hours?|days?|weeks?|wks?|months?|mos?|years?|yrs?|secs?|seconds?|h|m|d|w|mo|y)(?:\s*(?:trước|ago))?)(?![a-z\u00C0-\u1EF9\d])/gi;
+    const extractRowTimeLabel = (rowEl, collapsedText) => {
+      // 1. Ưu tiên thẻ thời gian chuyên biệt (<abbr>, <time>) nếu có
+      const timeNodes = [...(rowEl?.querySelectorAll?.('abbr, time') || [])].reverse();
+      for (const tn of timeNodes) {
+        const cand = (tn.innerText || tn.textContent || tn.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim();
+        if (cand && cand.length <= 45 && STANDALONE_TIME_RE.test(cand)) return cand;
+      }
+      // 2. Quét từng dòng từ cuối lên đầu (tách thêm theo dấu "·" vì FB hay ghép "27 phút · Tên Page" hoặc "Thứ 7 · Tên Page")
+      const rawMulti = String(rowEl?.innerText || '').trim();
+      if (rawMulti) {
+        const rawLines = rawMulti.split(/\r?\n+/).map(l => l.trim()).filter(Boolean).reverse();
+        for (const ln of rawLines) {
+          if (ln.length <= 45 && STANDALONE_TIME_RE.test(ln)) return ln;
+          const segs = ln.split(/\s*[·•]\s*/).map(s => s.trim()).filter(Boolean).reverse();
+          for (const seg of segs) {
+            if (seg.length <= 45 && STANDALONE_TIME_RE.test(seg)) return seg;
+          }
+        }
+      }
+      // 3. Fallback trên chuỗi gộp: lấy mốc thời gian CUỐI CÙNG thay vì đầu tiên để không bắt nhầm "24h"/"100m" trong nội dung bình luận
+      const matches = [...String(collapsedText || '').matchAll(TIME_RE_GLOBAL)].map(m => m[0].trim()).filter(Boolean);
+      return matches.length > 0 ? matches[matches.length - 1] : '';
+    };
     const isWithin24hDom = (label) => {
       const s = String(label || '').replace(/\s+/g, ' ').trim().toLowerCase();
       if (!s) return true;
-      if (/^(?:vừa xong|just now|hôm nay|today|\d{1,2}:\d{2})$/i.test(s)) return true;
-      if (/(\d+)\s*(?:giây|secs?|seconds?|s|phút|mins?|minutes?|m)\b/i.test(s)) return true;
-      const hm = s.match(/(\d+)\s*(?:giờ|tiếng|hrs?|hours?|h)(?![a-z\u00C0-\u1EF9])/i);
+      if (/^(?:vừa xong|just now|hôm nay|today)(?:$|\s|,|·)/i.test(s)) return true;
+      if (/^\d{1,2}:\d{2}$/.test(s)) return true;
+      if (/^(?:hôm qua|yesterday)(?:$|\s|,|·)/i.test(s)) return false;
+      if (/(?<![a-z\u00C0-\u1EF9\d])\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2}(?![a-z\u00C0-\u1EF9\d])/i.test(s)) return false;
+      if (/^(?:t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)(?:$|\s|,|·)/i.test(s)) return false;
+      if (/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:ngày|days?|d|tuần|weeks?|wks?|w|tháng|months?|mos?|mo|năm|years?|yrs?|y)(?![a-z\u00C0-\u1EF9\d])/i.test(s)) return false;
+      if (/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:giây|secs?|seconds?|s|phút|mins?|minutes?|m)(?![a-z\u00C0-\u1EF9\d])/i.test(s)) return true;
+      const hm = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:giờ|tiếng|hrs?|hours?|h)(?![a-z\u00C0-\u1EF9\d])/i);
       if (hm) return Number(hm[1]) <= 24;
-      if (/(\d+)\s*(?:ngày|days?|d|tuần|weeks?|wks?|w|tháng|months?|mos?|mo|năm|years?|yrs?|y)\b/i.test(s)) return false;
-      if (/^(?:hôm qua|yesterday|t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|mon|tue|wed|thu|fri|sat|sun)$/i.test(s)) return false;
-      if (/\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2}/.test(s)) return false;
       return true;
     };
     const foldTxt = s => String(s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').replace(/\s+/g, ' ').trim();
@@ -3624,8 +3650,7 @@ async function extractFbNotificationsDomScript(accountName = '', accountType = '
         const mSender = fullText.match(/^([^.,\n]{2,50}?)\s+(?:đã\s+(?:bình luận|trả lời|nhắc|nhắn)|commented|replied|mentioned|sent)/i);
         senderName = mSender ? mSender[1].trim() : 'Khách hàng Facebook';
       }
-      const timeMatch = fullText.match(TIME_RE);
-      const timeLabel = timeMatch ? timeMatch[0] : '';
+      const timeLabel = extractRowTimeLabel(row, fullText);
       if (timeLabel && !isWithin24hDom(timeLabel)) continue;
 
       let commentId = '';

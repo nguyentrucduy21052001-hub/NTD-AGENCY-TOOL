@@ -213,17 +213,14 @@ export function parseNotificationTimeLabelAgeMs(timeLabel = '', now = Date.now()
   if (!s) return null;
 
   if (/^(?:vừa xong|vua xong|just now|now|vừa kiểm tra|vua kiem tra)$/i.test(s)) return 0;
-  if (/^(?:hôm nay|hom nay|today)$/i.test(s)) return 60 * 1000;
-  if (/^(?:hôm qua|hom qua|yesterday)$/i.test(s)) return 25 * 60 * 60 * 1000;
+  if (/^(?:hôm nay|hom nay|today)(?:$|\s|,|·)/i.test(s)) return 60 * 1000;
+  if (/^(?:hôm qua|hom qua|yesterday)(?:$|\s|,|·)/i.test(s)) return 25 * 60 * 60 * 1000;
 
   // Bare clock HH:MM (today on Facebook Messenger)
   if (/^\d{1,2}:\d{2}$/.test(s)) return 60 * 1000;
 
-  // Weekdays or explicit calendar dates (DD tháng MM, DD/MM) must run BEFORE "N tháng" duration matching!
-  if (/^(?:t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|tu|năm|nam|sáu|sau|bảy|bay|[2-7])|chủ nhật|chu nhat|mon|tue|wed|thu|fri|sat|sun)$/i.test(s)) {
-    return 48 * 60 * 60 * 1000;
-  }
-  const calM = s.match(/(\d{1,2})\s*(?:tháng|thang|thg|\/|-)\s*(\d{1,2})(?:\s*(?:năm|nam|\/|-|,)\s*(\d{2,4}))?/i);
+  // Explicit calendar dates (DD tháng MM, DD/MM) must run BEFORE weekday & "N tháng" duration matching!
+  const calM = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d{1,2})\s*(?:tháng|thang|thg|\/|-)\s*(\d{1,2})(?:\s*(?:năm|nam|\/|-|,)\s*(\d{2,4}))?(?![a-z\u00C0-\u1EF9\d])/i);
   if (calM) {
     const day = Number(calM[1]);
     const month = Number(calM[2]);
@@ -240,43 +237,103 @@ export function parseNotificationTimeLabelAgeMs(timeLabel = '', now = Date.now()
     return 48 * 60 * 60 * 1000;
   }
 
-  const secM = s.match(/(\d+)\s*(?:giây|giay|secs?|seconds?|s)\b/i);
+  // Weekdays (bao gồm cả "Thứ 7 lúc 14:20", "Thứ bảy", "Saturday at 2 PM")
+  if (/^(?:t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|tu|năm|nam|sáu|sau|bảy|bay|[2-7])|chủ nhật|chu nhat|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)(?:$|\s|,|·)/i.test(s)) {
+    return 48 * 60 * 60 * 1000;
+  }
+
+  const secM = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:giây|giay|secs?|seconds?|s)(?![a-z\u00C0-\u1EF9\d])/i);
   if (secM) return Number(secM[1]) * 1000;
 
-  const minM = s.match(/(\d+)\s*(?:phút|phut|mins?|minutes?|m)\b/i);
+  const minM = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:phút|phut|mins?|minutes?|m)(?![a-z\u00C0-\u1EF9\d])/i);
   if (minM) return Number(minM[1]) * 60 * 1000;
 
-  const hrM = s.match(/(\d+)\s*(?:giờ|gio|tiếng|tieng|hrs?|hours?|h)(?![a-z\u00C0-\u1EF9])/i);
+  const hrM = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:giờ|gio|tiếng|tieng|hrs?|hours?|h)(?![a-z\u00C0-\u1EF9\d])/i);
   if (hrM) return Number(hrM[1]) * 60 * 60 * 1000;
 
-  const dayM = s.match(/(\d+)\s*(?:ngày|ngay|days?|d)\b/i);
+  const dayM = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:ngày|ngay|days?|d)(?![a-z\u00C0-\u1EF9\d])/i);
   if (dayM) return Number(dayM[1]) * 24 * 60 * 60 * 1000;
 
-  const weekM = s.match(/(\d+)\s*(?:tuần|tuan|weeks?|wks?|w)\b/i);
+  const weekM = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:tuần|tuan|weeks?|wks?|w)(?![a-z\u00C0-\u1EF9\d])/i);
   if (weekM) return Number(weekM[1]) * 7 * 24 * 60 * 60 * 1000;
 
-  const monthM = s.match(/(\d+)\s*(?:tháng|thang|months?|mos?|mo)\b/i);
+  const monthM = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:tháng|thang|months?|mos?|mo)(?![a-z\u00C0-\u1EF9\d])/i);
   if (monthM) return Number(monthM[1]) * 30 * 24 * 60 * 60 * 1000;
 
-  const yearM = s.match(/(\d+)\s*(?:năm|nam|years?|yrs?|y)\b/i);
+  const yearM = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:năm|nam|years?|yrs?|y)(?![a-z\u00C0-\u1EF9\d])/i);
   if (yearM) return Number(yearM[1]) * 365 * 24 * 60 * 60 * 1000;
 
   return null;
 }
 
+/**
+ * Suy ra thời điểm phát sinh sự kiện thực tế (`eventAt` ms) của một thông báo:
+ * - Ưu tiên `item.eventAt` nếu đã tính sẵn lúc quét.
+ * - Với dữ liệu cũ chỉ lưu `timeLabel` tĩnh (VD "1 giờ") + `createdAt` (lúc quét hồi Thứ 7 tuần trước):
+ *   tính ngược `createdAt - parseNotificationTimeLabelAgeMs(timeLabel, createdAt)` để tuổi thật luôn cộng dồn theo thời gian thực,
+ *   KHÔNG bị đánh lừa bởi `updatedAt` (khi bấm Đã xử lý) hay `timeLabel` tĩnh đóng băng.
+ */
+export function resolveNotificationEventTimestamp(item = {}, now = Date.now()) {
+  if (!item || typeof item !== 'object') return 0;
+  const explicitEventAt = Number(item.eventAt || 0);
+  if (Number.isFinite(explicitEventAt) && explicitEventAt > 0) {
+    return explicitEventAt;
+  }
+  const rawLabel = String(item.timeLabel || '').trim();
+  const createdTs = Number(item.createdAt || 0);
+  const updatedTs = Number(item.updatedAt || 0);
+  const capturedAt = createdTs > 0 ? createdTs : now;
+  const labelAgeMs = parseNotificationTimeLabelAgeMs(rawLabel, capturedAt);
+  if (labelAgeMs !== null) {
+    return Math.max(0, capturedAt - labelAgeMs);
+  }
+  if (createdTs > 0 && updatedTs > 0) return Math.min(createdTs, updatedTs);
+  if (createdTs > 0) return createdTs;
+  if (updatedTs > 0) return updatedTs;
+  return 0;
+}
+
+export function formatNotificationRelativeTime(itemOrTs, now = Date.now(), legacyTimeLabel = '') {
+  const isObj = itemOrTs && typeof itemOrTs === 'object';
+  const eventTs = isObj
+    ? resolveNotificationEventTimestamp(itemOrTs, now)
+    : (Number(itemOrTs) || 0);
+  if (eventTs > 0) {
+    const diffMs = Math.max(0, now - eventTs);
+    const diffMin = Math.floor(diffMs / 60000);
+    if (diffMin < 1) return 'Vừa xong';
+    if (diffMin < 60) return `${diffMin} phút trước`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr} giờ trước`;
+    const diffDays = Math.floor(diffHr / 24);
+    const dateStr = new Date(eventTs).toLocaleString('vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+    if (diffDays === 1) return `Hôm qua · ${dateStr}`;
+    if (diffDays < 7) return `${diffDays} ngày trước · ${dateStr}`;
+    return dateStr;
+  }
+  const fallbackLabel = String(isObj ? (itemOrTs.timeLabel || '') : legacyTimeLabel).trim();
+  return fallbackLabel || '--';
+}
+
 export function isNotificationWithinLast24Hours(item = {}, now = Date.now(), maxAgeMs = NOTIFICATION_MAX_AGE_MS) {
   if (!item || typeof item !== 'object') return false;
   const rawLabel = String(item.timeLabel || '').trim();
-  const labelAgeMs = parseNotificationTimeLabelAgeMs(rawLabel, now);
+  const capturedAt = Number(item.createdAt || 0) > 0 ? Number(item.createdAt) : now;
+  const labelAgeMs = parseNotificationTimeLabelAgeMs(rawLabel, capturedAt);
   if (labelAgeMs !== null) {
     if (labelAgeMs >= maxAgeMs && /^(?:\d+\s*(?:ngày|ngay|d|tuần|tuan|w|tháng|thang|mo|năm|nam|y)|hôm qua|hom qua|yesterday)/i.test(rawLabel)) {
       return false;
     }
-    return labelAgeMs <= maxAgeMs;
+    if (labelAgeMs > maxAgeMs) return false;
   }
-  const ts = Number(item.updatedAt || item.createdAt || 0);
-  if (ts > 0) {
-    return Math.max(0, now - ts) <= maxAgeMs;
+  const eventTs = resolveNotificationEventTimestamp(item, now);
+  if (eventTs > 0) {
+    return Math.max(0, now - eventTs) <= maxAgeMs;
   }
   return false;
 }
@@ -284,12 +341,13 @@ export function isNotificationWithinLast24Hours(item = {}, now = Date.now(), max
 export function isNotificationOlderThanRetention(item = {}, now = Date.now(), retentionMs = NOTIFICATION_AUTO_DELETE_AGE_MS) {
   if (!item || typeof item !== 'object' || item.deleted) return false;
   const rawLabel = String(item.timeLabel || '').trim();
-  const labelAgeMs = parseNotificationTimeLabelAgeMs(rawLabel, now);
+  const capturedAt = Number(item.createdAt || 0) > 0 ? Number(item.createdAt) : now;
+  const labelAgeMs = parseNotificationTimeLabelAgeMs(rawLabel, capturedAt);
   if (labelAgeMs !== null && labelAgeMs > retentionMs) {
     return true;
   }
-  const ts = Number(item.updatedAt || item.createdAt || 0);
-  if (ts > 0 && (now - ts) > retentionMs) {
+  const eventTs = resolveNotificationEventTimestamp(item, now);
+  if (eventTs > 0 && (now - eventTs) > retentionMs) {
     return true;
   }
   return false;
@@ -381,6 +439,18 @@ export function normalizeNotificationItem(raw = {}, now = Date.now()) {
     ? raw.phones
     : (type === 'pin' ? [] : extractPhonesFromText(`${raw.senderName || ''} ${snippet}`));
 
+  const cleanTimeLabel = String(raw.timeLabel || '').trim().slice(0, 60);
+  const createdAtVal = Number(raw.createdAt) || now;
+  const updatedAtVal = Number(raw.updatedAt) || now;
+  const explicitEventAt = Number(raw.eventAt || 0);
+  const computedEventAt = (Number.isFinite(explicitEventAt) && explicitEventAt > 0)
+    ? explicitEventAt
+    : (() => {
+        const labelAgeMs = parseNotificationTimeLabelAgeMs(cleanTimeLabel, createdAtVal);
+        if (labelAgeMs !== null) return Math.max(0, createdAtVal - labelAgeMs);
+        return Number(raw.createdAt) || Number(raw.updatedAt) || now;
+      })();
+
   const item = {
     id: String(raw.id || '').trim() || buildNotificationKey({ ...raw, type, targetUrl, postUrl, snippet }),
     ownerUsername: normalizeNotificationOwner(raw.ownerUsername),
@@ -397,14 +467,15 @@ export function normalizeNotificationItem(raw = {}, now = Date.now()) {
     ownPostVerified: Boolean(raw.ownPostVerified),
     targetUrl: targetUrl || postUrl || ((type === 'message' || type === 'pin') ? 'https://www.facebook.com/messages/' : 'https://www.facebook.com/notifications/'),
     postUrl,
-    timeLabel: String(raw.timeLabel || '').trim().slice(0, 60),
+    timeLabel: cleanTimeLabel,
+    eventAt: computedEventAt,
     phones,
     hasPhone: phones.length > 0,
     status: raw.status === 'handled' ? 'handled' : 'unread',
     deleted: Boolean(raw.deleted),
     deletedAt: raw.deleted ? (Number(raw.deletedAt) || now) : null,
-    createdAt: Number(raw.createdAt) || now,
-    updatedAt: Number(raw.updatedAt) || now,
+    createdAt: createdAtVal,
+    updatedAt: updatedAtVal,
     zaloNotifiedAt: raw.zaloNotifiedAt ? Number(raw.zaloNotifiedAt) : null
   };
   return item;
@@ -714,6 +785,7 @@ export function mergeFacebookNotifications(existingList = [], incomingList = [],
         targetUrl: item.targetUrl || prev.targetUrl,
         postUrl: item.postUrl || prev.postUrl,
         timeLabel: item.timeLabel || prev.timeLabel,
+        eventAt: (prev.eventAt > 0 && item.eventAt > 0) ? Math.min(prev.eventAt, item.eventAt) : (prev.eventAt || item.eventAt || Math.min(prev.createdAt, item.createdAt)),
         phones: nextPhones,
         hasPhone: nextPhones.length > 0,
         status: prev.status === 'handled' ? 'handled' : item.status,

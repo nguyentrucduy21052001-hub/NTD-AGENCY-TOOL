@@ -24,9 +24,11 @@ import {
   extractGroupNameFromNotifText,
   isNotificationRelevantToOwnPosts,
   isNotificationWithinLast24Hours,
+  resolveNotificationEventTimestamp,
+  formatNotificationRelativeTime,
   dedupeDailyNotifications,
   pruneExpiredNotifications
-} from './fb_notifications_helper.js?v=20261218_1635';
+} from './fb_notifications_helper.js?v=20261221_1425';
 
 const $ = id => document.getElementById(id);
 
@@ -119,15 +121,8 @@ function showToast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
 }
 
-function formatTimeAgo(ts, timeLabel = '') {
-  if (timeLabel) return timeLabel;
-  if (!ts) return '--';
-  const diffMin = Math.floor((Date.now() - Number(ts)) / 60000);
-  if (diffMin < 1) return 'Vừa xong';
-  if (diffMin < 60) return `${diffMin} phút trước`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr} giờ trước`;
-  return new Date(Number(ts)).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+function formatTimeAgo(itemOrTs, timeLabel = '') {
+  return formatNotificationRelativeTime(itemOrTs, Date.now(), timeLabel);
 }
 
 async function sendExtCommand(message) {
@@ -511,7 +506,7 @@ function renderList() {
           <div class="nf-snippet">${escapeHtml(displaySnippet)}</div>
           ${postContextHtml}
           <div class="nf-meta-line">
-            <span>🕒 ${escapeHtml(formatTimeAgo(item.updatedAt || item.createdAt, item.timeLabel))}</span>
+            <span>🕒 ${escapeHtml(formatTimeAgo(item))}</span>
             ${item.targetUrl ? `<span style="opacity:0.8">${escapeHtml(item.targetUrl.slice(0, 75))}${item.targetUrl.length > 75 ? '...' : ''}</span>` : ''}
           </div>
         </div>
