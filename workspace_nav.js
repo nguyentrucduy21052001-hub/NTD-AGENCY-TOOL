@@ -15,10 +15,10 @@ export const WORKSPACES = [
   {
     id: 'zalo',
     label: 'Zalo',
-    description: 'Quản lý tài khoản & Sim Trắng',
+    description: 'Quản lý tài khoản, Sim Trắng & Thông báo Chotcare',
     sectionTitle: 'HỆ SINH THÁI ZALO',
     defaultPage: 'zalo.html',
-    itemKeys: ['zalo']
+    itemKeys: ['zalo', 'chotcare']
   },
   {
     id: 'data',
@@ -99,6 +99,7 @@ export function resolveActivePageKey(pathname = '') {
   if (path.includes('account')) return 'accounts';
   if (path.includes('map')) return 'maps';
   if (path.includes('contact')) return 'contacts';
+  if (path.includes('chotcare')) return 'chotcare';
   if (path.includes('zalo')) return 'zalo';
   if (path.includes('setting')) return 'settings';
   if (path.includes('manage')) return 'manage';

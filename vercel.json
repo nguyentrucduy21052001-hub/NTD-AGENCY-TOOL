@@ -15,6 +15,7 @@
     { "source": "/devices", "destination": "/devices.html" },
     { "source": "/warmup", "destination": "/warmup.html" },
     { "source": "/zalo", "destination": "/zalo.html" },
+    { "source": "/chotcare", "destination": "/chotcare.html" },
     { "source": "/settings", "destination": "/settings.html" }
   ]
 }

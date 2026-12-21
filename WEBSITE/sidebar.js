@@ -21,7 +21,7 @@ import {
   resolveWorkspaceForPage,
   resolveWorkspaceForRole,
   getVisibleNavItems
-} from './workspace_nav.js?v=20261218_1635';
+} from './workspace_nav.js?v=20261221_1110';
 
 // 0. Khởi tạo Chế độ Ban đêm / Ban ngày & Nút chuyển đổi góc trên bên phải NGAY TỨC THÌ
 applyTheme(getCurrentTheme());
@@ -109,6 +109,7 @@ if (!activeLicense) {
   const urlContacts = chrome.runtime?.getURL ? chrome.runtime.getURL('contacts.html') : 'contacts.html';
   const urlNotifications = chrome.runtime?.getURL ? chrome.runtime.getURL('notifications.html') : 'notifications.html';
   const urlZalo = chrome.runtime?.getURL ? chrome.runtime.getURL('zalo.html') : 'zalo.html';
+  const urlChotcare = chrome.runtime?.getURL ? chrome.runtime.getURL('chotcare.html') : 'chotcare.html';
   const urlSettings = chrome.runtime?.getURL ? chrome.runtime.getURL('settings.html') : 'settings.html';
   const urlManage = chrome.runtime?.getURL ? chrome.runtime.getURL('manage.html') : 'manage.html';
 
@@ -278,6 +279,20 @@ if (!activeLicense) {
           <span class="ntd-sb-item-title">Quản lý Zalo</span>
         </div>
         <span class="ntd-sb-item-badge" id="sbBadgeZalo" style="display:inline-flex;background:rgba(0,104,255,0.16);color:#3b82f6;border:1px solid rgba(59,130,246,0.35)">Hub</span>
+      </a>
+
+      <!-- [Zalo] Thông báo Chotcare (RIN CARE 0.3.1) -->
+      <a href="${urlChotcare}" data-page="chotcare.html" data-nav-key="chotcare" data-workspace="zalo" class="ntd-sb-item ${activeKey === 'chotcare' ? 'active' : ''} ${isItemVisible('chotcare') ? '' : 'ntd-sb-hidden'}" id="sbItemChotcare" data-tooltip="Thông báo Chotcare (Tự quét tin chưa đọc)" ${isItemVisible('chotcare') ? '' : 'hidden'} style="display:${isItemVisible('chotcare') ? 'flex' : 'none'}">
+        <div class="ntd-sb-item-icon" style="color:#f97316">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+          </svg>
+        </div>
+        <div class="ntd-sb-item-content">
+          <span class="ntd-sb-item-title">Thông báo Chotcare</span>
+        </div>
+        <span class="ntd-sb-item-badge" id="sbBadgeChotcare" style="display:none"></span>
       </a>
 
       <!-- [Data] Quét data -->
@@ -801,6 +816,8 @@ if (!activeLicense) {
         'isGroupScanning',
         'fbNotifications',
         'fbNotificationsOwner',
+        'chotcareEnabled',
+        'chotcareAlerts',
         'license'
       ]);
 
@@ -896,6 +913,31 @@ if (!activeLicense) {
           } else {
             badgeGroups.style.display = 'none';
           }
+        }
+      }
+
+      // Badge Thông báo Chotcare
+      const badgeChotcare = document.getElementById('sbBadgeChotcare');
+      if (badgeChotcare) {
+        const unreadCc = Array.isArray(data.chotcareAlerts)
+          ? data.chotcareAlerts.filter(a => a && !a.handled).length
+          : 0;
+        if (data.chotcareEnabled) {
+          badgeChotcare.innerHTML = `<span class="ntd-sb-pulse-dot" style="margin-right:2px"></span>${unreadCc > 0 ? unreadCc : 'ON'}`;
+          badgeChotcare.title = unreadCc > 0
+            ? `Đang quét Chotcare · ${unreadCc} thông báo chưa xem`
+            : 'Đang tự động quét thông báo Chotcare';
+          badgeChotcare.style.display = 'inline-flex';
+          badgeChotcare.style.background = 'rgba(16, 185, 129, 0.2)';
+          badgeChotcare.style.color = '#34d399';
+        } else if (unreadCc > 0) {
+          badgeChotcare.textContent = unreadCc > 99 ? '99+' : String(unreadCc);
+          badgeChotcare.title = `${unreadCc} thông báo Chotcare chưa xem`;
+          badgeChotcare.style.display = 'inline-flex';
+          badgeChotcare.style.background = '#ea580c';
+          badgeChotcare.style.color = '#fff';
+        } else {
+          badgeChotcare.style.display = 'none';
         }
       }
 

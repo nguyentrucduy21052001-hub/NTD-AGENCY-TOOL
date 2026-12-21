@@ -1,5 +1,5 @@
 import { checkCurrentLicense } from './license.js?v=20261218_1635';
-import { normalizeUserRole, canRoleAccessPage } from './workspace_nav.js?v=20261218_1635';
+import { normalizeUserRole, canRoleAccessPage } from './workspace_nav.js?v=20261221_1110';
 import { downloadXlsx } from './maps_export.js';
 import {
   clearDeadZaloConflict,
@@ -290,6 +290,9 @@ function renderTopHeader() {
             📊 Dashboard quản lý
           </button>
         ` : ''}
+        <button type="button" class="zalo-tab-btn" id="btnOpenChotcareNotify" style="border-color:rgba(249,115,22,0.45);color:#fb923c" title="Mở trang Thông báo Chotcare (tự động quét tin chưa đọc)">
+          🔔 Thông báo Chotcare
+        </button>
       </div>
     </div>
   `;
@@ -1392,6 +1395,11 @@ function bindEvents() {
     await resetZaloDemoData(state.actor, state.isAdmin);
     showToast('Đã reset lại dữ liệu Demo ban đầu.');
     await refreshData();
+  });
+
+  root.querySelector('#btnOpenChotcareNotify')?.addEventListener('click', () => {
+    const url = chrome.runtime?.getURL ? chrome.runtime.getURL('chotcare.html') : 'chotcare.html';
+    window.location.href = url;
   });
 
   root.querySelectorAll('[data-tab]').forEach(btn => {

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070b14">
+  <title>Thông báo Chotcare – NTD Agency</title>
+  <script src="web_adapter.js?v=20261221_1110"></script>
+  <script src="theme_init.js?v=20261221_1110"></script>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="sidebar.css?v=20261217_1725">
+  <link rel="stylesheet" href="chotcare.css?v=20261221_1110">
+</head>
+<body class="chotcare-page ntd-dark-theme">
+  <main class="cc-main">
+    <!-- Header -->
+    <div class="cc-topbar">
+      <div class="cc-brand">
+        <div class="cc-brand-icon">🔔</div>
+        <div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+            <h1>Thông báo Chotcare</h1>
+            <span class="cc-status-pill" id="ccStatusPill">⏸️ Đang tắt</span>
+            <span class="cc-status-pill" style="color:#fb923c;border-color:rgba(249,115,22,0.4);background:rgba(234,88,12,0.12)">RIN CARE 0.3.1</span>
+          </div>
+          <p class="cc-brand-sub">Tự động chuyển nick trên Chốt Care, lọc hội thoại Chưa đọc ổn định và gửi cảnh báo về Zalo Bot</p>
+        </div>
+      </div>
+
+      <div class="cc-top-actions">
+        <a href="zalo.html" class="cc-btn" id="ccBackZaloBtn">← Quản lý Zalo</a>
+        <button type="button" class="cc-btn orange" id="ccOpenLoginTopBtn">🔑 Đăng nhập Chốt Care</button>
+      </div>
+    </div>
+
+    <!-- Main 2-column controls -->
+    <div class="cc-grid">
+      <!-- Left: 2-Step Workflow & Live Scanner Control -->
+      <section class="cc-card">
+        <h2>
+          <span>🚀 Quy trình vận hành (2 bước)</span>
+          <span id="ccOutboxBadge" style="font-size:12px;color:var(--cc-muted);font-weight:700"></span>
+        </h2>
+
+        <div class="cc-steps">
+          <!-- Step 1 -->
+          <div class="cc-step-box">
+            <div class="cc-step-head">
+              <span class="cc-step-badge">Bước 1 · Đăng nhập Chốt Care</span>
+            </div>
+            <p class="cc-step-desc">
+              Mở trang đăng nhập <b>care.chotnhanh.vn/login</b> trên Chrome và đăng nhập tài khoản Chốt Care của bạn (chỉ cần đăng nhập 1 lần nếu trình duyệt giữ phiên).
+            </p>
+            <div class="cc-btn-row">
+              <button type="button" class="cc-btn orange" id="ccOpenLoginBtn">🔑 Mở trang đăng nhập Chốt Care</button>
+              <button type="button" class="cc-btn" id="ccOpenWorkTabBtn">💬 Mở tab làm việc (Homechat)</button>
+            </div>
+          </div>
+
+          <!-- Step 2 -->
+          <div class="cc-step-box">
+            <div class="cc-step-head">
+              <span class="cc-step-badge">Bước 2 · Bật quét tự động bằng Extension NTD Agency</span>
+            </div>
+
+            <div class="cc-switch-row">
+              <div>
+                <strong id="ccModeLabel" style="font-size:14.5px">Đang tắt tự quét</strong>
+                <div style="font-size:12px;color:var(--cc-muted);margin-top:2px">
+                  Tự chuyển nick · Đặt lại Tất cả → Chưa đọc · Ưu tiên nick có dấu đỏ mới
+                </div>
+              </div>
+              <label class="cc-switch" title="Bật hoặc tắt quét Chốt Care">
+                <input type="checkbox" id="ccEnabledToggle" role="switch" aria-label="Bật hoặc tắt quét Chốt Care">
+                <span class="cc-slider"></span>
+              </label>
+            </div>
+
+            <div class="cc-live-status" id="ccLiveStatusText" role="status">Chưa bật tự quét. Hãy hoàn tất Bước 1 rồi gạt Bật để bắt đầu.</div>
+
+            <div class="cc-btn-row">
+              <button type="button" class="cc-btn success" id="ccStartBtn">▶️ Bật quét Chốt Care</button>
+              <button type="button" class="cc-btn danger" id="ccStopBtn">⏹️ Dừng quét</button>
+              <button type="button" class="cc-btn" id="ccOpenMonitorBtn">👁️ Xem tab đang quét</button>
+            </div>
+
+            <p class="cc-note">
+              💡 Khi bật, Extension mở <b>1 tab quét chạy nền</b> (tự chuyển nick &amp; đọc mục Chưa đọc) và <b>1 tab làm việc</b> phía trước để bạn trả lời khách. Nếu bạn chạm chuột vào tab quét, tool tự nhường 15 giây rồi tiếp tục.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Zalo Bot Configuration -->
+      <section class="cc-card">
+        <h2>
+          <span>🤖 Cấu hình Zalo Bot báo tin</span>
+          <span id="ccBotSourceTag" style="font-size:11.5px;color:#34d399;font-weight:700"></span>
+        </h2>
+
+        <p class="cc-step-desc" style="margin-bottom:12px">
+          Nếu bạn đã kết nối Zalo Bot trong mục <b>Cài đặt</b> của NTD Agency, hệ thống sẽ tự động dùng chung. Hoặc nhập riêng Bot Token &amp; Chat ID cho Chotcare bên dưới.
+        </p>
+
+        <div class="cc-field">
+          <label for="ccBotToken">Zalo Bot Token (để trống nếu dùng chung Cài đặt)</label>
+          <input type="password" id="ccBotToken" class="cc-input" placeholder="Nhập Bot Token..." autocomplete="off">
+        </div>
+
+        <div class="cc-field">
+          <label for="ccChatId">Chat ID người nhận</label>
+          <input type="text" id="ccChatId" class="cc-input" placeholder="Nhập Chat ID hoặc bấm Tự động lấy Chat ID..." autocomplete="off">
+        </div>
+
+        <div class="cc-btn-row" style="margin-top:6px">
+          <button type="button" class="cc-btn primary" id="ccSaveBotBtn">💾 Lưu cấu hình</button>
+          <button type="button" class="cc-btn" id="ccAutoPairBtn">🔗 Tự động lấy Chat ID</button>
+          <button type="button" class="cc-btn" id="ccTestBotBtn">📨 Gửi thông báo thử</button>
+        </div>
+
+        <!-- Inline Auto-Pair Panel (tích hợp setup.html/setup.js từ RIN-CARE) -->
+        <div class="cc-pair-box" id="ccPairPanel" hidden>
+          <div style="font-size:13px;font-weight:800;margin-bottom:4px">📲 Ghép Chat ID tự động (tối đa 2 phút)</div>
+          <div style="font-size:12px;color:var(--cc-muted)">
+            Mở cuộc trò chuyện với Bot trên Zalo cá nhân muốn nhận thông báo và gửi chính xác mã sau:
+          </div>
+          <div><code class="cc-pair-code" id="ccPairCode">RIN-XXXXXXXX</code></div>
+          <div id="ccPairStatus" style="font-size:12.5px;margin:6px 0;white-space:pre-wrap">Đang chờ bạn gửi mã...</div>
+          <div class="cc-btn-row">
+            <button type="button" class="cc-btn" id="ccCopyPairCodeBtn">📋 Copy mã</button>
+            <button type="button" class="cc-btn danger" id="ccStopPairBtn">⏹️ Dừng chờ</button>
+          </div>
+        </div>
+
+        <p class="cc-note" style="margin-top:12px">
+          ℹ️ Chốt Care lọc danh sách <b>Chưa đọc</b> đã tải trên trang (không tự mở tin nhắn và không tự đánh dấu đã đọc của khách).
+        </p>
+      </section>
+    </div>
+
+    <!-- Bottom: Unread Alerts & Send Logs -->
+    <section class="cc-card">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px">
+        <div class="cc-tabs" style="margin-bottom:0">
+          <button type="button" class="cc-tab-btn active" id="ccTabAlerts" data-cc-tab="alerts">
+            💬 Hội thoại chưa đọc (<span id="ccAlertsCount">0</span>)
+          </button>
+          <button type="button" class="cc-tab-btn" id="ccTabLogs" data-cc-tab="logs">
+            📋 Nhật ký gửi Zalo (<span id="ccLogsCount">0</span>)
+          </button>
+        </div>
+        <div class="cc-btn-row">
+          <button type="button" class="cc-btn" id="ccRefreshBtn">🔄 Làm mới</button>
+          <button type="button" class="cc-btn danger" id="ccClearLogsBtn">🧹 Xóa danh sách &amp; nhật ký</button>
+        </div>
+      </div>
+
+      <div id="ccAlertsPane">
+        <div class="cc-alerts-list" id="ccAlertsList">
+          <div class="cc-empty">Chưa có thông báo Chotcare nào. Bật quét ở Bước 2 để tự động theo dõi hội thoại chưa đọc.</div>
+        </div>
+      </div>
+
+      <div id="ccLogsPane" hidden>
+        <div class="cc-logs-list" id="ccLogsList">
+          <div class="cc-empty">Chưa có nhật ký gửi Zalo Bot nào.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="cc-toast" id="ccToast"></div>
+
+  <script type="module" src="chotcare.js?v=20261221_1110"></script>
+  <script type="module" src="sidebar.js?v=20261221_1110"></script>
+</body>
+</html>

@@ -2336,3 +2336,103 @@ test('FB_NOTIFY_SCAN_START closes each account tab before opening the next accou
     chrome.tabs.get = origGet;
   }
 });
+
+test('Chotcare scanner lifecycle: login, launch monitor+work tabs, strict monitorTabId context, report dedup & Zalo Bot send, stop', async () => {
+  resetMockState();
+  const origCreate = chrome.tabs.create;
+  const origGet = chrome.tabs.get;
+  const origFetch = globalThis.fetch;
+  const createdTabs = new Map();
+  const zaloSentTexts = [];
+
+  chrome.tabs.create = async (props = {}) => {
+    const t = await origCreate(props);
+    createdTabs.set(t.id, { ...t, url: props.url || t.url });
+    return createdTabs.get(t.id);
+  };
+  chrome.tabs.get = async (id) => createdTabs.get(id) || { id, status: 'complete', url: 'https://facebook.com/groups/a' };
+  globalThis.fetch = async (url, opts) => {
+    if (String(url).includes('bot-api.zaloplatforms.com') && String(url).includes('/sendMessage')) {
+      const body = JSON.parse(opts.body);
+      zaloSentTexts.push(body.text);
+      return { ok: true, status: 200, async json() { return { ok: true, result: { message_id: 'm1' } }; } };
+    }
+    return origFetch(url, opts);
+  };
+
+  try {
+    // Bước 1: Mở trang đăng nhập care.chotnhanh.vn/login
+    const loginRes = await send('CHOTCARE_OPEN_LOGIN');
+    assert.equal(loginRes.ok, true);
+    assert.equal(createdTabs.get(loginRes.tabId)?.url, 'https://care.chotnhanh.vn/login');
+
+    // Lưu cấu hình Bot riêng và bật quét (Bước 2)
+    await send('CHOTCARE_SAVE_CONFIG', { token: 'bot_tok_123', chatId: 'chat_999' });
+    const launchRes = await send('CHOTCARE_LAUNCH');
+    assert.equal(launchRes.ok, true);
+
+    const st1 = await send('CHOTCARE_GET_STATE');
+    assert.equal(st1.ok, true);
+    assert.equal(st1.enabled, true);
+    assert.ok(st1.monitorTabId);
+    assert.ok(st1.workTabId);
+    assert.notEqual(st1.monitorTabId, st1.workTabId);
+    assert.ok(alarms.has('chotcare-watchdog'));
+
+    // Kiểm tra CHOTCARE_SCAN_CONTEXT: chỉ monitorTabId trả active=true
+    const ctxMonitor = await send('CHOTCARE_SCAN_CONTEXT', {}, { id: 'test', tab: { id: st1.monitorTabId } });
+    assert.equal(ctxMonitor.active, true);
+    const ctxWork = await send('CHOTCARE_SCAN_CONTEXT', {}, { id: 'test', tab: { id: st1.workTabId } });
+    assert.equal(ctxWork.active, false);
+
+    // Gửi báo cáo hội thoại chưa đọc từ monitorTabId -> lưu alert + gửi Zalo Bot + chống trùng ID
+    const rep1 = await send('CHOTCARE_SCAN_REPORT', {
+      id: 'sess1:1',
+      accountName: 'Zalo Sale 01',
+      count: 2,
+      label: 'Kiểm tra ban đầu',
+      items: [
+        { id: 'f1', name: 'Anh Nam', preview: 'Cho anh giá gói wifi' },
+        { id: 'f2', name: 'Chị Lan', preview: 'Lắp đặt hôm nay được không?' }
+      ],
+      text: 'RIN CARE — Kiểm tra ban đầu\nNick: Zalo Sale 01\nCó ít nhất 2 hội thoại chưa đọc'
+    }, { id: 'test', tab: { id: st1.monitorTabId } });
+    assert.equal(rep1.ok, true);
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(zaloSentTexts.length, 1);
+
+    // Gửi trùng ID -> không gửi lại Zalo Bot và không tạo thêm alert trùng
+    const repDup = await send('CHOTCARE_SCAN_REPORT', {
+      id: 'sess1:1',
+      accountName: 'Zalo Sale 01',
+      count: 2,
+      text: 'Duplicate'
+    }, { id: 'test', tab: { id: st1.monitorTabId } });
+    assert.equal(repDup.ok, true);
+    assert.equal(zaloSentTexts.length, 1);
+
+    const st2 = await send('CHOTCARE_GET_STATE');
+    assert.equal(st2.alerts.length, 1);
+    assert.equal(st2.alerts[0].accountName, 'Zalo Sale 01');
+    assert.equal(st2.alerts[0].items.length, 2);
+    assert.equal(st2.logs.length, 1);
+    assert.equal(st2.logs[0].status, 'Đã gửi');
+
+    // Đánh dấu đã xem và dừng quét
+    await send('CHOTCARE_TOGGLE_ALERT_HANDLED', { id: 'sess1:1' });
+    const stopRes = await send('CHOTCARE_STOP');
+    assert.equal(stopRes.ok, true);
+    const st3 = await send('CHOTCARE_GET_STATE');
+    assert.equal(st3.enabled, false);
+    assert.equal(st3.alerts[0].handled, true);
+
+    await send('CHOTCARE_CLEAR_LOGS');
+    const st4 = await send('CHOTCARE_GET_STATE');
+    assert.equal(st4.alerts.length, 0);
+    assert.equal(st4.logs.length, 0);
+  } finally {
+    chrome.tabs.create = origCreate;
+    chrome.tabs.get = origGet;
+    globalThis.fetch = origFetch;
+  }
+});

@@ -84,6 +84,15 @@
       ],
       "run_at": "document_start",
       "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://care.chotnhanh.vn/*"
+      ],
+      "js": [
+        "chotcare_content.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "web_accessible_resources": [
@@ -118,6 +127,10 @@
         "zalo.js",
         "zalo.css",
         "zalo_supabase.js",
+        "chotcare.html",
+        "chotcare.js",
+        "chotcare.css",
+        "chotcare_content.js",
         "accounts.html",
         "accounts.js",
         "fanpages.html",

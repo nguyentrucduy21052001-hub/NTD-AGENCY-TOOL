@@ -257,7 +257,7 @@
         if (typeof window !== 'undefined') {
           const requestId = 'req_' + Math.random().toString(36).slice(2);
           const isFastProbe = Boolean(message?.probe) && document.documentElement.dataset.ntdExtensionConnected !== 'true';
-          const isLongCommand = message?.type === 'DO_LOGIN' || message?.type === 'ACTIVATE_ACCOUNT_SESSION';
+          const isLongCommand = message?.type === 'DO_LOGIN' || message?.type === 'ACTIVATE_ACCOUNT_SESSION' || message?.type === 'CHOTCARE_PAIR_CHAT_ID';
           const isZaloBridgeCmd = message?.type === 'rinPair' || message?.type === 'rinTest' || message?.type === 'rinNotify';
           const timeoutMs = Number(message?.timeoutMs) || (isFastProbe ? 1500 : (isLongCommand ? 180000 : (isZaloBridgeCmd ? 25000 : 15000)));
           const timer = setTimeout(() => {
@@ -331,7 +331,7 @@
   // Nạp ngầm Background Worker vào Web Platform để xử lý toàn bộ tác vụ đăng bài, chiến dịch và quét số
   let _workerLoadPromise = null;
   try {
-    _workerLoadPromise = window.__NTD_SKIP_EMBEDDED_WORKER__ ? Promise.resolve(false) : import('./worker.js?v=20261221_0915')
+    _workerLoadPromise = window.__NTD_SKIP_EMBEDDED_WORKER__ ? Promise.resolve(false) : import('./worker.js?v=20261221_1110')
       .then(() => {
         console.log('✅ [NTD Agency] Background Worker đã nạp thành công vào Web Platform!');
         return true;
@@ -455,6 +455,18 @@
         'POST_COMMENT_STOP',
         'POST_COMMENT_GET_STATUS',
         'POST_COMMENT_CLEAR_LOGS',
+        'CHOTCARE_OPEN_LOGIN',
+        'CHOTCARE_OPEN_WORK',
+        'CHOTCARE_OPEN_MONITOR',
+        'CHOTCARE_LAUNCH',
+        'CHOTCARE_STOP',
+        'CHOTCARE_TEST_BOT',
+        'CHOTCARE_PAIR_CHAT_ID',
+        'CHOTCARE_PAIR_STOP',
+        'CHOTCARE_GET_STATE',
+        'CHOTCARE_SAVE_CONFIG',
+        'CHOTCARE_CLEAR_LOGS',
+        'CHOTCARE_TOGGLE_ALERT_HANDLED',
         'rinPair',
         'rinTest',
         'rinNotify',

@@ -27,6 +27,7 @@ test('resolveActivePageKey maps HTML routes cleanly', () => {
   assert.equal(resolveActivePageKey('/fanpages.html'), 'fanpages');
   assert.equal(resolveActivePageKey('/groups.html'), 'groups');
   assert.equal(resolveActivePageKey('/zalo.html'), 'zalo');
+  assert.equal(resolveActivePageKey('/chotcare.html'), 'chotcare');
   assert.equal(resolveActivePageKey('/maps.html'), 'maps');
   assert.equal(resolveActivePageKey('/contacts.html'), 'contacts');
   assert.equal(resolveActivePageKey('/settings.html'), 'settings');
@@ -39,6 +40,7 @@ test('resolveWorkspaceForPage binds module pages and preserves stored workspace 
   assert.equal(resolveWorkspaceForPage('comments', 'data'), 'facebook');
   assert.equal(resolveWorkspaceForPage('groups', 'data'), 'facebook');
   assert.equal(resolveWorkspaceForPage('zalo', 'facebook'), 'zalo');
+  assert.equal(resolveWorkspaceForPage('chotcare', 'facebook'), 'zalo');
   assert.equal(resolveWorkspaceForPage('maps', 'facebook'), 'data');
   assert.equal(resolveWorkspaceForPage('contacts', 'facebook'), 'data');
 
@@ -55,7 +57,7 @@ test('getVisibleNavItems filters per workspace and keeps manage visible to admin
   assert.deepEqual(fbAdmin.systemKeys, ['settings', 'manage']);
 
   const zaloAdmin = getVisibleNavItems('zalo', true);
-  assert.deepEqual(zaloAdmin.primaryKeys, ['zalo']);
+  assert.deepEqual(zaloAdmin.primaryKeys, ['zalo', 'chotcare']);
   assert.deepEqual(zaloAdmin.systemKeys, ['settings', 'manage']);
 
   const dataAdmin = getVisibleNavItems('data', true);
@@ -101,10 +103,11 @@ test('intern role (Thực tập sinh) exposes only allowed Facebook & Data items
   for (const allowed of ['panel', 'accounts', 'warmup', 'fanpages', 'groups', 'maps']) {
     assert.equal(canRoleAccessPage('intern', allowed), true, `Expected intern access to ${allowed}`);
   }
-  for (const blocked of ['comments', 'notifications', 'zalo', 'contacts', 'settings', 'devices', 'manage']) {
+  for (const blocked of ['comments', 'notifications', 'zalo', 'chotcare', 'contacts', 'settings', 'devices', 'manage']) {
     assert.equal(canRoleAccessPage('intern', blocked), false, `Expected intern blocked from ${blocked}`);
   }
   assert.equal(canRoleAccessPage('member', 'zalo'), true);
+  assert.equal(canRoleAccessPage('member', 'chotcare'), true);
   assert.equal(canRoleAccessPage('member', 'manage'), false);
   assert.equal(canRoleAccessPage('member', 'comments'), false);
   assert.equal(canRoleAccessPage('member', 'dashboard'), false);

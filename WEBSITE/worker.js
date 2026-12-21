@@ -7860,6 +7860,18 @@ chrome.tabs.onRemoved.addListener(id => {
   if (id === warmupCurrentTabId) {
     warmupCurrentTabId = null;
   }
+  serialChotcare(async () => {
+    const c = await chrome.storage.local.get(['chotcareMonitorTabId', 'chotcareWorkTabId', 'chotcareEnabled']).catch(() => ({}));
+    if (id === c?.chotcareMonitorTabId) {
+      await chrome.storage.local.set({
+        chotcareMonitorTabId: null,
+        chotcareScanStatus: c.chotcareEnabled ? 'Tab quét đã đóng; sẽ tự mở lại trong lần kiểm tra nền.' : 'Đã tắt.'
+      }).catch(() => {});
+    }
+    if (id === c?.chotcareWorkTabId) {
+      await chrome.storage.local.set({ chotcareWorkTabId: null }).catch(() => {});
+    }
+  }).catch(() => {});
 });
 
 function broadcastMapsMessage(msg) {
@@ -10343,8 +10355,233 @@ async function flagAccountNeedsRelogin(accountId, reason = '') {
   return updatedPrimary;
 }
 
+// ── Chotcare Unread Scanner & Zalo Bot Engine (tích hợp RIN-CARE 0.3.1) ──────
+const CHOTCARE_LOGIN_URL = 'https://care.chotnhanh.vn/login';
+const CHOTCARE_HOME_URL = 'https://care.chotnhanh.vn/homechat';
+const CHOTCARE_WATCHDOG_ALARM = 'chotcare-watchdog';
+let chotcareOps = Promise.resolve();
+let chotcarePairController = null;
+
+function serialChotcare(fn) {
+  const p = chotcareOps.catch(() => {}).then(fn);
+  chotcareOps = p;
+  return p;
+}
+
+async function appendChotcareLog(status, text) {
+  const { chotcareLogs = [] } = await chrome.storage.local.get('chotcareLogs').catch(() => ({}));
+  const next = [{ time: new Date().toLocaleString('vi-VN'), status, text: String(text || '').slice(0, 2000) }, ...(Array.isArray(chotcareLogs) ? chotcareLogs : [])].slice(0, 100);
+  await chrome.storage.local.set({ chotcareLogs: next }).catch(() => {});
+}
+
+async function resolveChotcareBotCredentials() {
+  const st = await chrome.storage.local.get(['chotcareToken', 'chotcareChatId', 'rinZalo']).catch(() => ({}));
+  const ownToken = String(st?.chotcareToken || '').trim();
+  const ownChat = String(st?.chotcareChatId || '').trim();
+  if (ownToken && ownChat) {
+    return { token: ownToken, chatId: ownChat, source: 'dedicated' };
+  }
+  const sharedToken = String(st?.rinZalo?.token || '').trim();
+  const sharedChat = String(st?.rinZalo?.chat || '').trim();
+  if (sharedToken && sharedChat) {
+    return { token: sharedToken, chatId: sharedChat, source: 'shared' };
+  }
+  return { token: ownToken || sharedToken || '', chatId: ownChat || sharedChat || '', source: 'none' };
+}
+
+async function validChotcareTab(id) {
+  try {
+    if (!Number.isInteger(id)) return null;
+    const t = await chrome.tabs.get(id);
+    return t?.url?.startsWith('https://care.chotnhanh.vn/') ? t : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function ensureChotcareTabs(focusWork = false) {
+  const c = await chrome.storage.local.get(['chotcareMonitorTabId', 'chotcareWorkTabId']).catch(() => ({}));
+  let monitor = await validChotcareTab(c.chotcareMonitorTabId);
+  let work = await validChotcareTab(c.chotcareWorkTabId);
+  if (!monitor) {
+    monitor = await chrome.tabs.create({ url: CHOTCARE_HOME_URL, active: false });
+    if (monitor?.id) await chrome.storage.local.set({ chotcareMonitorTabId: monitor.id }).catch(() => {});
+  }
+  if (monitor?.id) {
+    await chrome.tabs.update(monitor.id, { autoDiscardable: false }).catch(() => {});
+  }
+  if (focusWork) {
+    if (!work || (monitor && work.id === monitor.id)) {
+      work = await chrome.tabs.create({ url: CHOTCARE_HOME_URL, active: true });
+      if (work?.id) await chrome.storage.local.set({ chotcareWorkTabId: work.id }).catch(() => {});
+    } else if (work?.id) {
+      await chrome.tabs.update(work.id, { active: true }).catch(() => {});
+    }
+  }
+  if (monitor?.discarded && monitor?.id) {
+    await chrome.tabs.reload?.(monitor.id)?.catch?.(() => {});
+  }
+  return monitor;
+}
+
+async function sendChotcareZaloMessage(text) {
+  const { token, chatId } = await resolveChotcareBotCredentials();
+  if (!token || !chatId) throw new Error('Chưa nhập Bot Token và Chat ID (hoặc chưa cấu hình Zalo Bot trong Cài đặt).');
+  let r;
+  try {
+    r = await fetch('https://bot-api.zaloplatforms.com/bot' + encodeURIComponent(token) + '/sendMessage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text: String(text || '').slice(0, 2000) }),
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined
+    });
+  } catch (_) {
+    throw new Error('Không kết nối được Zalo hoặc hết thời gian chờ.');
+  }
+  let data;
+  try {
+    data = await r.json();
+  } catch (_) {
+    throw new Error('Zalo trả dữ liệu không hợp lệ.');
+  }
+  if (!r.ok || data?.ok !== true) {
+    throw new Error('Zalo từ chối (HTTP ' + r.status + '). Kiểm tra token, Chat ID và hạn mức bot.');
+  }
+}
+
+async function flushChotcareOutbox() {
+  const st = await chrome.storage.local.get(['chotcareEnabled', 'chotcareOutbox']).catch(() => ({}));
+  const outbox = Array.isArray(st?.chotcareOutbox) ? [...st.chotcareOutbox] : [];
+  if (!st?.chotcareEnabled || !outbox.length) return;
+  const creds = await resolveChotcareBotCredentials();
+  if (!creds.token || !creds.chatId) return;
+  const item = outbox[0];
+  if (item.nextTry && item.nextTry > Date.now()) return;
+  try {
+    await sendChotcareZaloMessage(item.text);
+    outbox.shift();
+    await chrome.storage.local.set({ chotcareOutbox: outbox, chotcareLastSend: Date.now() }).catch(() => {});
+    await appendChotcareLog('Đã gửi', item.text);
+  } catch (e) {
+    item.attempt = (item.attempt || 0) + 1;
+    item.nextTry = Date.now() + Math.min(300000, 30000 * item.attempt);
+    await chrome.storage.local.set({ chotcareOutbox: outbox }).catch(() => {});
+    await appendChotcareLog('Chờ gửi lại', e?.message || String(e));
+  }
+}
+
+async function pairChotcareZaloChatId(token, challengeCode) {
+  const cleanToken = String(token || '').trim();
+  const code = String(challengeCode || '').trim();
+  if (!cleanToken) throw new Error('Hãy nhập Bot Token trước.');
+  if (!code) throw new Error('Thiếu mã xác nhận.');
+
+  if (chotcarePairController) {
+    try { chotcarePairController.abort(); } catch (_) {}
+  }
+  chotcarePairController = new AbortController();
+  const signal = chotcarePairController.signal;
+  const deadline = Date.now() + 120000;
+
+  try {
+    while (Date.now() < deadline) {
+      if (signal.aborted) return { ok: false, error: 'Đã dừng chờ lấy Chat ID.' };
+      let r;
+      let data;
+      try {
+        const timeoutSec = Math.min(20, Math.max(1, Math.floor((deadline - Date.now()) / 1000)));
+        const fetchSignal = (typeof AbortSignal !== 'undefined' && AbortSignal.any && AbortSignal.timeout)
+          ? AbortSignal.any([signal, AbortSignal.timeout(25000)])
+          : signal;
+        r = await fetch('https://bot-api.zaloplatforms.com/bot' + encodeURIComponent(cleanToken) + '/getUpdates', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ timeout: timeoutSec }),
+          signal: fetchSignal
+        });
+        data = await r.json();
+      } catch (e) {
+        if (signal.aborted) return { ok: false, error: 'Đã dừng chờ lấy Chat ID.' };
+        if (e?.name === 'TimeoutError') continue;
+        throw new Error('Không kết nối được Zalo hoặc phản hồi không hợp lệ. Kiểm tra mạng rồi thử lại.');
+      }
+
+      if (!r.ok || data?.ok !== true) {
+        if (r.status === 401 || r.status === 403) throw new Error('Token không hợp lệ hoặc không có quyền.');
+        if (r.status === 409) throw new Error('Bot có webhook hoặc ứng dụng khác đang lấy tin (HTTP 409).');
+        throw new Error('Zalo chưa cho lấy mã (HTTP ' + r.status + ').');
+      }
+
+      const events = Array.isArray(data.result) ? data.result : [data.result];
+      const msg = events
+        .map(e => e?.message)
+        .find(m => m?.text?.trim() === code && m.chat?.chat_type === 'PRIVATE' && m.chat?.id && m.from?.is_bot !== true);
+      if (msg) {
+        const chatId = String(msg.chat.id);
+        await chrome.storage.local.set({ chotcareToken: cleanToken, chotcareChatId: chatId }).catch(() => {});
+        return { ok: true, chatId, displayName: msg.from?.display_name || 'Zalo cá nhân' };
+      }
+
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, 500);
+        signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+      });
+    }
+    return { ok: false, error: 'Hết thời gian chờ (2 phút). Bấm Tự động lấy Chat ID rồi gửi lại mã cho Bot.' };
+  } finally {
+    if (chotcarePairController?.signal === signal) {
+      chotcarePairController = null;
+    }
+  }
+}
+
+async function getChotcareStateSnapshot() {
+  const c = await chrome.storage.local.get([
+    'chotcareEnabled',
+    'chotcareScanStatus',
+    'chotcareHeartbeat',
+    'chotcareMonitorTabId',
+    'chotcareWorkTabId',
+    'chotcareOutbox',
+    'chotcareLogs',
+    'chotcareAlerts',
+    'chotcareToken',
+    'chotcareChatId',
+    'rinZalo'
+  ]).catch(() => ({}));
+  return {
+    ok: true,
+    enabled: Boolean(c.chotcareEnabled),
+    scanStatus: c.chotcareScanStatus || '',
+    heartbeat: c.chotcareHeartbeat || 0,
+    monitorTabId: c.chotcareMonitorTabId || null,
+    workTabId: c.chotcareWorkTabId || null,
+    outbox: Array.isArray(c.chotcareOutbox) ? c.chotcareOutbox : [],
+    logs: Array.isArray(c.chotcareLogs) ? c.chotcareLogs : [],
+    alerts: Array.isArray(c.chotcareAlerts) ? c.chotcareAlerts : [],
+    token: c.chotcareToken || '',
+    chatId: c.chotcareChatId || '',
+    sharedZaloConfigured: Boolean(c.rinZalo?.token && c.rinZalo?.chat)
+  };
+}
+
 // ── Global alarm: tick all running campaigns ──────────────────────────────────
 chrome.alarms.onAlarm.addListener(async a => {
+  if (a.name === CHOTCARE_WATCHDOG_ALARM) {
+    await serialChotcare(async () => {
+      const c = await chrome.storage.local.get(['chotcareEnabled', 'chotcareHeartbeat']).catch(() => ({}));
+      if (!c?.chotcareEnabled) return;
+      await ensureChotcareTabs(false);
+      if (c.chotcareHeartbeat && Date.now() - c.chotcareHeartbeat > 120000) {
+        await chrome.storage.local.set({
+          chotcareScanStatus: 'Tab quét phản hồi chậm. Kiểm tra đăng nhập Chốt Care, mạng hoặc chế độ tiết kiệm bộ nhớ.'
+        }).catch(() => {});
+      }
+      await flushChotcareOutbox();
+    }).catch(() => {});
+    return;
+  }
+
   if (a.name === FB_NOTIFY_AUTO_SCAN_ALARM) {
     await runAutoFbNotificationScanIfIdle({ trigger: 'alarm' }).catch(() => {});
     return;
@@ -10548,6 +10785,13 @@ if (chrome.runtime?.onStartup?.addListener) {
     if (!isWebEmbeddedWorker) {
       syncFbNotifyAutoScanAlarm().catch(() => {});
       triggerWorkerTelemetryDebounced(2500);
+      serialChotcare(async () => {
+        const c = await chrome.storage.local.get('chotcareEnabled').catch(() => ({}));
+        if (c?.chotcareEnabled) {
+          try { chrome.alarms.create(CHOTCARE_WATCHDOG_ALARM, { periodInMinutes: 0.5 }); } catch (_) {}
+          await ensureChotcareTabs(false);
+        }
+      }).catch(() => {});
     }
   });
 }
@@ -11932,6 +12176,183 @@ function handleRuntimeMessage(m, sender, reply) {
     chrome.storage.local.set({ postCommentLogs: [] })
       .then(() => reply({ ok: true }))
       .catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+
+  // ── Chotcare Unread Scanner & Zalo Bot messages ─────────────────────────────
+  if (m.type === 'CHOTCARE_SCAN_CONTEXT') {
+    chrome.storage.local.get(['chotcareEnabled', 'chotcareMonitorTabId'])
+      .then(c => reply({ active: Boolean(c?.chotcareEnabled) && sender?.tab?.id === c?.chotcareMonitorTabId }))
+      .catch(() => reply({ active: false }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_SCAN_STATUS') {
+    serialChotcare(async () => {
+      const c = await chrome.storage.local.get(['chotcareMonitorTabId', 'chotcareEnabled']);
+      if (c?.chotcareEnabled && sender?.tab?.id === c?.chotcareMonitorTabId) {
+        await chrome.storage.local.set({
+          chotcareScanStatus: String(m.text || '').slice(0, 400),
+          chotcareHeartbeat: Date.now()
+        });
+      }
+      reply({ ok: true });
+    }).catch(() => reply({ ok: false }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_SCAN_REPORT') {
+    serialChotcare(async () => {
+      const c = await chrome.storage.local.get(['chotcareEnabled', 'chotcareMonitorTabId', 'chotcareOutbox', 'chotcareAccepted', 'chotcareAlerts']);
+      if (!c?.chotcareEnabled || sender?.tab?.id !== c?.chotcareMonitorTabId) {
+        return reply({ ok: false });
+      }
+      const accepted = Array.isArray(c.chotcareAccepted) ? [...c.chotcareAccepted] : [];
+      if (!accepted.includes(m.id)) {
+        const outbox = Array.isArray(c.chotcareOutbox) ? [...c.chotcareOutbox] : [];
+        const alerts = Array.isArray(c.chotcareAlerts) ? [...c.chotcareAlerts] : [];
+        const creds = await resolveChotcareBotCredentials();
+        const hasBot = Boolean(creds.token && creds.chatId);
+        if (hasBot && outbox.length >= 300) {
+          return reply({ ok: false, error: 'Hàng đợi gửi Zalo Bot đầy (300 mục), hãy kiểm tra kết nối bot.' });
+        }
+        const safeText = String(m.text || '').slice(0, 2000);
+        if (hasBot) {
+          outbox.push({ id: m.id, text: safeText, nextTry: 0 });
+        }
+        alerts.unshift({
+          id: m.id,
+          accountName: String(m.accountName || '').slice(0, 120),
+          count: Number(m.count || (Array.isArray(m.items) ? m.items.length : 0)),
+          label: String(m.label || '').slice(0, 80),
+          items: Array.isArray(m.items) ? m.items.slice(0, 25) : [],
+          text: safeText,
+          time: new Date().toLocaleString('vi-VN'),
+          ts: Date.now(),
+          handled: false
+        });
+        accepted.push(m.id);
+        await chrome.storage.local.set({
+          chotcareOutbox: outbox,
+          chotcareAccepted: accepted.slice(-600),
+          chotcareAlerts: alerts.slice(0, 100)
+        });
+      }
+      reply({ ok: true });
+      await flushChotcareOutbox();
+    }).catch(() => reply({ ok: false }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_OPEN_LOGIN') {
+    serialChotcare(async () => {
+      const tab = await chrome.tabs.create({ url: CHOTCARE_LOGIN_URL, active: true });
+      if (tab?.id) await chrome.storage.local.set({ chotcareWorkTabId: tab.id }).catch(() => {});
+      reply({ ok: true, tabId: tab?.id || null });
+    }).catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_OPEN_WORK') {
+    serialChotcare(async () => {
+      const c = await chrome.storage.local.get(['chotcareWorkTabId', 'chotcareMonitorTabId']).catch(() => ({}));
+      let work = await validChotcareTab(c.chotcareWorkTabId);
+      if (!work || work.id === c.chotcareMonitorTabId) {
+        work = await chrome.tabs.create({ url: CHOTCARE_HOME_URL, active: true });
+        if (work?.id) await chrome.storage.local.set({ chotcareWorkTabId: work.id }).catch(() => {});
+      } else {
+        await chrome.tabs.update(work.id, { active: true }).catch(() => {});
+      }
+      reply({ ok: true, tabId: work?.id || null });
+    }).catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_OPEN_MONITOR') {
+    serialChotcare(async () => {
+      const c = await chrome.storage.local.get('chotcareMonitorTabId').catch(() => ({}));
+      const monitor = await validChotcareTab(c?.chotcareMonitorTabId);
+      if (!monitor) {
+        return reply({ ok: false, error: 'Chưa có tab quét Chốt Care. Hãy bật quét ở Bước 2 để mở.' });
+      }
+      await chrome.tabs.update(monitor.id, { active: true }).catch(() => {});
+      reply({ ok: true, tabId: monitor.id });
+    }).catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_LAUNCH') {
+    serialChotcare(async () => {
+      await ensureChotcareTabs(true);
+      try { chrome.alarms.create(CHOTCARE_WATCHDOG_ALARM, { periodInMinutes: 0.5 }); } catch (_) {}
+      const creds = await resolveChotcareBotCredentials();
+      const statusMsg = (creds.token && creds.chatId)
+        ? 'Đã bật. Đang chờ tab quét tải danh sách nick Chốt Care (sẽ tự báo về Zalo Bot).'
+        : 'Đã bật (chưa gắn Zalo Bot). Đang chờ tab quét tải danh sách nick Chốt Care để hiển thị tại trang này.';
+      await chrome.storage.local.set({ chotcareEnabled: true, chotcareScanStatus: statusMsg });
+      reply({ ok: true, status: statusMsg });
+    }).catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_STOP') {
+    serialChotcare(async () => {
+      try { await chrome.alarms.clear(CHOTCARE_WATCHDOG_ALARM); } catch (_) {}
+      await chrome.storage.local.set({
+        chotcareEnabled: false,
+        chotcareScanStatus: 'Đã tắt. Hai tab Chốt Care được giữ nguyên.'
+      });
+      reply({ ok: true });
+    }).catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_SAVE_CONFIG') {
+    serialChotcare(async () => {
+      await chrome.storage.local.set({
+        chotcareToken: String(m.token || '').trim(),
+        chotcareChatId: String(m.chatId || '').trim()
+      });
+      reply({ ok: true });
+    }).catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_TEST_BOT') {
+    serialChotcare(async () => {
+      await sendChotcareZaloMessage(m.text || 'RIN CARE: Kết nối Zalo Bot thành công.');
+      await appendChotcareLog('Đã gửi', m.text || 'RIN CARE: Kết nối Zalo Bot thành công.');
+      reply({ ok: true });
+    }).catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_PAIR_CHAT_ID') {
+    pairChotcareZaloChatId(m.token, m.code)
+      .then(reply)
+      .catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_PAIR_STOP') {
+    if (chotcarePairController) {
+      try { chotcarePairController.abort(); } catch (_) {}
+      chotcarePairController = null;
+    }
+    reply({ ok: true });
+    return true;
+  }
+  if (m.type === 'CHOTCARE_GET_STATE') {
+    getChotcareStateSnapshot()
+      .then(reply)
+      .catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_CLEAR_LOGS') {
+    serialChotcare(async () => {
+      await chrome.storage.local.set({ chotcareLogs: [], chotcareAlerts: [], chotcareOutbox: [] });
+      reply({ ok: true });
+    }).catch(e => reply({ ok: false, error: e.message }));
+    return true;
+  }
+  if (m.type === 'CHOTCARE_TOGGLE_ALERT_HANDLED') {
+    serialChotcare(async () => {
+      const { chotcareAlerts = [] } = await chrome.storage.local.get('chotcareAlerts').catch(() => ({}));
+      const next = (Array.isArray(chotcareAlerts) ? chotcareAlerts : []).map(a =>
+        a && a.id === m.id ? { ...a, handled: !a.handled } : a
+      );
+      await chrome.storage.local.set({ chotcareAlerts: next });
+      reply({ ok: true });
+    }).catch(e => reply({ ok: false, error: e.message }));
     return true;
   }
 
