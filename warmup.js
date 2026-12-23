@@ -11,7 +11,7 @@ import {
   supabaseUpsertWorkspaceKeys,
   supabaseFetchWorkspace,
   DEFAULT_SHARED_CONTENT_LIBRARY
-} from './supabase.js?v=20261218_1635';
+} from './supabase.js?v=20261223_1015';
 
 const $ = id => document.getElementById(id);
 const delay = ms => new Promise(r => setTimeout(r, ms));

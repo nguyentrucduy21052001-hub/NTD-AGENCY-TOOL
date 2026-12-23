@@ -28,7 +28,7 @@ import {
   snapshotOpenEditBox,
   restoreOpenEditBox
 } from './core.js';
-import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261218_1635';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261223_1015';
 
 const $ = id => document.getElementById(id);
 
@@ -439,8 +439,8 @@ function validateGroups(groups) {
   for (const line of groups.split('\n').map(l => l.trim()).filter(Boolean)) {
     try {
       const u = new URL(line);
-      const m = u.pathname.match(/^\/groups\/([a-zA-Z0-9._-]+)\/?$/);
-      if (!['www.facebook.com', 'facebook.com'].includes(u.hostname) || !m)
+      const m = u.pathname.match(/^\/groups\/([a-zA-Z0-9._-]+)(?:\/.*)?$/);
+      if (!['www.facebook.com', 'facebook.com', 'm.facebook.com', 'web.facebook.com'].includes(u.hostname) || !m)
         throw new Error(`Link nhóm không hợp lệ: ${line}`);
     } catch { throw new Error(`Link không hợp lệ: ${line}`); }
   }
@@ -533,9 +533,9 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
     cur.name = name || cur.name;
     if (email) cur.email = email;
     if (pass) cur.password = pass;
-    if (twoFactor) cur.twoFactor = twoFactor;
-    if (cleanMessengerPin) cur.messengerPin = cleanMessengerPin;
-    if (proxy !== null && proxy !== undefined) cur.proxy = proxy;
+    if (twoFactor) { cur.twoFactor = twoFactor; cur.twoFactorUpdatedAt = nowTs; }
+    if (cleanMessengerPin) { cur.messengerPin = cleanMessengerPin; cur.messengerPinUpdatedAt = nowTs; }
+    if (proxy !== null && proxy !== undefined) { cur.proxy = proxy; cur.proxyUpdatedAt = nowTs; }
     if (cookies) cur.cookies = cookies;
     if (token) cur.token = token;
     if (cleanCUser) cur.fbId = cleanCUser;
@@ -564,6 +564,7 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
       twoFactor: twoFactor || null,
       messengerPin: cleanMessengerPin,
       proxy: proxy || null,
+      ...(proxy ? { proxyUpdatedAt: nowTs } : {}),
       cookies: cookies || '',
       token: token || null,
       groups: groups || '',
@@ -598,6 +599,18 @@ $('loginBtn').onclick = async () => {
   const messengerPin = normalizeMessengerPin($('fbMessengerPin')?.value);
   const proxyRaw  = $('fbProxy')?.value?.trim() || null;
   const normalizedProxy = proxyRaw ? normalizeProxyString(proxyRaw) : null;
+  if (proxyRaw && !normalizedProxy) {
+    msg('Định dạng Proxy không hợp lệ. Vui lòng nhập: IP:Port hoặc IP:Port:User:Pass!', 'err');
+    const ps = $('passProxyStatus');
+    if (ps) {
+      ps.style.display = 'block';
+      ps.style.background = '#fef2f2';
+      ps.style.color = '#b91c1c';
+      ps.style.border = '1px solid #fecaca';
+      ps.textContent = '❌ Định dạng Proxy không hợp lệ. VD: 160.250.59.145:30146:user:pass hoặc IP:Port';
+    }
+    return;
+  }
   const groups = $('accGroups')?.value?.trim() || '';
   const accountGroup = getSelectedOrTypedAccountGroup();
 
@@ -837,9 +850,9 @@ $('loginBtn').onclick = async () => {
       if (isExisting) {
         accounts[existingIdx].name = name || accounts[existingIdx].name;
         accounts[existingIdx].password = pass;
-        if (twoFactor) accounts[existingIdx].twoFactor = twoFactor;
-        if (messengerPin) accounts[existingIdx].messengerPin = messengerPin;
-        if (normalizedProxy !== null) accounts[existingIdx].proxy = normalizedProxy;
+        if (twoFactor) { accounts[existingIdx].twoFactor = twoFactor; accounts[existingIdx].twoFactorUpdatedAt = Date.now(); }
+        if (messengerPin) { accounts[existingIdx].messengerPin = messengerPin; accounts[existingIdx].messengerPinUpdatedAt = Date.now(); }
+        if (normalizedProxy !== null) { accounts[existingIdx].proxy = normalizedProxy; accounts[existingIdx].proxyUpdatedAt = Date.now(); }
         if (groups) accounts[existingIdx].groups = groups;
         if (accountGroup) accounts[existingIdx].accountGroup = accountGroup;
         await saveAccounts(accounts);
@@ -1142,6 +1155,18 @@ $('addCookieBtn').onclick = async () => {
     const messengerPin = normalizeMessengerPin($('cookieMessengerPin')?.value);
     const proxyRaw = $('accProxy')?.value?.trim() || parsed.proxy || null;
     const normalizedProxy = proxyRaw ? normalizeProxyString(proxyRaw) : null;
+    if ($('accProxy')?.value?.trim() && !normalizedProxy) {
+      msg('Định dạng Proxy không hợp lệ. Vui lòng nhập: IP:Port hoặc IP:Port:User:Pass!', 'err');
+      const cs = $('cookieProxyStatus');
+      if (cs) {
+        cs.style.display = 'block';
+        cs.style.background = '#fef2f2';
+        cs.style.color = '#b91c1c';
+        cs.style.border = '1px solid #fecaca';
+        cs.textContent = '❌ Định dạng Proxy không hợp lệ. VD: 160.250.59.145:30146:user:pass hoặc IP:Port';
+      }
+      return;
+    }
 
     if (groups) {
       try { validateGroups(groups); } catch (e) { msg(e.message, 'err'); return; }
@@ -1215,9 +1240,9 @@ $('addCookieBtn').onclick = async () => {
       if (finalCookieStr) accounts[existingIdx].cookies = finalCookieStr;
       if (token) accounts[existingIdx].token = token;
       if (password) accounts[existingIdx].password = password;
-      if (twoFactor) accounts[existingIdx].twoFactor = twoFactor;
-      if (messengerPin) accounts[existingIdx].messengerPin = messengerPin;
-      if (normalizedProxy !== null) accounts[existingIdx].proxy = normalizedProxy;
+      if (twoFactor) { accounts[existingIdx].twoFactor = twoFactor; accounts[existingIdx].twoFactorUpdatedAt = nowCookieTs; }
+      if (messengerPin) { accounts[existingIdx].messengerPin = messengerPin; accounts[existingIdx].messengerPinUpdatedAt = nowCookieTs; }
+      if (normalizedProxy !== null) { accounts[existingIdx].proxy = normalizedProxy; accounts[existingIdx].proxyUpdatedAt = nowCookieTs; }
       if (cUser) accounts[existingIdx].fbId = cUser;
       if (cUser || parsed.email) accounts[existingIdx].email = cUser || parsed.email || accounts[existingIdx].email;
       accounts[existingIdx].lastCookieSync = nowCookieTs;
@@ -1895,11 +1920,14 @@ async function render(opts = {}) {
           <input type="text" class="edit-messenger-pin" inputmode="numeric" maxlength="12" placeholder="Ví dụ: 123456 (để trống nếu nick không bật mã PIN)" value="${(acc.messengerPin || '').replace(/"/g, '&quot;')}" style="margin-top:4px">
         </label>
         <label style="margin-bottom:10px">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;gap:6px;flex-wrap:wrap">
             <span style="font-size:12px;font-weight:600;color:var(--text)">Proxy riêng cho nick (IP:Port hoặc IP:Port:User:Pass):</span>
-            <button type="button" class="btn btn-light test-edit-proxy-btn" data-id="${acc.id}" style="font-size:10px;padding:2px 8px;border-radius:6px;border:1px solid #cbd5e1;font-weight:600" title="Kiểm tra kết nối và độ trễ của Proxy">⚡ Kiểm tra Proxy</button>
+            <div style="display:flex;align-items:center;gap:6px">
+              ${acc.proxy ? `<button type="button" class="btn btn-light clear-edit-proxy-btn" data-id="${acc.id}" style="font-size:10px;padding:2px 8px;border-radius:6px;border:1px solid #fca5a5;color:#b91c1c;background:#fef2f2;font-weight:600" title="Xóa Proxy khỏi tài khoản này và dùng IP máy">🗑️ Xóa Proxy</button>` : ''}
+              <button type="button" class="btn btn-light test-edit-proxy-btn" data-id="${acc.id}" style="font-size:10px;padding:2px 8px;border-radius:6px;border:1px solid #cbd5e1;font-weight:600" title="Kiểm tra kết nối và độ trễ của Proxy">⚡ Kiểm tra Proxy</button>
+            </div>
           </div>
-          <input type="text" class="edit-proxy" placeholder="VD: 160.250.59.145:30146:user:pass hoặc IP:Port (để trống = dùng IP máy)" value="${acc.proxy || ''}" style="margin-top:2px">
+          <input type="text" class="edit-proxy" placeholder="VD: 160.250.59.145:30146:user:pass hoặc IP:Port (để trống = dùng IP máy)" value="${(acc.proxy || '').replace(/"/g, '&quot;')}" style="margin-top:2px">
           <div class="edit-proxy-status" id="editProxyStatus_${acc.id}" style="display:none;font-size:11.5px;margin-top:4px;padding:4px 8px;border-radius:6px"></div>
         </label>
         <label style="margin-bottom:8px">
@@ -1992,23 +2020,35 @@ async function render(opts = {}) {
       const newPass = box.querySelector('.edit-pass')?.value || '';
       const new2FA = box.querySelector('.edit-2fa')?.value?.trim() || '';
       const newMessengerPin = normalizeMessengerPin(box.querySelector('.edit-messenger-pin')?.value);
+      const statusBox = box.querySelector('.edit-proxy-status');
+      const showInlineEditErr = (text) => {
+        msg(text, 'err');
+        if (statusBox) {
+          statusBox.style.display = 'block';
+          statusBox.style.background = '#fef2f2';
+          statusBox.style.color = '#b91c1c';
+          statusBox.style.border = '1px solid #fecaca';
+          statusBox.textContent = '❌ ' + text;
+        }
+      };
+
       const newProxyRaw = box.querySelector('.edit-proxy')?.value?.trim() || '';
       const newProxy = newProxyRaw ? normalizeProxyString(newProxyRaw) : null;
       if (newProxyRaw && !newProxy) {
-        msg('Định dạng Proxy không hợp lệ. Vui lòng nhập: IP:Port hoặc IP:Port:User:Pass!', 'err');
+        showInlineEditErr('Định dạng Proxy không hợp lệ. Vui lòng nhập: IP:Port hoặc IP:Port:User:Pass!');
         return;
       }
       const newGroups = box.querySelector('.edit-groups').value.trim();
 
       if (!newName) {
-        msg('Tên hiển thị không được để trống.', 'err');
+        showInlineEditErr('Tên hiển thị không được để trống.');
         return;
       }
 
       try {
         validateGroups(newGroups);
       } catch (e) {
-        msg(e.message, 'err');
+        showInlineEditErr(e.message);
         return;
       }
 
@@ -2016,12 +2056,20 @@ async function render(opts = {}) {
       const acc = accs.find(a => a.id === id);
       if (!acc) return;
 
+      const editNowTs = Date.now();
+      const prevProxyVal = acc.proxy || null;
+      const prevTwoFactorVal = acc.twoFactor || null;
+      const prevMessengerPinVal = acc.messengerPin || null;
+
       acc.name = newName;
       if (newEmail) acc.email = newEmail;
       if (newPass) acc.password = newPass;
       acc.twoFactor = new2FA || null;
+      if ((acc.twoFactor || null) !== prevTwoFactorVal) acc.twoFactorUpdatedAt = editNowTs;
       acc.messengerPin = newMessengerPin;
+      if ((acc.messengerPin || null) !== prevMessengerPinVal) acc.messengerPinUpdatedAt = editNowTs;
       acc.proxy = newProxy;
+      if ((acc.proxy || null) !== prevProxyVal || !newProxy) acc.proxyUpdatedAt = editNowTs;
       acc.groups = newGroups;
       const newAccGroup = box.querySelector('.edit-acc-group')?.value || '';
       acc.accountGroup = newAccGroup;
@@ -2186,7 +2234,24 @@ async function render(opts = {}) {
     };
   });
 
-  // Handle Proxy Test inside Account Edit Box
+  // Handle Proxy Clear & Proxy Test inside Account Edit Box
+  list.querySelectorAll('.clear-edit-proxy-btn').forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.dataset.id;
+      const box = $(`editBox_${id}`);
+      const input = box?.querySelector('.edit-proxy');
+      if (input) input.value = '';
+      const accs = await loadAccounts();
+      const acc = accs.find(a => a.id === id);
+      if (!acc) return;
+      acc.proxy = null;
+      acc.proxyUpdatedAt = Date.now();
+      await saveAccounts(accs);
+      msg(`✅ Đã xóa Proxy của tài khoản "${acc.name}" (chuyển về IP máy).`);
+      render();
+    };
+  });
+
   list.querySelectorAll('.test-edit-proxy-btn').forEach(btn => {
     const id = btn.dataset.id;
     const box = $(`editBox_${id}`);
@@ -2377,7 +2442,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261218_1635');
+    const sb = await import('./supabase.js?v=20261223_1015');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
       await sb.pushLocalChangesToSupabase(username, ['accounts', 'deletedAccounts'], {
@@ -2500,7 +2565,7 @@ chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
 (async () => {
   try {
     const extUpdated = await syncExtensionRateLimitIntoLocal();
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261218_1635');
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261223_1015');
     const username = await getActiveSyncUsername();
     let cloudChanged = false;
     if (username) {
@@ -2525,7 +2590,7 @@ if (forceSyncBtn) {
       // 2. Kéo và gộp tài khoản từ Supabase Cloud về máy (force: true)
       let cloudRes = null;
       try {
-        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261218_1635');
+        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261223_1015');
         const username = await getActiveSyncUsername();
         if (username) {
           cloudRes = await hydrateLocalFromSupabase(username, { force: true });

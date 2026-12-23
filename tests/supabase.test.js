@@ -532,6 +532,66 @@ test('mergeAccountLists preserves messengerPin across local and remote account m
     [{ id: 'a2', name: 'Nick 2', cookies: 'c_user=2; xs=b', lastCookieSync: 2000 }]
   );
   assert.equal(mergedFromLocal[0].messengerPin, '654321');
+
+  // Explicit proxy deletion with newer proxyUpdatedAt must NOT resurrect old proxy
+  const deletedProxy = mergeAccountLists(
+    [{ id: 'a3', name: 'Nick 3', cookies: 'c_user=3; xs=c', proxy: null, proxyUpdatedAt: 5000 }],
+    [{ id: 'a3', name: 'Nick 3', cookies: 'c_user=3; xs=c', proxy: '160.250.59.145:30146:u1:p1', proxyUpdatedAt: 1000 }]
+  );
+  assert.equal(deletedProxy[0].proxy, '');
+  assert.equal(deletedProxy[0].proxyUpdatedAt, 5000);
+
+  // Explicit proxy deletion against legacy remote record (no proxyUpdatedAt) also wins
+  const deletedAgainstLegacy = mergeAccountLists(
+    [{ id: 'a4', name: 'Nick 4', cookies: 'c_user=4; xs=d', proxy: null, proxyUpdatedAt: 5000 }],
+    [{ id: 'a4', name: 'Nick 4', cookies: 'c_user=4; xs=d', proxy: '160.250.59.145:30146:u1:p1' }]
+  );
+  assert.equal(deletedAgainstLegacy[0].proxy, '');
+
+  // Newer remote proxy addition/replacement wins over older local proxy
+  const updatedRemoteProxy = mergeAccountLists(
+    [{ id: 'a5', name: 'Nick 5', cookies: 'c_user=5; xs=e', proxy: '1.1.1.1:8080', proxyUpdatedAt: 2000 }],
+    [{ id: 'a5', name: 'Nick 5', cookies: 'c_user=5; xs=e', proxy: '2.2.2.2:9090:u:p', proxyUpdatedAt: 6000 }]
+  );
+  assert.equal(updatedRemoteProxy[0].proxy, '2.2.2.2:9090:u:p');
+  assert.equal(updatedRemoteProxy[0].proxyUpdatedAt, 6000);
+
+  // Remote proxy deletion syncs to another device with older proxyUpdatedAt
+  const remoteDeletedProxy = mergeAccountLists(
+    [{ id: 'a6', name: 'Nick 6', cookies: 'c_user=6; xs=f', proxy: '1.1.1.1:8080', proxyUpdatedAt: 2000 }],
+    [{ id: 'a6', name: 'Nick 6', cookies: 'c_user=6; xs=f', proxy: '', proxyUpdatedAt: 7000 }]
+  );
+  assert.equal(remoteDeletedProxy[0].proxy, '');
+  assert.equal(remoteDeletedProxy[0].proxyUpdatedAt, 7000);
+});
+
+test('parseProxyString & normalizeProxyString handle passwords with @, bare scheme prefixes, socks5h, and whitespace', async () => {
+  const { parseProxyString, normalizeProxyString } = await import('../core.js');
+  // Password containing '@'
+  const pAt = parseProxyString('160.250.59.145:30146:user1:Pass@123');
+  assert.equal(pAt?.host, '160.250.59.145');
+  assert.equal(pAt?.port, 30146);
+  assert.equal(pAt?.username, 'user1');
+  assert.equal(pAt?.password, 'Pass@123');
+  assert.equal(normalizeProxyString('160.250.59.145:30146:user1:Pass@123'), '160.250.59.145:30146:user1:Pass@123');
+
+  // Email username in host:port:user:pass
+  const pMail = parseProxyString('160.250.59.145:30146:abc@mail.com:secret');
+  assert.equal(pMail?.host, '160.250.59.145');
+  assert.equal(pMail?.port, 30146);
+  assert.equal(pMail?.username, 'abc@mail.com');
+  assert.equal(pMail?.password, 'secret');
+
+  // Bare scheme prefix without // (common VN proxy shops) & socks5h
+  assert.equal(normalizeProxyString('http:103.10.20.30:8080:u:p'), '103.10.20.30:8080:u:p');
+  assert.equal(normalizeProxyString('socks5:103.10.20.30:1080:u:p'), 'socks5://103.10.20.30:1080:u:p');
+  assert.equal(normalizeProxyString('socks5h://103.10.20.30:1080:u:p'), 'socks5://103.10.20.30:1080:u:p');
+
+  // Space/tab separated from spreadsheet
+  assert.equal(normalizeProxyString('103.10.20.30\t8080\tu1\tp1'), '103.10.20.30:8080:u1:p1');
+
+  // Classic user:pass@host:port still works
+  assert.equal(normalizeProxyString('http://u1:p1@103.10.20.30:8080'), '103.10.20.30:8080:u1:p1');
 });
 
 test('supabaseFetchAllPaged paginates past single-page limits cleanly', async () => {

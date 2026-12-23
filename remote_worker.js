@@ -21,7 +21,7 @@ import {
   supabaseAppendTaskLog,
   pushLocalChangesToSupabase,
   isSupabaseConfigured
-} from './supabase.js?v=20261218_1635';
+} from './supabase.js?v=20261223_1015';
 
 const REMOTE_WORKER_ALARM = 'ntd_remote_worker_tick';
 const POLL_INTERVAL_MS = 15000; // 15 giây khi Service Worker đang active

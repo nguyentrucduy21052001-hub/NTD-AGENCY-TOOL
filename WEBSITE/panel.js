@@ -15,7 +15,7 @@ import {
   resolvePicturesIntoPayload,
   pruneUnreferencedScheduledPictures
 } from './post_schedule_helper.js?v=20261112_1000';
-import { pushLocalChangesToSupabase, supabaseClearReportScope } from './supabase.js?v=20261218_1635';
+import { pushLocalChangesToSupabase, supabaseClearReportScope } from './supabase.js?v=20261223_1015';
 import { remoteController } from './remote_controller.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -3655,7 +3655,7 @@ async function _renderImpl() {
               await safeStorageSet({ accountGroupsList: cleanGrps });
             }
             try {
-              const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261218_1635');
+              const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261223_1015');
               const username = await getActiveSyncUsername();
               if (username) {
                 await pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], { allowReduce: false, accounts: mergedWebAccs, accountGroupsList: cleanGrps });
@@ -3793,7 +3793,7 @@ async function _renderImpl() {
       } catch (_) {}
     }
     try {
-      const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261218_1635');
+      const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261223_1015');
       const username = await getActiveSyncUsername();
       if (username) {
         await pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], { allowReduce: false, accounts: accs, accountGroupsList: cleanGrps });
@@ -5456,7 +5456,7 @@ chrome.runtime?.onMessage?.addListener(async (msg) => {
       await chrome.storage.local.set({ accountGroupsList: msg.accountGroupsList });
     }
     try {
-      const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261218_1635');
+      const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261223_1015');
       const username = await getActiveSyncUsername();
       if (username && Array.isArray(msg.accounts)) {
         await pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], {

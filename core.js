@@ -1459,7 +1459,7 @@ export function shouldAttemptSessionRelogin({ cookieObj, hasCredentials, activeC
  */
 export function parseProxyString(rawInput) {
   if (!rawInput || typeof rawInput !== 'string') return null;
-  let str = rawInput.trim();
+  let str = rawInput.trim().replace(/^[,;\s]+|[,;\s]+$/g, '');
   if (!str) return null;
 
   let scheme = 'http';
@@ -1468,19 +1468,27 @@ export function parseProxyString(rawInput) {
   let username = null;
   let password = null;
 
-  // Bóc tách giao thức scheme (http://, https://, socks5://, socks4://)
-  const schemeMatch = str.match(/^(https?|socks5|socks4):\/\//i);
+  // Bóc tách giao thức scheme (http://, https://, socks5://, socks5h://, socks4://, hoặc http:/socks5: không có //)
+  const schemeMatch = str.match(/^(https?|socks5h?|socks4):\/\//i);
   if (schemeMatch) {
-    scheme = schemeMatch[1].toLowerCase();
+    scheme = schemeMatch[1].toLowerCase() === 'socks5h' ? 'socks5' : schemeMatch[1].toLowerCase();
     str = str.slice(schemeMatch[0].length);
+  } else {
+    const bareSchemeMatch = str.match(/^(https?|socks5h?|socks4):(?![0-9]{1,5}(?:$|:|@|\|))/i);
+    if (bareSchemeMatch) {
+      scheme = bareSchemeMatch[1].toLowerCase() === 'socks5h' ? 'socks5' : bareSchemeMatch[1].toLowerCase();
+      str = str.slice(bareSchemeMatch[0].length);
+    }
   }
 
   // Cắt bỏ phần path sau dấu gạch chéo nếu có (ví dụ 1.2.3.4:8080/)
   str = str.split('/')[0].trim();
 
-  // Chuẩn hóa ký tự phân cách gạch đứng '|' thành dấu hai chấm ':'
+  // Chuẩn hóa ký tự phân cách gạch đứng '|' hoặc khoảng trắng/tab (VD: "ip port user pass" dán từ Excel) thành ':'
   if (str.includes('|')) {
     str = str.replace(/\|+/g, ':');
+  } else if (!str.includes(':') && /\s+/.test(str)) {
+    str = str.replace(/\s+/g, ':');
   }
 
   const isPortNum = (n) => {
@@ -1488,8 +1496,17 @@ export function parseProxyString(rawInput) {
     return Number.isInteger(num) && num > 0 && num <= 65535;
   };
 
-  // Trường hợp 1: Chứa ký tự @ (username:password@host:port hoặc host:port@username:password)
-  if (str.includes('@')) {
+  // Kiểm tra sớm dạng host:port:user:pass (tránh nhầm khi user hoặc password chứa ký tự '@', VD: Pass@123 hay user@mail.com)
+  const colonPartsPre = str.includes(':') ? str.split(':').map(p => p.trim()) : [];
+  const isHostPortUserPass = colonPartsPre.length >= 4 && !colonPartsPre[0].includes('@') && isPortNum(colonPartsPre[1]);
+
+  if (isHostPortUserPass) {
+    host = colonPartsPre[0];
+    port = parseInt(colonPartsPre[1], 10);
+    username = colonPartsPre[2] || null;
+    password = colonPartsPre.slice(3).join(':') || null;
+  } else if (str.includes('@')) {
+    // Trường hợp 1: Chứa ký tự @ (username:password@host:port hoặc host:port@username:password)
     const atIdx = str.lastIndexOf('@');
     const partA = str.slice(0, atIdx).trim();
     const partB = str.slice(atIdx + 1).trim();

@@ -4,7 +4,7 @@
  */
 
 import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261218_1635';
-import { supabaseListUsers } from './supabase.js?v=20261218_1635';
+import { supabaseListUsers } from './supabase.js?v=20261223_1015';
 
 const $ = id => document.getElementById(id);
 const MANAGE_USERS_CACHE_KEY = 'ntd_manage_users_cache_v1';

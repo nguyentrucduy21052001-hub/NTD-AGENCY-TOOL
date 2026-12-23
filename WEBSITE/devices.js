@@ -11,7 +11,7 @@ import {
   supabaseCancelRemoteTask,
   supabaseGetTaskLogs,
   supabaseUpdateDevice
-} from './supabase.js?v=20261218_1635';
+} from './supabase.js?v=20261223_1015';
 
 let currentUser = null;
 let pollTimer = null;

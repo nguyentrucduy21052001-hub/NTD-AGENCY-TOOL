@@ -2974,6 +2974,18 @@ function resolveMergedReloginState(localAcc, remoteAcc) {
   };
 }
 
+function resolveTimestampedOptionalField(localAcc, remoteAcc, fieldName, tsFieldName) {
+  const localTs = Number(localAcc?.[tsFieldName]) || 0;
+  const remoteTs = Number(remoteAcc?.[tsFieldName]) || 0;
+  if (localTs > 0 || remoteTs > 0) {
+    if (localTs >= remoteTs) {
+      return { value: localAcc?.[fieldName] || '', updatedAt: localTs };
+    }
+    return { value: remoteAcc?.[fieldName] || '', updatedAt: remoteTs };
+  }
+  return { value: localAcc?.[fieldName] || remoteAcc?.[fieldName] || '', updatedAt: 0 };
+}
+
 function mergeAccountObjects(localAcc, remoteAcc) {
   if (!localAcc) return remoteAcc;
   if (!remoteAcc) return localAcc;
@@ -3000,21 +3012,28 @@ function mergeAccountObjects(localAcc, remoteAcc) {
         ? reloginState.accountGroup
         : (rlState.isReleased ? rlState.accountGroup : (localAcc.accountGroup || remoteAcc.accountGroup || ''))));
 
+  const resolvedProxy = resolveTimestampedOptionalField(localAcc, remoteAcc, 'proxy', 'proxyUpdatedAt');
+  const resolvedTwoFactor = resolveTimestampedOptionalField(localAcc, remoteAcc, 'twoFactor', 'twoFactorUpdatedAt');
+  const resolvedMessengerPin = resolveTimestampedOptionalField(localAcc, remoteAcc, 'messengerPin', 'messengerPinUpdatedAt');
+
   const merged = {
     ...remoteAcc,
     ...localAcc,
     cookies: useRemoteCookies ? remoteAcc.cookies : (localAcc.cookies || remoteAcc.cookies || ''),
     lastCookieSync: Math.max(localSync, remoteSync) || Date.now(),
     password: localAcc.password || remoteAcc.password || '',
-    twoFactor: localAcc.twoFactor || remoteAcc.twoFactor || '',
-    messengerPin: localAcc.messengerPin || remoteAcc.messengerPin || '',
-    proxy: localAcc.proxy || remoteAcc.proxy || '',
+    twoFactor: resolvedTwoFactor.value,
+    messengerPin: resolvedMessengerPin.value,
+    proxy: resolvedProxy.value,
     token: localAcc.token || remoteAcc.token || '',
     fbId: localAcc.fbId || remoteAcc.fbId || '',
     groups: mergedGroups,
     accountGroup: resolvedAccountGroup,
     status: (localAcc.status === 'active' || remoteAcc.status === 'active') ? 'active' : (localAcc.status || remoteAcc.status || 'active')
   };
+  if (resolvedProxy.updatedAt > 0) merged.proxyUpdatedAt = resolvedProxy.updatedAt;
+  if (resolvedTwoFactor.updatedAt > 0) merged.twoFactorUpdatedAt = resolvedTwoFactor.updatedAt;
+  if (resolvedMessengerPin.updatedAt > 0) merged.messengerPinUpdatedAt = resolvedMessengerPin.updatedAt;
 
   if (rlState.isActive) {
     merged.rateLimitRestricted = true;

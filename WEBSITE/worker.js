@@ -10266,8 +10266,12 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
     if (exActive && !inActive && !(inReleasedAt > 0 && inReleasedAt >= exRestrictedAt)) {
       const mergedAcc = {
         ...inAcc,
-        messengerPin: inAcc.messengerPin || exAcc.messengerPin || null,
-        twoFactor: inAcc.twoFactor || exAcc.twoFactor || null,
+        messengerPin: (Number(inAcc.messengerPinUpdatedAt) || 0) > (Number(exAcc.messengerPinUpdatedAt) || 0)
+          ? (inAcc.messengerPin || null)
+          : (inAcc.messengerPin || exAcc.messengerPin || null),
+        twoFactor: (Number(inAcc.twoFactorUpdatedAt) || 0) > (Number(exAcc.twoFactorUpdatedAt) || 0)
+          ? (inAcc.twoFactor || null)
+          : (inAcc.twoFactor || exAcc.twoFactor || null),
         previousAccountGroup: exAcc.previousAccountGroup || (inAcc.accountGroup !== 'Acc nuôi' && inAcc.accountGroup !== RELOGIN_ACCOUNT_GROUP ? (inAcc.accountGroup || '') : ''),
         accountGroup: 'Acc nuôi',
         rateLimitRestricted: true,
@@ -10286,8 +10290,12 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
     if (exRelogin && !inRelogin && !inActive && !(inResolvedAt > 0 && inResolvedAt >= exFlaggedAt)) {
       const mergedAcc = {
         ...inAcc,
-        messengerPin: inAcc.messengerPin || exAcc.messengerPin || null,
-        twoFactor: inAcc.twoFactor || exAcc.twoFactor || null,
+        messengerPin: (Number(inAcc.messengerPinUpdatedAt) || 0) > (Number(exAcc.messengerPinUpdatedAt) || 0)
+          ? (inAcc.messengerPin || null)
+          : (inAcc.messengerPin || exAcc.messengerPin || null),
+        twoFactor: (Number(inAcc.twoFactorUpdatedAt) || 0) > (Number(exAcc.twoFactorUpdatedAt) || 0)
+          ? (inAcc.twoFactor || null)
+          : (inAcc.twoFactor || exAcc.twoFactor || null),
         previousReloginGroup: exAcc.previousReloginGroup || (inAcc.accountGroup !== RELOGIN_ACCOUNT_GROUP && inAcc.accountGroup !== 'Acc nuôi' ? (inAcc.accountGroup || '') : ''),
         accountGroup: RELOGIN_ACCOUNT_GROUP,
         reloginRequired: true,
