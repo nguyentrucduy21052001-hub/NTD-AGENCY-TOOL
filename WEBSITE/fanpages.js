@@ -1,5 +1,5 @@
 // fanpages.js – Quản lý Fanpage Facebook chuyên biệt (Max 5 bài/ngày)
-import { enforceLicenseGate } from './license.js?v=20261218_1635';
+import { enforceLicenseGate } from './license.js?v=20261223_1100';
 await enforceLicenseGate();
 import {
   getTodayDateStr,
@@ -8,7 +8,7 @@ import {
   snapshotOpenEditBox,
   restoreOpenEditBox
 } from './core.js';
-import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261223_1015';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261223_1100';
 
 const $ = id => document.getElementById(id);
 
@@ -176,18 +176,21 @@ $('addManualPageBtn')?.addEventListener('click', async () => {
   const existingIdx = accounts.findIndex(a => a.type === 'fanpage' && (a.pageId === pageId || a.fbId === pageId));
   const parentCookies = parentAcc.cookies || '';
 
+  const nowTs = Date.now();
   if (existingIdx >= 0) {
     accounts[existingIdx].name = name;
     accounts[existingIdx].pageId = pageId;
     accounts[existingIdx].parentAccountId = parentAccountId;
     accounts[existingIdx].parentAccountName = parentAcc.name;
-    if (token) accounts[existingIdx].token = token;
-    if (groups) accounts[existingIdx].groups = groups;
+    if (token) { accounts[existingIdx].token = token; accounts[existingIdx].tokenUpdatedAt = nowTs; }
+    if (groups) { accounts[existingIdx].groups = groups; accounts[existingIdx].groupsUpdatedAt = nowTs; }
     if (parentCookies) accounts[existingIdx].cookies = parentCookies;
     if (parentAcc.email) accounts[existingIdx].email = parentAcc.email;
     if (parentAcc.password) accounts[existingIdx].password = parentAcc.password;
     if (parentAcc.twoFactor) accounts[existingIdx].twoFactor = parentAcc.twoFactor;
-    accounts[existingIdx].lastCookieSync = Date.now();
+    accounts[existingIdx].lastCookieSync = nowTs;
+    accounts[existingIdx].addedAt = accounts[existingIdx].addedAt || nowTs;
+    accounts[existingIdx].readdedAt = nowTs;
     await saveAccounts(accounts);
     msg(`🔄 Đã cập nhật Fanpage "${name}" (Page ID: ${pageId})!`);
   } else {
@@ -198,6 +201,7 @@ $('addManualPageBtn')?.addEventListener('click', async () => {
       pageId,
       fbId: pageId,
       token,
+      ...(token ? { tokenUpdatedAt: nowTs } : {}),
       parentAccountId,
       parentAccountName: parentAcc.name,
       cookies: parentCookies,
@@ -205,8 +209,11 @@ $('addManualPageBtn')?.addEventListener('click', async () => {
       password: parentAcc.password || '',
       twoFactor: parentAcc.twoFactor || null,
       groups,
+      ...(groups ? { groupsUpdatedAt: nowTs } : {}),
       addedVia: 'fanpage_manual',
-      lastCookieSync: Date.now()
+      lastCookieSync: nowTs,
+      addedAt: nowTs,
+      readdedAt: nowTs
     });
     await saveAccounts(accounts);
     msg(`✅ Đã thêm Fanpage "${name}" (Page ID: ${pageId}) thành công! Giới hạn tối đa 5 bài/ngày.`);
@@ -377,12 +384,12 @@ async function render(opts = {}) {
   const accounts = await loadAccounts();
   if (seq !== _fpRenderSeq) return;
 
-  // Tự động kiểm tra và kế thừa cookies từ tài khoản cá nhân quản trị
+  // Tự động kiểm tra và kế thừa cookies từ tài khoản cá nhân quản trị (chỉ ghi khi thực sự có thay đổi, tránh vòng lặp vô hạn)
   let accountsChanged = false;
   for (const a of accounts) {
     if (a.type === 'fanpage' && (!a.cookies || a.cookies.length < 50)) {
       const parent = accounts.find(p => p.id === a.parentAccountId) || accounts.find(p => p.type !== 'fanpage' && p.cookies);
-      if (parent?.cookies) {
+      if (parent?.cookies && parent.cookies !== a.cookies) {
         a.cookies = parent.cookies;
         if (!a.parentAccountId) a.parentAccountId = parent.id;
         if (!a.parentAccountName) a.parentAccountName = parent.name;
@@ -486,35 +493,35 @@ async function render(opts = {}) {
         </label>
         <label style="margin-bottom:10px">
           <span style="font-size:12px;font-weight:600;color:var(--text)">Page ID:</span>
-          <input type="text" class="edit-page-id" value="${acc.pageId || acc.fbId || ''}" style="margin-top:4px">
+          <input type="text" class="edit-page-id" value="${String(acc.pageId || acc.fbId || '').replace(/"/g, '&quot;')}" style="margin-top:4px">
         </label>
         <label style="margin-bottom:10px">
           <span style="font-size:12px;font-weight:600;color:var(--text)">Tài khoản cá nhân quản trị:</span>
           <select class="edit-parent-id" style="margin-top:4px">
             <option value="">-- Chọn tài khoản cá nhân quản trị --</option>
             ${personalAccounts.map(p => `
-              <option value="${p.id}" ${p.id === acc.parentAccountId ? 'selected' : ''}>${p.name} (${p.fbId || 'FB ID'})</option>
+              <option value="${p.id}" ${p.id === acc.parentAccountId ? 'selected' : ''}>${String(p.name || '').replace(/</g, '&lt;')} (${p.fbId || 'FB ID'})</option>
             `).join('')}
           </select>
         </label>
         <label style="margin-bottom:10px">
           <span style="font-size:12px;font-weight:600;color:var(--text)">Page Access Token (Tùy chọn):</span>
-          <input type="text" class="edit-token" placeholder="EAA..." value="${acc.token || ''}" style="margin-top:4px">
+          <input type="text" class="edit-token" placeholder="EAA..." value="${String(acc.token || '').replace(/"/g, '&quot;')}" style="margin-top:4px">
         </label>
         <label style="margin-bottom:8px">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;flex-wrap:wrap;gap:4px">
-            <span style="font-size:12px;font-weight:600;color:var(--text)">Danh sách nhóm riêng cho "${acc.name}":</span>
+            <span style="font-size:12px;font-weight:600;color:var(--text)">Danh sách nhóm riêng cho "${String(acc.name || '').replace(/</g, '&lt;')}":</span>
             ${cats.length ? `
               <div style="display:flex;align-items:center;gap:6px">
                 <span style="font-size:11px;color:var(--accent)">Nạp từ danh mục:</span>
                 <select class="cat-fill-select" data-id="${acc.id}" style="width:auto;padding:2px 6px;font-size:11px;background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;border-radius:6px">
                   <option value="">-- Chọn danh mục --</option>
-                  ${cats.map(c => `<option value="${c.id}">${c.name} (${(c.links||'').split(/\r?\n/).filter(Boolean).length} nhóm)</option>`).join('')}
+                  ${cats.map(c => `<option value="${c.id}">${String(c.name || '').replace(/</g, '&lt;')} (${(c.links||'').split(/\r?\n/).filter(Boolean).length} nhóm)</option>`).join('')}
                 </select>
               </div>` : ''}
           </div>
           <span style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:4px">Mỗi dòng 1 link (https://www.facebook.com/groups/...). Để trống để dùng chung nhóm ở bảng chính.</span>
-          <textarea class="edit-groups" rows="5" placeholder="https://www.facebook.com/groups/ten-nhom-1/&#10;https://www.facebook.com/groups/ten-nhom-2/&#10;Để trống = dùng chung nhóm ở bảng chính">${acc.groups || ''}</textarea>
+          <textarea class="edit-groups" rows="5" placeholder="https://www.facebook.com/groups/ten-nhom-1/&#10;https://www.facebook.com/groups/ten-nhom-2/&#10;Để trống = dùng chung nhóm ở bảng chính">${String(acc.groups || '').replace(/</g, '&lt;')}</textarea>
         </label>
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
           <button type="button" class="btn btn-light cancel-edit-btn" data-id="${acc.id}" style="padding:6px 14px;font-size:12px">Hủy</button>
@@ -605,10 +612,17 @@ async function render(opts = {}) {
       const acc = accs.find(a => a.id === id);
       if (!acc) return;
 
+      const editNowTs = Date.now();
+      const prevTokenVal = acc.token || null;
+      const prevGroupsVal = acc.groups || '';
+
       acc.name = newName;
       acc.pageId = newPageId;
       acc.fbId = newPageId;
-      if (newToken !== undefined) acc.token = newToken || null;
+      if (newToken !== undefined) {
+        acc.token = newToken || null;
+        if ((acc.token || null) !== prevTokenVal || !newToken) acc.tokenUpdatedAt = editNowTs;
+      }
 
       if (newParentId) {
         const parent = accs.find(p => p.id === newParentId);
@@ -623,6 +637,7 @@ async function render(opts = {}) {
       }
 
       acc.groups = newGroups;
+      if (acc.groups !== prevGroupsVal || !newGroups) acc.groupsUpdatedAt = editNowTs;
       await saveAccounts(accs);
 
       const { campaigns = {} } = await chrome.storage.local.get('campaigns');
@@ -724,7 +739,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     let username = '';
     try {
-      const { checkCurrentLicense } = await import('./license.js?v=20261218_1635');
+      const { checkCurrentLicense } = await import('./license.js?v=20261223_1100');
       const lic = await checkCurrentLicense(false);
       username = (lic?.username || '').trim().toLowerCase();
     } catch (_) {}
@@ -736,7 +751,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261223_1015');
+    const sb = await import('./supabase.js?v=20261223_1100');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
       await sb.pushLocalChangesToSupabase(username, ['accounts', 'deletedAccounts'], {

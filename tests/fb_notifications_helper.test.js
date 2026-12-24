@@ -773,3 +773,28 @@ test('sanitizeNotificationGroupName strips UI chrome like "Đoạn chat", extrac
   assert.equal(zaloMsg.includes('Đoạn chat'), false);
   assert.equal(zaloMsg.includes('Cuối năm rồi'), false);
 });
+
+test('parseNotificationTimeLabelAgeMs and 24h filter reject English calendar dates and English singular relative labels > 24h', () => {
+  const now = Date.UTC(2026, 11, 23, 4, 0, 0); // Dec 23, 2026 11:00 VN
+  assert.ok(parseNotificationTimeLabelAgeMs('Dec 15', now) >= 48 * 3600 * 1000);
+  assert.ok(parseNotificationTimeLabelAgeMs('15 Dec', now) >= 48 * 3600 * 1000);
+  assert.ok(parseNotificationTimeLabelAgeMs('May 10 at 2:30 PM', now) >= 48 * 3600 * 1000);
+  assert.ok(parseNotificationTimeLabelAgeMs('December 10, 2025', now) >= 48 * 3600 * 1000);
+
+  assert.equal(parseNotificationTimeLabelAgeMs('about an hour ago', now), 3600 * 1000);
+  assert.equal(parseNotificationTimeLabelAgeMs('a minute ago', now), 60 * 1000);
+  assert.equal(parseNotificationTimeLabelAgeMs('a day ago', now), 24 * 3600 * 1000);
+  assert.equal(parseNotificationTimeLabelAgeMs('a week ago', now), 7 * 24 * 3600 * 1000);
+  assert.equal(parseNotificationTimeLabelAgeMs('a month ago', now), 30 * 24 * 3600 * 1000);
+
+  assert.equal(isNotificationWithinLast24Hours({ timeLabel: 'Dec 15', createdAt: now }, now), false);
+  assert.equal(isNotificationWithinLast24Hours({ timeLabel: 'a week ago', createdAt: now }, now), false);
+  assert.equal(isNotificationWithinLast24Hours({ timeLabel: 'about an hour ago', createdAt: now }, now), true);
+
+  // Page names containing English months or dates after "·" must NOT hijack leading relative time!
+  assert.equal(parseNotificationTimeLabelAgeMs('27 phút · May 10', now), 27 * 60 * 1000);
+  assert.equal(parseNotificationTimeLabelAgeMs('27 phút · Shop 12/12', now), 27 * 60 * 1000);
+  assert.equal(parseNotificationTimeLabelAgeMs('Shop ABC · 27 phút', now), 27 * 60 * 1000);
+  assert.ok(parseNotificationTimeLabelAgeMs('May 10 at 2:30 PM · Page Name', now) >= 48 * 3600 * 1000);
+  assert.equal(isNotificationWithinLast24Hours({ timeLabel: '27 phút · May 10', createdAt: now }, now), true);
+});

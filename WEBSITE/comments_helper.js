@@ -295,32 +295,12 @@ export function pickCommentTextForPost(rawTemplate = '', multiSampleMode = 'spin
   return spinCommentText(chosen);
 }
 
-export function parseFacebookPostAgeDays(rawLabel = '', nowMs = Date.now()) {
-  const raw = String(rawLabel || '').replace(/\s+/g, ' ').trim();
+function parseSinglePostAgeSegmentDays(rawSeg = '', nowMs = Date.now()) {
+  const raw = String(rawSeg || '').replace(/\s+/g, ' ').trim();
   if (!raw) return null;
+  const rawLower = raw.toLowerCase();
   const s = normalizeVietnameseMatchText(raw);
   if (!s) return null;
-
-  // 1. Vừa xong / vài giây / phút / giờ
-  if (/(?:^|\b)(?:vua xong|just now|now|moi day)(?:\b|$)/i.test(s)) return 0;
-  if (/(?:^|\b)\d+\s*(?:giay|sec|secs|second|seconds|s)(?:\b|$)/i.test(s)) return 0;
-  if (/(?:^|\b)\d+\s*(?:phut|min|mins|minute|minutes|m)(?:\b|$)/i.test(s)) return 0;
-  const mHour = s.match(/(?:^|\b)(\d+)\s*(?:gio|tieng|hr|hrs|hour|hours|h)(?:\b|$)/i);
-  if (mHour) return Number(mHour[1]) / 24;
-
-  // 2. Hôm nay / Hôm qua
-  if (/(?:^|\b)(?:hom nay|today)(?:\b|$)/i.test(s)) return 0;
-  if (/(?:^|\b)(?:hom qua|yesterday)(?:\b|$)/i.test(s)) return 1;
-
-  // 3. X ngày / X tuần / X tháng / X năm
-  const mDay = s.match(/(?:^|\b)(\d+)\s*(?:ngay|day|days|d)(?:\b|$)/i);
-  if (mDay) return Number(mDay[1]);
-  const mWeek = s.match(/(?:^|\b)(\d+)\s*(?:tuan|week|weeks|w)(?:\b|$)/i);
-  if (mWeek) return Number(mWeek[1]) * 7;
-  const mMonthRel = s.match(/(?:^|\b)(\d+)\s*(?:thang|month|months|mo)(?:\b|$)/i);
-  if (mMonthRel && !/\d+\s*thang\s*\d+/.test(s)) return Number(mMonthRel[1]) * 30;
-  const mYearRel = s.match(/(?:^|\b)(\d+)\s*(?:nam|year|years|yr|yrs|y)(?:\b|$)/i);
-  if (mYearRel) return Number(mYearRel[1]) * 365;
 
   const nowDate = new Date(nowMs);
   const nowUtcDay = Date.UTC(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
@@ -339,33 +319,96 @@ export function parseFacebookPostAgeDays(rawLabel = '', nowMs = Date.now()) {
     return Math.max(0, Math.round((nowUtcDay - targetUtcDay) / 86400000));
   };
 
-  // 4. Ngày tiếng Việt: "16 thang 12", "16 thang 12, 2026", "16 thang 12 luc 14:30"
-  const mViDate = s.match(/(\d{1,2})\s*thang\s*(\d{1,2})(?:\s*,?\s*(?:nam\s*)?(\d{4}))?/i);
+  // 1. Ngày cụ thể phải kiểm tra TRƯỚC các đơn vị giờ/phút (tránh nhầm "10 tháng 12 lúc 14h" thành 14 giờ)
+  // 1a. Ngày tiếng Việt: "16 thang 12", "16 thang 12, 2026", "16 thang 12 luc 14:30"
+  const mViDate = s.match(/(\d{1,2})\s*(?:thang|thg)\s*(\d{1,2})(?:\s*,?\s*(?:nam\s*)?(\d{4}))?/i);
   if (mViDate) {
     return computeCalDiff(mViDate[3] ? Number(mViDate[3]) : 0, Number(mViDate[2]), Number(mViDate[1]));
   }
 
-  // 5. Ngày dạng DD/MM/YYYY hoặc DD-MM-YYYY
+  // 1b. Ngày dạng DD/MM/YYYY hoặc DD-MM-YYYY
   const mSlash = s.match(/(?:^|\b)(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\b|$)/);
   if (mSlash) {
     return computeCalDiff(Number(mSlash[3]), Number(mSlash[2]), Number(mSlash[1]));
   }
 
-  // 6. Ngày tiếng Anh: "Dec 16", "December 15, 2026", "16 Dec"
+  // 1c. Ngày tiếng Anh: "Dec 16", "December 15, 2026", "16 Dec"
+  // So khớp trên rawLower (giữ dấu tiếng Việt) để không nhận nhầm "Máy 10" / "Mấy 2" thành tháng 5 ("May")
   const MONTHS = {
     jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
     may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
     sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12
   };
-  const mEn1 = s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:\s*,?\s*(\d{4}))?\b/i);
+  const mEn1 = rawLower.match(/^(?:on\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:\s*,?\s*(\d{4}))?(?:\b|$)/i);
   if (mEn1) {
     return computeCalDiff(mEn1[3] ? Number(mEn1[3]) : 0, MONTHS[mEn1[1].toLowerCase()], Number(mEn1[2]));
   }
-  const mEn2 = s.match(/\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*,?\s*(\d{4}))?\b/i);
+  const mEn2 = rawLower.match(/^(?:on\s+)?(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*,?\s*(\d{4}))?(?:\b|$)/i);
   if (mEn2) {
     return computeCalDiff(mEn2[3] ? Number(mEn2[3]) : 0, MONTHS[mEn2[2].toLowerCase()], Number(mEn2[1]));
   }
 
+  // 1d. Thứ trong tuần (VD: "Thu 7 luc 14:20", "Saturday at 2 PM")
+  const WEEKDAY_MAP = {
+    'chu nhat': 0, cn: 0, sunday: 0, sun: 0,
+    'thu 2': 1, 'thu hai': 1, t2: 1, monday: 1, mon: 1,
+    'thu 3': 2, 'thu ba': 2, t3: 2, tuesday: 2, tue: 2,
+    'thu 4': 3, 'thu tu': 3, t4: 3, wednesday: 3, wed: 3,
+    'thu 5': 4, 'thu nam': 4, t5: 4, thursday: 4, thu: 4,
+    'thu 6': 5, 'thu sau': 5, t6: 5, friday: 5, fri: 5,
+    'thu 7': 6, 'thu bay': 6, t7: 6, saturday: 6, sat: 6
+  };
+  const mWeekday = s.match(/^(chu nhat|cn|thu\s*(?:hai|ba|tu|nam|sau|bay|[2-7])|t[2-7]|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)(?:\b|$)/i);
+  if (mWeekday) {
+    const key = mWeekday[1].replace(/\s+/g, ' ').toLowerCase();
+    const targetDow = WEEKDAY_MAP[key];
+    if (targetDow !== undefined) {
+      const todayDow = nowDate.getDay();
+      const diff = (todayDow - targetDow + 7) % 7;
+      return diff === 0 ? 7 : diff;
+    }
+  }
+
+  // 1e. Cụm từ tương đối số ít tiếng Anh ("about an hour ago", "a day ago", "a week ago", ...)
+  if (/\b(?:about\s+)?(?:a|an)\s+(?:sec|second|min|minute)\b/i.test(rawLower)) return 0;
+  if (/\b(?:about\s+)?(?:a|an)\s+(?:hr|hour)\b/i.test(rawLower)) return 1 / 24;
+  if (/\b(?:about\s+)?a\s+day\b/i.test(rawLower)) return 1;
+  if (/\b(?:about\s+)?a\s+week\b/i.test(rawLower)) return 7;
+  if (/\b(?:about\s+)?a\s+month\b/i.test(rawLower)) return 30;
+  if (/\b(?:about\s+)?a\s+year\b/i.test(rawLower)) return 365;
+
+  // 2. Vừa xong / vài giây / phút / giờ
+  if (/(?:^|\b)(?:vua xong|just now|now|moi day)(?:\b|$)/i.test(s)) return 0;
+  if (/(?:^|\b)\d+\s*(?:giay|sec|secs|second|seconds|s)(?:\b|$)/i.test(s)) return 0;
+  if (/(?:^|\b)\d+\s*(?:phut|min|mins|minute|minutes|m)(?:\b|$)/i.test(s)) return 0;
+  const mHour = s.match(/(?:^|\b)(\d+)\s*(?:gio|tieng|hr|hrs|hour|hours|h)(?:\b|$)/i);
+  if (mHour) return Number(mHour[1]) / 24;
+
+  // 3. Hôm nay / Hôm qua
+  if (/(?:^|\b)(?:hom nay|today)(?:\b|$)/i.test(s)) return 0;
+  if (/(?:^|\b)(?:hom qua|yesterday)(?:\b|$)/i.test(s)) return 1;
+
+  // 4. X ngày / X tuần / X tháng / X năm
+  const mDay = s.match(/(?:^|\b)(\d+)\s*(?:ngay|day|days|d)(?:\b|$)/i);
+  if (mDay) return Number(mDay[1]);
+  const mWeek = s.match(/(?:^|\b)(\d+)\s*(?:tuan|week|weeks|w)(?:\b|$)/i);
+  if (mWeek) return Number(mWeek[1]) * 7;
+  const mMonthRel = s.match(/(?:^|\b)(\d+)\s*(?:thang|month|months|mo)(?:\b|$)/i);
+  if (mMonthRel && !/\d+\s*thang\s*\d+/.test(s)) return Number(mMonthRel[1]) * 30;
+  const mYearRel = s.match(/(?:^|\b)(\d+)\s*(?:nam|year|years|yr|yrs|y)(?:\b|$)/i);
+  if (mYearRel) return Number(mYearRel[1]) * 365;
+
+  return null;
+}
+
+export function parseFacebookPostAgeDays(rawLabel = '', nowMs = Date.now()) {
+  const raw = String(rawLabel || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return null;
+  const segments = raw.split(/\s*[·•]\s*/).map(p => p.trim()).filter(Boolean);
+  for (const seg of segments) {
+    const parsed = parseSinglePostAgeSegmentDays(seg, nowMs);
+    if (parsed !== null) return parsed;
+  }
   return null;
 }
 

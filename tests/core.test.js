@@ -165,3 +165,46 @@ test('auto-join group helpers clamp 10%-100% rate, compute quota, and enforce ca
   assert.equal(shouldAllowAutoJoinOnJob({ autoJoinGroup: true, autoJoinGroupRate: 100, jobs: [{}, {}], autoJoinedCount: 1 }), true);
   assert.equal(shouldAllowAutoJoinOnJob({ autoJoinGroup: true, autoJoinGroupRate: 100, jobs: [{}, {}], autoJoinedCount: 2 }), false);
 });
+
+test('parseProxyString enforces strict ports and handles mixed colon+whitespace auth formats without dropping credentials', async () => {
+  const { parseProxyString, normalizeProxyString } = await import('../core.js');
+
+  // Mixed host:port + space + user pass (Excel/chat paste)
+  const mixed1 = parseProxyString('160.250.59.145:30146 user1 pass1');
+  assert.ok(mixed1);
+  assert.equal(mixed1.host, '160.250.59.145');
+  assert.equal(mixed1.port, 30146);
+  assert.equal(mixed1.username, 'user1');
+  assert.equal(mixed1.password, 'pass1');
+  assert.equal(normalizeProxyString('160.250.59.145:30146 user1 pass1'), '160.250.59.145:30146:user1:pass1');
+
+  // Mixed host:port + space + user:pass
+  const mixed2 = parseProxyString('1.2.3.4:8080\tmyuser:mypass');
+  assert.ok(mixed2);
+  assert.equal(mixed2.host, '1.2.3.4');
+  assert.equal(mixed2.port, 8080);
+  assert.equal(mixed2.username, 'myuser');
+  assert.equal(mixed2.password, 'mypass');
+
+  // Mixed host:port + space + password containing "::" must NOT collapse "::"
+  const mixedDoubleColon = parseProxyString('1.2.3.4:8080 user:p::ss');
+  assert.ok(mixedDoubleColon);
+  assert.equal(mixedDoubleColon.host, '1.2.3.4');
+  assert.equal(mixedDoubleColon.port, 8080);
+  assert.equal(mixedDoubleColon.username, 'user');
+  assert.equal(mixedDoubleColon.password, 'p::ss');
+
+  // Mixed host:port + space + user@mail.com + Pass@123
+  const mixedWithAt = parseProxyString('1.2.3.4:8080 user@mail.com Pass@123');
+  assert.ok(mixedWithAt);
+  assert.equal(mixedWithAt.host, '1.2.3.4');
+  assert.equal(mixedWithAt.port, 8080);
+  assert.equal(mixedWithAt.username, 'user@mail.com');
+  assert.equal(mixedWithAt.password, 'Pass@123');
+
+  // Invalid trailing chars in port must be rejected (never silently parsed by parseInt)
+  assert.equal(parseProxyString('1.2.3.4:8080abc'), null);
+  assert.equal(parseProxyString('1.2.3.4:99999'), null);
+  assert.equal(parseProxyString('1.2.3.4:0'), null);
+  assert.equal(parseProxyString('user:pass@1.2.3.4:8080xyz'), null);
+});

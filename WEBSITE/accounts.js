@@ -1,5 +1,5 @@
 // accounts.js – Quản lý nhiều tài khoản Facebook
-import { enforceLicenseGate } from './license.js?v=20261218_1635';
+import { enforceLicenseGate } from './license.js?v=20261223_1100';
 await enforceLicenseGate();
 import { initSyncModal, exportJsonBackup, parseJsonFile, applyRestoredData } from './sync_helper.js';
 import {
@@ -28,7 +28,7 @@ import {
   snapshotOpenEditBox,
   restoreOpenEditBox
 } from './core.js';
-import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261223_1015';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261223_1100';
 
 const $ = id => document.getElementById(id);
 
@@ -173,7 +173,8 @@ function checkAndReleaseRateLimitAccounts(accounts) {
           ...acc,
           rateLimitRestricted: false,
           rateLimitReleasedAt: now,
-          accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup
+          accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup,
+          accountGroupUpdatedAt: now
         };
         delete restoredAcc.rateLimitRestrictedUntil;
         delete restoredAcc.rateLimitRestrictedAt;
@@ -324,15 +325,63 @@ async function loadAccountGroupsList() {
   return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
 }
 
-async function saveAccountGroupsList(groupsList) {
+function escAttrVal(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function releaseRateLimitOnAccountIfNeeded(acc, targetGroup, nowTs = Date.now()) {
+  if (!acc || targetGroup === 'Acc nuôi') return;
+  const wasRestricted = Boolean(
+    acc.rateLimitRestricted === true ||
+    (acc.rateLimitRestrictedUntil && nowTs < Number(acc.rateLimitRestrictedUntil)) ||
+    acc.accountGroup === 'Acc nuôi'
+  );
+  if (wasRestricted) {
+    acc.rateLimitRestricted = false;
+    acc.rateLimitReleasedAt = nowTs;
+    delete acc.rateLimitRestrictedUntil;
+    delete acc.rateLimitRestrictedAt;
+    delete acc.rateLimitReason;
+    delete acc.previousAccountGroup;
+  }
+}
+
+async function saveAccountGroupsList(groupsList, { deletedGroupName = null, restoredGroupName = null } = {}) {
   const cleanList = Array.from(new Set((groupsList || []).map(g => String(g || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'vi'));
-  await chrome.storage.local.set({ accountGroupsList: cleanList });
+  const { deletedAccountGroups = {}, accountGroupsUpdatedAt = {} } = await chrome.storage.local.get(['deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
+  const nextDeletedMap = { ...(deletedAccountGroups && typeof deletedAccountGroups === 'object' ? deletedAccountGroups : {}) };
+  const nextUpdatedMap = { ...(accountGroupsUpdatedAt && typeof accountGroupsUpdatedAt === 'object' ? accountGroupsUpdatedAt : {}) };
+  const nowTs = Date.now();
+  let delChanged = false;
+  let updChanged = false;
+  if (deletedGroupName && String(deletedGroupName).trim()) {
+    const delKey = String(deletedGroupName).trim();
+    nextDeletedMap[delKey] = nowTs;
+    delChanged = true;
+  }
+  if (restoredGroupName && String(restoredGroupName).trim()) {
+    const resKey = String(restoredGroupName).trim();
+    nextUpdatedMap[resKey] = nowTs;
+    updChanged = true;
+    if (nextDeletedMap[resKey]) {
+      delete nextDeletedMap[resKey];
+      delChanged = true;
+    }
+  }
+  const toSave = { accountGroupsList: cleanList };
+  if (delChanged) toSave.deletedAccountGroups = nextDeletedMap;
+  if (updChanged) toSave.accountGroupsUpdatedAt = nextUpdatedMap;
+  await chrome.storage.local.set(toSave);
   const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
   if (isWebPlatform && window.chrome?.runtime?.sendToExtension) {
     try {
       await window.chrome.runtime.sendToExtension({
         type: 'SYNC_DATA_TO_EXTENSION',
-        data: { accountGroupsList: cleanList }
+        data: toSave
       });
     } catch (_) {}
   }
@@ -531,26 +580,26 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
     const cur = accounts[existingIdx];
     cur.type = 'personal';
     cur.name = name || cur.name;
-    if (email) cur.email = email;
-    if (pass) cur.password = pass;
+    if (email) { cur.email = email; cur.emailUpdatedAt = nowTs; }
+    if (pass) { cur.password = pass; cur.passwordUpdatedAt = nowTs; }
     if (twoFactor) { cur.twoFactor = twoFactor; cur.twoFactorUpdatedAt = nowTs; }
     if (cleanMessengerPin) { cur.messengerPin = cleanMessengerPin; cur.messengerPinUpdatedAt = nowTs; }
     if (proxy !== null && proxy !== undefined) { cur.proxy = proxy; cur.proxyUpdatedAt = nowTs; }
     if (cookies) cur.cookies = cookies;
-    if (token) cur.token = token;
+    if (token) { cur.token = token; cur.tokenUpdatedAt = nowTs; }
     if (cleanCUser) cur.fbId = cleanCUser;
-    if (cleanAccGroup) cur.accountGroup = cleanAccGroup;
+    if (cleanAccGroup) { cur.accountGroup = cleanAccGroup; cur.accountGroupUpdatedAt = nowTs; }
     cur.status = 'active';
     cur.errorMsg = null;
     cur.lastCookieSync = nowTs;
     cur.addedAt = cur.addedAt || nowTs;
     cur.readdedAt = nowTs;
-    if (groups) cur.groups = groups;
+    if (groups) { cur.groups = groups; cur.groupsUpdatedAt = nowTs; }
     const savedList = await saveAccounts(accounts, { allowReduce: false });
     syncAccountsToCloudImmediately(savedList, { allowReduce: false }).catch(() => {});
     if (cleanAccGroup) {
       loadAccountGroupsList().then(list => {
-        if (!list.includes(cleanAccGroup)) saveAccountGroupsList([...list, cleanAccGroup]);
+        if (!list.includes(cleanAccGroup)) saveAccountGroupsList([...list, cleanAccGroup], { restoredGroupName: cleanAccGroup });
       }).catch(() => {});
     }
     return { isExisting: true, account: cur };
@@ -560,15 +609,22 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
       type: 'personal',
       name: name || (cleanCUser ? `FB Nick (${cleanCUser})` : 'Tài khoản FB'),
       email: email || '',
+      ...(email ? { emailUpdatedAt: nowTs } : {}),
       password: pass || '',
+      ...(pass ? { passwordUpdatedAt: nowTs } : {}),
       twoFactor: twoFactor || null,
+      ...(twoFactor ? { twoFactorUpdatedAt: nowTs } : {}),
       messengerPin: cleanMessengerPin,
+      ...(cleanMessengerPin ? { messengerPinUpdatedAt: nowTs } : {}),
       proxy: proxy || null,
       ...(proxy ? { proxyUpdatedAt: nowTs } : {}),
       cookies: cookies || '',
       token: token || null,
+      ...(token ? { tokenUpdatedAt: nowTs } : {}),
       groups: groups || '',
+      ...(groups ? { groupsUpdatedAt: nowTs } : {}),
       accountGroup: cleanAccGroup || '',
+      ...(cleanAccGroup ? { accountGroupUpdatedAt: nowTs } : {}),
       addedVia: twoFactor ? 'via' : 'password',
       fbId: cleanCUser || '',
       status: 'active',
@@ -582,7 +638,7 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
     syncAccountsToCloudImmediately(savedList, { allowReduce: false }).catch(() => {});
     if (cleanAccGroup) {
       loadAccountGroupsList().then(list => {
-        if (!list.includes(cleanAccGroup)) saveAccountGroupsList([...list, cleanAccGroup]);
+        if (!list.includes(cleanAccGroup)) saveAccountGroupsList([...list, cleanAccGroup], { restoredGroupName: cleanAccGroup });
       }).catch(() => {});
     }
     return { isExisting: false, account: newAcc };
@@ -847,31 +903,41 @@ $('loginBtn').onclick = async () => {
       const existingIdx = accounts.findIndex(a => a && a.type !== 'fanpage' && a.email && a.email.trim().toLowerCase() === cleanEmail);
       const isExisting = existingIdx >= 0;
 
+      const nowDraftTs = Date.now();
       if (isExisting) {
         accounts[existingIdx].name = name || accounts[existingIdx].name;
         accounts[existingIdx].password = pass;
-        if (twoFactor) { accounts[existingIdx].twoFactor = twoFactor; accounts[existingIdx].twoFactorUpdatedAt = Date.now(); }
-        if (messengerPin) { accounts[existingIdx].messengerPin = messengerPin; accounts[existingIdx].messengerPinUpdatedAt = Date.now(); }
-        if (normalizedProxy !== null) { accounts[existingIdx].proxy = normalizedProxy; accounts[existingIdx].proxyUpdatedAt = Date.now(); }
-        if (groups) accounts[existingIdx].groups = groups;
-        if (accountGroup) accounts[existingIdx].accountGroup = accountGroup;
+        accounts[existingIdx].passwordUpdatedAt = nowDraftTs;
+        if (twoFactor) { accounts[existingIdx].twoFactor = twoFactor; accounts[existingIdx].twoFactorUpdatedAt = nowDraftTs; }
+        if (messengerPin) { accounts[existingIdx].messengerPin = messengerPin; accounts[existingIdx].messengerPinUpdatedAt = nowDraftTs; }
+        if (normalizedProxy !== null) { accounts[existingIdx].proxy = normalizedProxy; accounts[existingIdx].proxyUpdatedAt = nowDraftTs; }
+        if (groups) { accounts[existingIdx].groups = groups; accounts[existingIdx].groupsUpdatedAt = nowDraftTs; }
+        if (accountGroup) { accounts[existingIdx].accountGroup = accountGroup; accounts[existingIdx].accountGroupUpdatedAt = nowDraftTs; }
+        accounts[existingIdx].addedAt = accounts[existingIdx].addedAt || nowDraftTs;
+        accounts[existingIdx].readdedAt = nowDraftTs;
         await saveAccounts(accounts);
       } else {
         const detectedFbId = email.match(/^\d+$/) ? email : '';
-        const nowDraftTs = Date.now();
         accounts.push({
           id: crypto.randomUUID(),
           type: 'personal',
           name,
           email,
+          ...(email ? { emailUpdatedAt: nowDraftTs } : {}),
           password: pass,
+          ...(pass ? { passwordUpdatedAt: nowDraftTs } : {}),
           twoFactor: twoFactor || null,
+          ...(twoFactor ? { twoFactorUpdatedAt: nowDraftTs } : {}),
           messengerPin: messengerPin || null,
+          ...(messengerPin ? { messengerPinUpdatedAt: nowDraftTs } : {}),
           proxy: normalizedProxy,
+          ...(normalizedProxy ? { proxyUpdatedAt: nowDraftTs } : {}),
           cookies: '',
           token: null,
           groups,
+          ...(groups ? { groupsUpdatedAt: nowDraftTs } : {}),
           accountGroup: accountGroup || '',
+          ...(accountGroup ? { accountGroupUpdatedAt: nowDraftTs } : {}),
           addedVia: twoFactor ? 'via' : 'password',
           fbId: detectedFbId,
           lastCookieSync: nowDraftTs,
@@ -1238,42 +1304,54 @@ $('addCookieBtn').onclick = async () => {
       accounts[existingIdx].type = 'personal';
       accounts[existingIdx].name = name;
       if (finalCookieStr) accounts[existingIdx].cookies = finalCookieStr;
-      if (token) accounts[existingIdx].token = token;
-      if (password) accounts[existingIdx].password = password;
+      if (token) { accounts[existingIdx].token = token; accounts[existingIdx].tokenUpdatedAt = nowCookieTs; }
+      if (password) { accounts[existingIdx].password = password; accounts[existingIdx].passwordUpdatedAt = nowCookieTs; }
       if (twoFactor) { accounts[existingIdx].twoFactor = twoFactor; accounts[existingIdx].twoFactorUpdatedAt = nowCookieTs; }
       if (messengerPin) { accounts[existingIdx].messengerPin = messengerPin; accounts[existingIdx].messengerPinUpdatedAt = nowCookieTs; }
       if (normalizedProxy !== null) { accounts[existingIdx].proxy = normalizedProxy; accounts[existingIdx].proxyUpdatedAt = nowCookieTs; }
       if (cUser) accounts[existingIdx].fbId = cUser;
-      if (cUser || parsed.email) accounts[existingIdx].email = cUser || parsed.email || accounts[existingIdx].email;
+      if (cUser || parsed.email) {
+        accounts[existingIdx].email = cUser || parsed.email || accounts[existingIdx].email;
+        accounts[existingIdx].emailUpdatedAt = nowCookieTs;
+      }
       accounts[existingIdx].lastCookieSync = nowCookieTs;
       accounts[existingIdx].addedAt = accounts[existingIdx].addedAt || nowCookieTs;
       accounts[existingIdx].readdedAt = nowCookieTs;
-      if (groups) accounts[existingIdx].groups = groups;
-      if (accountGroup) accounts[existingIdx].accountGroup = accountGroup;
+      if (groups) { accounts[existingIdx].groups = groups; accounts[existingIdx].groupsUpdatedAt = nowCookieTs; }
+      if (accountGroup) { accounts[existingIdx].accountGroup = accountGroup; accounts[existingIdx].accountGroupUpdatedAt = nowCookieTs; }
       accId = accounts[existingIdx].id;
       const savedList = await saveAccounts(accounts, { allowReduce: false });
       syncAccountsToCloudImmediately(savedList, { allowReduce: false }).catch(() => {});
       if (accountGroup) {
         loadAccountGroupsList().then(list => {
-          if (!list.includes(accountGroup)) saveAccountGroupsList([...list, accountGroup]);
+          if (!list.includes(accountGroup)) saveAccountGroupsList([...list, accountGroup], { restoredGroupName: accountGroup });
         }).catch(() => {});
       }
       msg(`🔄 Đã cập nhật tài khoản "${name}" (FB ID: ${cUser || 'N/A'})!`);
     } else {
       accId = crypto.randomUUID();
+      const resolvedEmailVal = cUser || parsed.email || '';
       accounts.push({
         id: accId,
         type: 'personal',
         name,
-        email: cUser || parsed.email || '',
+        email: resolvedEmailVal,
+        ...(resolvedEmailVal ? { emailUpdatedAt: nowCookieTs } : {}),
         password: password,
+        ...(password ? { passwordUpdatedAt: nowCookieTs } : {}),
         twoFactor: twoFactor,
+        ...(twoFactor ? { twoFactorUpdatedAt: nowCookieTs } : {}),
         messengerPin: messengerPin,
+        ...(messengerPin ? { messengerPinUpdatedAt: nowCookieTs } : {}),
         proxy: normalizedProxy,
+        ...(normalizedProxy ? { proxyUpdatedAt: nowCookieTs } : {}),
         cookies: finalCookieStr || '',
         token: token || null,
+        ...(token ? { tokenUpdatedAt: nowCookieTs } : {}),
         groups,
+        ...(groups ? { groupsUpdatedAt: nowCookieTs } : {}),
         accountGroup: accountGroup || '',
+        ...(accountGroup ? { accountGroupUpdatedAt: nowCookieTs } : {}),
         addedVia: (password && twoFactor) ? 'via' : (token ? 'token' : 'cookies'),
         fbId: cUser || '',
         lastCookieSync: nowCookieTs,
@@ -1284,7 +1362,7 @@ $('addCookieBtn').onclick = async () => {
       syncAccountsToCloudImmediately(savedList, { allowReduce: false }).catch(() => {});
       if (accountGroup) {
         loadAccountGroupsList().then(list => {
-          if (!list.includes(accountGroup)) saveAccountGroupsList([...list, accountGroup]);
+          if (!list.includes(accountGroup)) saveAccountGroupsList([...list, accountGroup], { restoredGroupName: accountGroup });
         }).catch(() => {});
       }
     }
@@ -1455,16 +1533,26 @@ function openManageAccountGroupsModal() {
         const newName = prompt(`Nhập tên mới cho nhóm "${g}":`, g);
         if (!newName || !newName.trim() || newName.trim() === g) return;
         const cleanNew = newName.trim();
+        const nowTs = Date.now();
         const currentGroups = await loadAccountGroupsList();
         const updatedList = currentGroups.map(name => name === g ? cleanNew : name);
-        await saveAccountGroupsList(updatedList);
+        await saveAccountGroupsList(updatedList, { deletedGroupName: g, restoredGroupName: cleanNew });
 
         // Update in accounts
         const curAccs = await loadAccounts();
         let changed = false;
         curAccs.forEach(a => {
           if (a.accountGroup === g) {
+            releaseRateLimitOnAccountIfNeeded(a, cleanNew, nowTs);
             a.accountGroup = cleanNew;
+            a.accountGroupUpdatedAt = nowTs;
+            if (cleanNew !== RELOGIN_ACCOUNT_GROUP && isAccountReloginRequired(a)) {
+              a.reloginRequired = false;
+              a.reloginResolvedAt = nowTs;
+              delete a.reloginFlaggedAt;
+              delete a.reloginReason;
+              delete a.previousReloginGroup;
+            }
             changed = true;
           }
         });
@@ -1480,16 +1568,26 @@ function openManageAccountGroupsModal() {
       // Delete
       row.querySelector('.btn-del-grp').onclick = async () => {
         if (!confirm(`Xóa nhóm "${g}"?\n\nCác tài khoản đang thuộc nhóm này sẽ không bị xóa, chỉ được chuyển về trạng thái "Chưa phân nhóm".`)) return;
+        const nowTs = Date.now();
         const currentGroups = await loadAccountGroupsList();
         const updatedList = currentGroups.filter(name => name !== g);
-        await saveAccountGroupsList(updatedList);
+        await saveAccountGroupsList(updatedList, { deletedGroupName: g });
 
         // Clear in accounts
         const curAccs = await loadAccounts();
         let changed = false;
         curAccs.forEach(a => {
           if (a.accountGroup === g) {
+            releaseRateLimitOnAccountIfNeeded(a, '', nowTs);
             a.accountGroup = '';
+            a.accountGroupUpdatedAt = nowTs;
+            if (isAccountReloginRequired(a)) {
+              a.reloginRequired = false;
+              a.reloginResolvedAt = nowTs;
+              delete a.reloginFlaggedAt;
+              delete a.reloginReason;
+              delete a.previousReloginGroup;
+            }
             changed = true;
           }
         });
@@ -1515,7 +1613,7 @@ function openManageAccountGroupsModal() {
       alert(`Nhóm "${val}" đã tồn tại!`);
       return;
     }
-    await saveAccountGroupsList([...currentGroups, val]);
+    await saveAccountGroupsList([...currentGroups, val], { restoredGroupName: val });
     inputNew.value = '';
     msg(`➕ Đã tạo nhóm "${val}".`);
     await refreshList();
@@ -1894,30 +1992,30 @@ async function render(opts = {}) {
       <div class="acc-edit-box" id="editBox_${acc.id}" style="display:none">
         <label style="margin-bottom:10px">
           <span style="font-size:12px;font-weight:600;color:var(--text)">Tên hiển thị:</span>
-          <input type="text" class="edit-name" value="${acc.name.replace(/"/g, '&quot;')}" style="margin-top:4px">
+          <input type="text" class="edit-name" value="${escAttrVal(acc.name)}" style="margin-top:4px">
         </label>
         <label style="margin-bottom:10px">
           <span style="font-size:12px;font-weight:600;color:var(--text)">Nhóm tài khoản:</span>
           <select class="edit-acc-group" style="margin-top:4px;width:100%;padding:8px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a">
             <option value="">-- Chưa phân nhóm --</option>
-            ${allGroups.map(g => `<option value="${g.replace(/"/g, '&quot;')}" ${acc.accountGroup === g ? 'selected' : ''}>📁 ${g}</option>`).join('')}
+            ${allGroups.map(g => `<option value="${escAttrVal(g)}" ${acc.accountGroup === g ? 'selected' : ''}>📁 ${escAttrVal(g)}</option>`).join('')}
           </select>
         </label>
         <label style="margin-bottom:10px">
           <span style="font-size:12px;font-weight:600;color:var(--text)">Email / SĐT đăng nhập:</span>
-          <input type="text" class="edit-email" placeholder="email@gmail.com hoặc SĐT" value="${acc.email || ''}" style="margin-top:4px">
+          <input type="text" class="edit-email" placeholder="email@gmail.com hoặc SĐT" value="${escAttrVal(acc.email || '')}" style="margin-top:4px">
         </label>
         <label style="margin-bottom:10px">
           <span style="font-size:12px;font-weight:600;color:var(--text)">Mật khẩu Facebook (để tự động đăng nhập khi bị đăng xuất):</span>
-          <input type="password" class="edit-pass" placeholder="Nhập mật khẩu Facebook nếu muốn tự động đăng nhập..." value="${acc.password || ''}" style="margin-top:4px">
+          <input type="password" class="edit-pass" placeholder="Nhập mật khẩu Facebook nếu muốn tự động đăng nhập..." value="${escAttrVal(acc.password || '')}" style="margin-top:4px">
         </label>
         <label style="margin-bottom:10px">
           <span style="font-size:12px;font-weight:600;color:var(--text)">Mã bảo mật 2FA Secret Key (để tự động giải mã không cần nhập tay):</span>
-          <input type="text" class="edit-2fa" placeholder="Ví dụ: JBSWY3DPEHPK3PXP..." value="${acc.twoFactor || ''}" style="margin-top:4px">
+          <input type="text" class="edit-2fa" placeholder="Ví dụ: JBSWY3DPEHPK3PXP..." value="${escAttrVal(acc.twoFactor || '')}" style="margin-top:4px">
         </label>
         <label style="margin-bottom:10px">
           <span style="font-size:12px;font-weight:600;color:var(--text)">Mã PIN Messenger (6 số - tự động mở khóa khi kiểm tra tin nhắn mã hóa đầu cuối):</span>
-          <input type="text" class="edit-messenger-pin" inputmode="numeric" maxlength="12" placeholder="Ví dụ: 123456 (để trống nếu nick không bật mã PIN)" value="${(acc.messengerPin || '').replace(/"/g, '&quot;')}" style="margin-top:4px">
+          <input type="text" class="edit-messenger-pin" inputmode="numeric" maxlength="12" placeholder="Ví dụ: 123456 (để trống nếu nick không bật mã PIN)" value="${escAttrVal(acc.messengerPin || '')}" style="margin-top:4px">
         </label>
         <label style="margin-bottom:10px">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;gap:6px;flex-wrap:wrap">
@@ -1927,23 +2025,23 @@ async function render(opts = {}) {
               <button type="button" class="btn btn-light test-edit-proxy-btn" data-id="${acc.id}" style="font-size:10px;padding:2px 8px;border-radius:6px;border:1px solid #cbd5e1;font-weight:600" title="Kiểm tra kết nối và độ trễ của Proxy">⚡ Kiểm tra Proxy</button>
             </div>
           </div>
-          <input type="text" class="edit-proxy" placeholder="VD: 160.250.59.145:30146:user:pass hoặc IP:Port (để trống = dùng IP máy)" value="${(acc.proxy || '').replace(/"/g, '&quot;')}" style="margin-top:2px">
+          <input type="text" class="edit-proxy" placeholder="VD: 160.250.59.145:30146:user:pass hoặc IP:Port (để trống = dùng IP máy)" value="${escAttrVal(acc.proxy || '')}" style="margin-top:2px">
           <div class="edit-proxy-status" id="editProxyStatus_${acc.id}" style="display:none;font-size:11.5px;margin-top:4px;padding:4px 8px;border-radius:6px"></div>
         </label>
         <label style="margin-bottom:8px">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;flex-wrap:wrap;gap:4px">
-            <span style="font-size:12px;font-weight:600;color:var(--text)">Danh sách nhóm riêng cho "${acc.name}":</span>
+            <span style="font-size:12px;font-weight:600;color:var(--text)">Danh sách nhóm riêng cho "${escAttrVal(acc.name)}":</span>
             ${cats.length ? `
               <div style="display:flex;align-items:center;gap:6px">
                 <span style="font-size:11px;color:var(--accent)">Nạp từ danh mục:</span>
                 <select class="cat-fill-select" data-id="${acc.id}" style="width:auto;padding:2px 6px;font-size:11px;background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;border-radius:6px">
                   <option value="">-- Chọn danh mục --</option>
-                  ${cats.map(c => `<option value="${c.id}">${c.name} (${(c.links||'').split(/\r?\n/).filter(Boolean).length} nhóm)</option>`).join('')}
+                  ${cats.map(c => `<option value="${escAttrVal(c.id)}">${escAttrVal(c.name)} (${(c.links||'').split(/\r?\n/).filter(Boolean).length} nhóm)</option>`).join('')}
                 </select>
               </div>` : ''}
           </div>
           <span style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:4px">Mỗi dòng 1 link (https://www.facebook.com/groups/...). Để trống để dùng chung nhóm ở bảng chính.</span>
-          <textarea class="edit-groups" rows="5" placeholder="https://www.facebook.com/groups/ten-nhom-1/&#10;https://www.facebook.com/groups/ten-nhom-2/&#10;Để trống = dùng chung nhóm ở bảng chính">${acc.groups || ''}</textarea>
+          <textarea class="edit-groups" rows="5" placeholder="https://www.facebook.com/groups/ten-nhom-1/&#10;https://www.facebook.com/groups/ten-nhom-2/&#10;Để trống = dùng chung nhóm ở bảng chính">${escAttrVal(acc.groups || '')}</textarea>
         </label>
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
           <button type="button" class="btn btn-light cancel-edit-btn" data-id="${acc.id}" style="padding:6px 14px;font-size:12px">Hủy</button>
@@ -2057,25 +2155,34 @@ async function render(opts = {}) {
       if (!acc) return;
 
       const editNowTs = Date.now();
+      const prevEmailVal = acc.email || '';
+      const prevPassVal = acc.password || '';
       const prevProxyVal = acc.proxy || null;
       const prevTwoFactorVal = acc.twoFactor || null;
       const prevMessengerPinVal = acc.messengerPin || null;
+      const prevGroupsVal = acc.groups || '';
+      const prevAccGroupVal = acc.accountGroup || '';
 
       acc.name = newName;
-      if (newEmail) acc.email = newEmail;
-      if (newPass) acc.password = newPass;
+      acc.email = newEmail;
+      if (acc.email !== prevEmailVal || !newEmail) acc.emailUpdatedAt = editNowTs;
+      acc.password = newPass;
+      if (acc.password !== prevPassVal || !newPass) acc.passwordUpdatedAt = editNowTs;
       acc.twoFactor = new2FA || null;
-      if ((acc.twoFactor || null) !== prevTwoFactorVal) acc.twoFactorUpdatedAt = editNowTs;
+      if ((acc.twoFactor || null) !== prevTwoFactorVal || !new2FA) acc.twoFactorUpdatedAt = editNowTs;
       acc.messengerPin = newMessengerPin;
-      if ((acc.messengerPin || null) !== prevMessengerPinVal) acc.messengerPinUpdatedAt = editNowTs;
+      if ((acc.messengerPin || null) !== prevMessengerPinVal || !newMessengerPin) acc.messengerPinUpdatedAt = editNowTs;
       acc.proxy = newProxy;
       if ((acc.proxy || null) !== prevProxyVal || !newProxy) acc.proxyUpdatedAt = editNowTs;
       acc.groups = newGroups;
+      if (acc.groups !== prevGroupsVal || !newGroups) acc.groupsUpdatedAt = editNowTs;
       const newAccGroup = box.querySelector('.edit-acc-group')?.value || '';
+      releaseRateLimitOnAccountIfNeeded(acc, newAccGroup, editNowTs);
       acc.accountGroup = newAccGroup;
+      if (acc.accountGroup !== prevAccGroupVal || !newAccGroup) acc.accountGroupUpdatedAt = editNowTs;
       if (newAccGroup !== RELOGIN_ACCOUNT_GROUP && isAccountReloginRequired(acc)) {
         acc.reloginRequired = false;
-        acc.reloginResolvedAt = Date.now();
+        acc.reloginResolvedAt = editNowTs;
         delete acc.reloginFlaggedAt;
         delete acc.reloginReason;
         delete acc.previousReloginGroup;
@@ -2246,7 +2353,8 @@ async function render(opts = {}) {
       if (!acc) return;
       acc.proxy = null;
       acc.proxyUpdatedAt = Date.now();
-      await saveAccounts(accs);
+      const savedList = await saveAccounts(accs);
+      syncAccountsToCloudImmediately(savedList, { allowReduce: false }).catch(() => {});
       msg(`✅ Đã xóa Proxy của tài khoản "${acc.name}" (chuyển về IP máy).`);
       render();
     };
@@ -2349,13 +2457,16 @@ async function render(opts = {}) {
         return;
       }
       const accs = await loadAccounts();
+      const nowTs = Date.now();
       let count = 0;
       accs.forEach(a => {
         if (selectedAccIdsForBulk.has(a.id)) {
+          releaseRateLimitOnAccountIfNeeded(a, targetGroup, nowTs);
           a.accountGroup = targetGroup;
+          a.accountGroupUpdatedAt = nowTs;
           if (targetGroup !== RELOGIN_ACCOUNT_GROUP && isAccountReloginRequired(a)) {
             a.reloginRequired = false;
-            a.reloginResolvedAt = Date.now();
+            a.reloginResolvedAt = nowTs;
             delete a.reloginFlaggedAt;
             delete a.reloginReason;
             delete a.previousReloginGroup;
@@ -2380,13 +2491,16 @@ async function render(opts = {}) {
         return;
       }
       const accs = await loadAccounts();
+      const nowTs = Date.now();
       let count = 0;
       accs.forEach(a => {
         if (selectedAccIdsForBulk.has(a.id)) {
+          releaseRateLimitOnAccountIfNeeded(a, '', nowTs);
           a.accountGroup = '';
+          a.accountGroupUpdatedAt = nowTs;
           if (isAccountReloginRequired(a)) {
             a.reloginRequired = false;
-            a.reloginResolvedAt = Date.now();
+            a.reloginResolvedAt = nowTs;
             delete a.reloginFlaggedAt;
             delete a.reloginReason;
             delete a.previousReloginGroup;
@@ -2430,7 +2544,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     let username = '';
     try {
-      const { checkCurrentLicense } = await import('./license.js?v=20261218_1635');
+      const { checkCurrentLicense } = await import('./license.js?v=20261223_1100');
       const lic = await checkCurrentLicense(false);
       username = (lic?.username || '').trim().toLowerCase();
     } catch (_) {}
@@ -2442,13 +2556,20 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261223_1015');
+    const sb = await import('./supabase.js?v=20261223_1100');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
-      const { deletedAccounts } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
-      await sb.pushLocalChangesToSupabase(username, ['accounts', 'deletedAccounts'], {
+      const { deletedAccounts, accountGroupsList, deletedAccountGroups, accountGroupsUpdatedAt } = await chrome.storage.local.get(['deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
+      const keysToSync = ['accounts', 'deletedAccounts'];
+      if (Array.isArray(accountGroupsList)) keysToSync.push('accountGroupsList');
+      if (deletedAccountGroups && typeof deletedAccountGroups === 'object') keysToSync.push('deletedAccountGroups');
+      if (accountGroupsUpdatedAt && typeof accountGroupsUpdatedAt === 'object') keysToSync.push('accountGroupsUpdatedAt');
+      await sb.pushLocalChangesToSupabase(username, keysToSync, {
         allowReduce: Boolean(allowReduce),
         accounts: remainingAccs,
-        ...(deletedAccounts ? { deletedAccounts } : {})
+        ...(deletedAccounts ? { deletedAccounts } : {}),
+        ...(Array.isArray(accountGroupsList) ? { accountGroupsList } : {}),
+        ...(deletedAccountGroups && typeof deletedAccountGroups === 'object' ? { deletedAccountGroups } : {}),
+        ...(accountGroupsUpdatedAt && typeof accountGroupsUpdatedAt === 'object' ? { accountGroupsUpdatedAt } : {})
       });
     }
 
@@ -2565,7 +2686,7 @@ chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
 (async () => {
   try {
     const extUpdated = await syncExtensionRateLimitIntoLocal();
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261223_1015');
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261223_1100');
     const username = await getActiveSyncUsername();
     let cloudChanged = false;
     if (username) {
@@ -2590,7 +2711,7 @@ if (forceSyncBtn) {
       // 2. Kéo và gộp tài khoản từ Supabase Cloud về máy (force: true)
       let cloudRes = null;
       try {
-        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261223_1015');
+        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261223_1100');
         const username = await getActiveSyncUsername();
         if (username) {
           cloudRes = await hydrateLocalFromSupabase(username, { force: true });

@@ -820,3 +820,167 @@ test('supabaseListShareableWebappUsers, supabaseSaveContactShare, and supabaseLi
   assert.equal(cleared.share, null);
   assert.equal(deleteCalled, true);
 });
+
+test('mergeAccountLists prevents resurrection of cleared groups, accountGroup, email, password, token, and respects Acc nuoi release', async () => {
+  const { mergeAccountLists } = await import('../supabase.js');
+
+  const remote = [{
+    id: 'acc-res-1',
+    fbId: '1000999888777',
+    name: 'Nick Test',
+    email: 'old@example.com',
+    password: 'oldPassword123',
+    token: 'EAAG_OLD_TOKEN',
+    twoFactor: 'OLD2FAKEY12345678',
+    messengerPin: '654321',
+    proxy: '1.2.3.4:8080:u:p',
+    groups: 'https://www.facebook.com/groups/g1/\nhttps://www.facebook.com/groups/g2/',
+    accountGroup: 'Team A',
+    emailUpdatedAt: 1000,
+    passwordUpdatedAt: 1000,
+    tokenUpdatedAt: 1000,
+    groupsUpdatedAt: 1000,
+    accountGroupUpdatedAt: 1000,
+    proxyUpdatedAt: 1000,
+    twoFactorUpdatedAt: 1000,
+    messengerPinUpdatedAt: 1000
+  }];
+
+  const localCleared = [{
+    id: 'acc-res-1',
+    fbId: '1000999888777',
+    name: 'Nick Test',
+    email: '',
+    password: '',
+    token: null,
+    twoFactor: null,
+    messengerPin: null,
+    proxy: null,
+    groups: 'https://www.facebook.com/groups/g1/',
+    accountGroup: '',
+    emailUpdatedAt: 2000,
+    passwordUpdatedAt: 2000,
+    tokenUpdatedAt: 2000,
+    groupsUpdatedAt: 2000,
+    accountGroupUpdatedAt: 2000,
+    proxyUpdatedAt: 2000,
+    twoFactorUpdatedAt: 2000,
+    messengerPinUpdatedAt: 2000
+  }];
+
+  const merged = mergeAccountLists(localCleared, remote, false);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].email, '');
+  assert.equal(merged[0].password, '');
+  assert.equal(merged[0].token, '');
+  assert.equal(merged[0].twoFactor, '');
+  assert.equal(merged[0].messengerPin, '');
+  assert.equal(merged[0].proxy, '');
+  assert.equal(merged[0].groups, 'https://www.facebook.com/groups/g1/');
+  assert.equal(merged[0].accountGroup, '');
+
+  // Also test clearing groups completely to empty string
+  const localEmptyGroups = [{ ...localCleared[0], groups: '', groupsUpdatedAt: 3000 }];
+  const mergedEmpty = mergeAccountLists(localEmptyGroups, remote, false);
+  assert.equal(mergedEmpty[0].groups, '');
+
+  // Test manually releasing from Acc nuoi to empty group ("Chưa phân nhóm")
+  const remoteRateLimited = [{
+    id: 'acc-rl-1',
+    fbId: '1000777666555',
+    accountGroup: 'Acc nuôi',
+    previousAccountGroup: 'Team B',
+    rateLimitRestricted: true,
+    rateLimitRestrictedAt: 1000,
+    rateLimitRestrictedUntil: Date.now() + 86400000
+  }];
+  const localReleasedToEmpty = [{
+    id: 'acc-rl-1',
+    fbId: '1000777666555',
+    accountGroup: '',
+    accountGroupUpdatedAt: 5000,
+    rateLimitRestricted: false,
+    rateLimitReleasedAt: 5000
+  }];
+  const mergedRl = mergeAccountLists(localReleasedToEmpty, remoteRateLimited, false);
+  assert.equal(mergedRl[0].rateLimitRestricted, false);
+  assert.equal(mergedRl[0].accountGroup, '');
+});
+
+test('mergeGroupCategoryLists and mergeAccountGroupsLists honor tombstones and updatedAt without resurrecting deleted items', async () => {
+  const { mergeGroupCategoryLists, mergeAccountGroupsLists } = await import('../supabase.js');
+
+  const localCats = [
+    { id: 'cat-keep', name: 'Giữ lại', links: 'https://www.facebook.com/groups/g1/', updatedAt: 5000 }
+  ];
+  const remoteCats = [
+    { id: 'cat-keep', name: 'Giữ lại', links: 'https://www.facebook.com/groups/g1/\nhttps://www.facebook.com/groups/old/', updatedAt: 1000 },
+    { id: 'cat-del', name: 'Đã xóa', links: 'https://www.facebook.com/groups/del/', updatedAt: 1000 }
+  ];
+  const deletedCats = { 'cat-del': 4000 };
+
+  const mergedCats = mergeGroupCategoryLists(localCats, remoteCats, deletedCats, false);
+  assert.equal(mergedCats.length, 1);
+  assert.equal(mergedCats[0].id, 'cat-keep');
+  assert.equal(mergedCats[0].links, 'https://www.facebook.com/groups/g1/');
+
+  // Account groups list tombstone
+  const mergedGroups = mergeAccountGroupsLists(
+    ['Team A'],
+    ['Team A', 'Team Deleted'],
+    { 'Team Deleted': 4000 },
+    [{ id: 'a1', accountGroup: 'Team A' }]
+  );
+  assert.deepEqual(mergedGroups, ['Team A']);
+
+  // Re-creating a previously deleted Account Group with newer updatedAt MUST survive stale tombstone & prune it
+  const { pruneSupersededKeyTombstones, mergeDeletedKeyTimestampsMap } = await import('../supabase.js');
+  const rawMergedDel = mergeDeletedKeyTimestampsMap({}, { 'Team Reborn': 1000 }, 5000);
+  const updMap = { 'Team Reborn': 3000 };
+  const { tombstones: prunedDel } = pruneSupersededKeyTombstones(rawMergedDel, updMap);
+  assert.equal(prunedDel['Team Reborn'], undefined);
+  const mergedReborn = mergeAccountGroupsLists(['Team Reborn'], [], rawMergedDel, [], updMap);
+  assert.deepEqual(mergedReborn, ['Team Reborn']);
+});
+
+test('pushLocalChangesToSupabase merges remote category & account-group tombstones instead of overwriting them', async () => {
+  const { pushLocalChangesToSupabase } = await import('../supabase.js');
+  const nowTs = Date.now();
+  store = {
+    ntd_supabase_url: 'https://example.supabase.co',
+    ntd_supabase_key: 'sb_publishable_r6WLubmJTN-dRmSvAMQZ3Q_RW02M_WE',
+    groupCategories: [{ id: 'cat-keep', name: 'Keep', links: 'https://www.facebook.com/groups/k/', updatedAt: nowTs }],
+    deletedGroupCategories: { 'cat-dev-b': nowTs },
+    accountGroupsList: ['Team Active'],
+    deletedAccountGroups: { 'Team Del B': nowTs },
+    accountGroupsUpdatedAt: { 'Team Active': nowTs }
+  };
+
+  let pushedPayloads = {};
+  mockHandler = async (url, opts) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    if (method === 'GET' && url.includes('data_key=eq.deletedGroupCategories')) {
+      return new Response(JSON.stringify([{ data_key: 'deletedGroupCategories', payload: { 'cat-dev-a': nowTs - 5000 } }]), { status: 200 });
+    }
+    if (method === 'GET' && url.includes('data_key=in.(deletedAccountGroups,accountGroupsUpdatedAt)')) {
+      return new Response(JSON.stringify([
+        { data_key: 'deletedAccountGroups', payload: { 'Team Del A': nowTs - 5000, 'Team Active': nowTs - 5000 } },
+        { data_key: 'accountGroupsUpdatedAt', payload: {} }
+      ]), { status: 200 });
+    }
+    if (method === 'POST' && url.includes('ntd_workspaces')) {
+      const rows = JSON.parse(opts.body);
+      for (const r of rows) pushedPayloads[r.data_key] = r.payload;
+      return new Response(JSON.stringify(rows), { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  await pushLocalChangesToSupabase('dev_b_user', ['groupCategories', 'accountGroupsList']);
+  assert.ok(pushedPayloads.deletedGroupCategories['cat-dev-a'] > 0, 'Must preserve Device A category tombstone');
+  assert.ok(pushedPayloads.deletedGroupCategories['cat-dev-b'] > 0, 'Must include Device B category tombstone');
+  assert.ok(pushedPayloads.deletedAccountGroups['Team Del A'] > 0, 'Must preserve Device A account-group tombstone');
+  assert.ok(pushedPayloads.deletedAccountGroups['Team Del B'] > 0, 'Must include Device B account-group tombstone');
+  assert.equal(pushedPayloads.deletedAccountGroups['Team Active'], undefined, 'Superseded tombstone for re-created Team Active must be pruned');
+  assert.deepEqual(pushedPayloads.accountGroupsList, ['Team Active']);
+});

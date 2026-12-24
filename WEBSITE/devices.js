@@ -2,7 +2,7 @@
  * NTD Agency - Devices Management & Remote Hub Controller (devices.js)
  */
 
-import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261218_1635';
+import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261223_1100';
 import { remoteController } from './remote_controller.js';
 import {
   supabaseListDevices,
@@ -11,7 +11,7 @@ import {
   supabaseCancelRemoteTask,
   supabaseGetTaskLogs,
   supabaseUpdateDevice
-} from './supabase.js?v=20261223_1015';
+} from './supabase.js?v=20261223_1100';
 
 let currentUser = null;
 let pollTimer = null;

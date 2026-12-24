@@ -1,5 +1,5 @@
 // sync_helper.js – Hệ thống đồng bộ 1-chạm & Cập nhật dữ liệu trực tiếp cho NTD Agency
-import { SECRET } from './license.js?v=20261218_1635';
+import { SECRET } from './license.js?v=20261223_1100';
 
 // ── Base64 & Binary Helpers (An toàn cho dữ liệu lớn) ──────────────────────────
 export function uint8ArrayToBase64(bytes) {
@@ -96,20 +96,25 @@ export async function applyRestoredData(data) {
   let accCount = 0;
   let catCount = 0;
 
+  const restoreNowTs = Date.now();
+  const stampRestoredAccounts = (list) => list.map(a => (a && typeof a === 'object'
+    ? { ...a, addedAt: a.addedAt || restoreNowTs, readdedAt: restoreNowTs }
+    : a));
+
   // Trường hợp 1: data là 1 mảng tài khoản trực tiếp [...]
   if (Array.isArray(data)) {
-    toSet.accounts = data;
-    accCount = data.length;
+    toSet.accounts = stampRestoredAccounts(data);
+    accCount = toSet.accounts.length;
   } else {
     // Trường hợp 2: data là gói object
     if (Array.isArray(data.accounts)) {
-      toSet.accounts = data.accounts;
-      accCount = data.accounts.length;
+      toSet.accounts = stampRestoredAccounts(data.accounts);
+      accCount = toSet.accounts.length;
     }
     const cats = data.groupCategories || data.categories;
     if (Array.isArray(cats)) {
-      toSet.groupCategories = cats;
-      catCount = cats.length;
+      toSet.groupCategories = cats.map(c => (c && typeof c === 'object' ? { ...c, updatedAt: Math.max(Number(c.updatedAt) || 0, restoreNowTs) } : c));
+      catCount = toSet.groupCategories.length;
     }
     if (data.draft && typeof data.draft === 'object') {
       toSet.draft = data.draft;
@@ -159,16 +164,30 @@ export async function applyRestoredData(data) {
 
   await chrome.storage.local.set(toSet);
 
-  // Tự động đẩy ngay lên Supabase nếu có tài khoản vừa được khôi phục
-  if (toSet.accounts && Array.isArray(toSet.accounts) && toSet.accounts.length > 0) {
+  // Tự động đẩy ngay lên Supabase nếu có tài khoản hoặc danh mục vừa được khôi phục
+  if ((toSet.accounts && Array.isArray(toSet.accounts) && toSet.accounts.length > 0) || (toSet.groupCategories && toSet.groupCategories.length > 0)) {
     try {
-      const { resolveActiveSyncUsername, pushLocalChangesToSupabase, supabaseUpdateUserStats } = await import('./supabase.js?v=20261223_1015');
+      const { resolveActiveSyncUsername, pushLocalChangesToSupabase, supabaseUpdateUserStats } = await import('./supabase.js?v=20261223_1100');
       const u = await resolveActiveSyncUsername();
       if (u) {
-        await pushLocalChangesToSupabase(u, ['accounts'], { allowReduce: true, accounts: toSet.accounts });
-        const fbCount = toSet.accounts.filter(a => a?.type !== 'fanpage').length;
-        const fanpageCount = toSet.accounts.filter(a => a?.type === 'fanpage').length;
-        await supabaseUpdateUserStats(u, { fb_count: fbCount, fanpage_count: fanpageCount, forceZeroAccountCounts: true });
+        const pushKeys = [];
+        const pushOpts = { allowReduce: true };
+        if (Array.isArray(toSet.accounts) && toSet.accounts.length > 0) {
+          pushKeys.push('accounts');
+          pushOpts.accounts = toSet.accounts;
+        }
+        if (Array.isArray(toSet.groupCategories) && toSet.groupCategories.length > 0) {
+          pushKeys.push('groupCategories');
+          pushOpts.groupCategories = toSet.groupCategories;
+        }
+        if (pushKeys.length > 0) {
+          await pushLocalChangesToSupabase(u, pushKeys, pushOpts);
+        }
+        if (Array.isArray(toSet.accounts) && toSet.accounts.length > 0) {
+          const fbCount = toSet.accounts.filter(a => a?.type !== 'fanpage').length;
+          const fanpageCount = toSet.accounts.filter(a => a?.type === 'fanpage').length;
+          await supabaseUpdateUserStats(u, { fb_count: fbCount, fanpage_count: fanpageCount, forceZeroAccountCounts: true });
+        }
       }
     } catch (_) {}
   }

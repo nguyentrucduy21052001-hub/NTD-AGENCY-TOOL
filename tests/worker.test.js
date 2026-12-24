@@ -2519,10 +2519,25 @@ test('extractFbNotificationsDomScript ignores old weekday/week notifications eve
   const freshDot = makeRow({
     href: 'https://www.facebook.com/reel/990126190471925/?comment_id=c_fresh',
     sender: 'THanh Đặng',
-    innerText: 'THanh Đặng và Ngoc Duc đã bình luận về thước phim của bạn.\n27 phút · FPT Telecom Hồ Chí Minh'
+    innerText: 'THanh Đặng và Ngoc Duc đã bình luận về thước phim của bạn.\n27 phút · May 10'
+  });
+  const oldEnDate = makeRow({
+    href: 'https://www.facebook.com/groups/g1/posts/p3/?comment_id=c_old_en',
+    sender: 'John Doe',
+    innerText: 'John Doe commented on your post: "Need wifi install in 2h"\nMay 10 at 2:30 PM'
+  });
+  const oldEnWeek = makeRow({
+    href: 'https://www.facebook.com/groups/g1/posts/p4/?comment_id=c_old_en_wk',
+    sender: 'Jane Smith',
+    innerText: 'Jane Smith commented on your post: "Call me in 10m"\na week ago'
+  });
+  const freshEnHour = makeRow({
+    href: 'https://www.facebook.com/groups/g1/posts/p5/?comment_id=c_en_hr',
+    sender: 'Alex Tran',
+    innerText: 'Alex Tran commented on your post: "Price please"\nabout an hour ago'
   });
 
-  const anchors = [oldSat.anchor, oldWeek.anchor, freshDot.anchor];
+  const anchors = [oldSat.anchor, oldWeek.anchor, oldEnDate.anchor, oldEnWeek.anchor, freshDot.anchor, freshEnHour.anchor];
   globalThis.document = {
     body: { innerText: anchors.map(a => a.innerText).join('\n') },
     querySelector: (sel) => {
@@ -2534,9 +2549,11 @@ test('extractFbNotificationsDomScript ignores old weekday/week notifications eve
 
   try {
     const res = await workerMod.extractFbNotificationsDomScript('Anh Tú', 'personal', []);
-    assert.equal(res.length, 1, `Expected only the 27-min notification to pass 24h filter, got ${JSON.stringify(res)}`);
+    assert.equal(res.length, 2, `Expected only the 27-min & 1h notifications to pass 24h filter, got ${JSON.stringify(res)}`);
     assert.equal(res[0].commentId, 'c_fresh');
     assert.equal(res[0].timeLabel, '27 phút');
+    assert.equal(res[1].commentId, 'c_en_hr');
+    assert.equal(res[1].timeLabel, 'about an hour ago');
   } finally {
     globalThis.document = prevDoc;
   }
@@ -2659,4 +2676,101 @@ test('Chotcare scanner lifecycle: login, launch monitor+work tabs, strict monito
     chrome.tabs.get = origGet;
     globalThis.fetch = origFetch;
   }
+});
+
+test('SYNC_DATA_TO_EXTENSION respects updatedAt timestamps when clearing 2FA, PIN, proxy, groups, and accountGroup (zero resurrection) and web_adapter has single worker import', async () => {
+  const fs = await import('node:fs');
+  const adapterSrc = fs.readFileSync(new URL('../web_adapter.js', import.meta.url), 'utf8');
+  const workerImports = adapterSrc.match(/import\(\s*['"]\.\/worker\.js/g) || [];
+  assert.equal(workerImports.length, 1, 'web_adapter.js must not have duplicate worker.js imports');
+  assert.ok(adapterSrc.includes("'APPLY_PROXY'") && adapterSrc.includes("'CLEAR_PROXY'"));
+
+  const existingAcc = {
+    id: 'acc-sync-clear-1',
+    fbId: '1000888777666',
+    name: 'Nick Clear Test',
+    email: 'old@mail.com',
+    password: 'oldPassword',
+    twoFactor: 'JBSWY3DPEHPK3PXP',
+    messengerPin: '123456',
+    proxy: '1.2.3.4:8080:u:p',
+    token: 'EAAG_OLD',
+    groups: 'https://www.facebook.com/groups/g1/\nhttps://www.facebook.com/groups/g2/',
+    accountGroup: 'Team Old',
+    emailUpdatedAt: 1000,
+    passwordUpdatedAt: 1000,
+    twoFactorUpdatedAt: 1000,
+    messengerPinUpdatedAt: 1000,
+    proxyUpdatedAt: 1000,
+    tokenUpdatedAt: 1000,
+    groupsUpdatedAt: 1000,
+    accountGroupUpdatedAt: 1000
+  };
+  await chrome.storage.local.set({ accounts: [existingAcc] });
+
+  const clearedAcc = {
+    ...existingAcc,
+    email: '',
+    password: '',
+    twoFactor: null,
+    messengerPin: null,
+    proxy: null,
+    token: null,
+    groups: '',
+    accountGroup: '',
+    emailUpdatedAt: 2000,
+    passwordUpdatedAt: 2000,
+    twoFactorUpdatedAt: 2000,
+    messengerPinUpdatedAt: 2000,
+    proxyUpdatedAt: 2000,
+    tokenUpdatedAt: 2000,
+    groupsUpdatedAt: 2000,
+    accountGroupUpdatedAt: 2000
+  };
+  const resp = await send('SYNC_DATA_TO_EXTENSION', { data: { accounts: [clearedAcc] } });
+  assert.equal(resp.ok, true);
+
+  const { accounts: stored } = await chrome.storage.local.get('accounts');
+  const updated = stored.find(a => a.id === 'acc-sync-clear-1');
+  assert.ok(updated);
+  assert.equal(updated.email, '');
+  assert.equal(updated.password, '');
+  assert.equal(updated.twoFactor, null);
+  assert.equal(updated.messengerPin, null);
+  assert.equal(updated.proxy, null);
+  assert.equal(updated.token, null);
+  assert.equal(updated.groups, '');
+  assert.equal(updated.accountGroup, '');
+
+  // Stale incoming account deleted in Extension MUST NOT resurrect, while readdedAt > tombstone MUST survive & prune tombstone
+  await chrome.storage.local.set({
+    accounts: [],
+    deletedAccounts: { 'id_stale-del-1': 5000, 'fb_1000999888': 5000 },
+    license: { username: 'test_u', role: 'admin' }
+  });
+  await send('SYNC_DATA_TO_EXTENSION', {
+    data: {
+      accounts: [
+        { id: 'stale-del-1', fbId: '1000999888', name: 'Stale Ghost', addedAt: 1000 }
+      ]
+    }
+  });
+  const afterStale = await chrome.storage.local.get(['accounts', 'deletedAccounts']);
+  assert.equal(afterStale.accounts.length, 0, 'Stale incoming Web account must be filtered by Extension tombstone');
+
+  await send('SYNC_DATA_TO_EXTENSION', {
+    data: {
+      accounts: [
+        { id: 'stale-del-1', fbId: '1000999888', name: 'Reborn Acc', addedAt: 6000, readdedAt: 6000 }
+      ]
+    }
+  });
+  const afterReborn = await chrome.storage.local.get(['accounts', 'deletedAccounts']);
+  assert.equal(afterReborn.accounts.length, 1, 'Re-added account with readdedAt > tombstone must survive');
+  assert.equal(afterReborn.deletedAccounts['fb_1000999888'], undefined, 'Superseded tombstone must be pruned');
+
+  // allowClearLicense: true with license: null removes license key cleanly
+  await send('SYNC_DATA_TO_EXTENSION', { allowClearLicense: true, data: { license: null } });
+  const afterLogout = await chrome.storage.local.get('license');
+  assert.equal(afterLogout.license, undefined, 'allowClearLicense: true must remove license key from Extension storage');
 });

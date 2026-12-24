@@ -1,4 +1,4 @@
-import { checkCurrentLicense } from './license.js?v=20261218_1635';
+import { checkCurrentLicense } from './license.js?v=20261223_1100';
 import { normalizeUserRole, canRoleAccessPage } from './workspace_nav.js?v=20261221_1135';
 import { downloadXlsx } from './maps_export.js';
 import {

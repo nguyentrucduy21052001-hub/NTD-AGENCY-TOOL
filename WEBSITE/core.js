@@ -1484,17 +1484,28 @@ export function parseProxyString(rawInput) {
   // Cắt bỏ phần path sau dấu gạch chéo nếu có (ví dụ 1.2.3.4:8080/)
   str = str.split('/')[0].trim();
 
-  // Chuẩn hóa ký tự phân cách gạch đứng '|' hoặc khoảng trắng/tab (VD: "ip port user pass" dán từ Excel) thành ':'
+  // Chuẩn hóa ký tự phân cách gạch đứng '|' hoặc khoảng trắng/tab (VD: "ip port user pass", "ip:port user pass", "ip:port user@mail.com Pass@123") thành ':'
   if (str.includes('|')) {
     str = str.replace(/\|+/g, ':');
-  } else if (!str.includes(':') && /\s+/.test(str)) {
-    str = str.replace(/\s+/g, ':');
+  }
+  if (/\s+/.test(str)) {
+    const wsTokens = str.split(/\s+/).filter(Boolean);
+    const firstIsHostPort = wsTokens.length >= 2 && /^[^@\s:]+:\d{1,5}$/.test(wsTokens[0]);
+    if (!str.includes(':')) {
+      str = wsTokens.join(':');
+    } else if (firstIsHostPort || !str.includes('@')) {
+      // Hỗ trợ dạng "ip:port user pass", "ip:port user:p::ss", "ip:port user@mail.com Pass@123" mà không làm hỏng "::" trong mật khẩu
+      str = wsTokens.map(t => t.replace(/^:+|:+$/g, '')).filter(Boolean).join(':');
+    }
   }
 
-  const isPortNum = (n) => {
-    const num = Number(n);
-    return Number.isInteger(num) && num > 0 && num <= 65535;
+  const parseStrictPort = (n) => {
+    const s = String(n ?? '').trim();
+    if (!/^\d{1,5}$/.test(s)) return NaN;
+    const num = Number(s);
+    return (Number.isInteger(num) && num > 0 && num <= 65535) ? num : NaN;
   };
+  const isPortNum = (n) => Number.isInteger(parseStrictPort(n));
 
   // Kiểm tra sớm dạng host:port:user:pass (tránh nhầm khi user hoặc password chứa ký tự '@', VD: Pass@123 hay user@mail.com)
   const colonPartsPre = str.includes(':') ? str.split(':').map(p => p.trim()) : [];
@@ -1502,7 +1513,7 @@ export function parseProxyString(rawInput) {
 
   if (isHostPortUserPass) {
     host = colonPartsPre[0];
-    port = parseInt(colonPartsPre[1], 10);
+    port = parseStrictPort(colonPartsPre[1]);
     username = colonPartsPre[2] || null;
     password = colonPartsPre.slice(3).join(':') || null;
   } else if (str.includes('@')) {
@@ -1534,7 +1545,7 @@ export function parseProxyString(rawInput) {
     if (hostPart.includes(':')) {
       const [h, p] = hostPart.split(':');
       host = h.trim();
-      port = parseInt(p, 10);
+      port = parseStrictPort(p);
     } else {
       host = hostPart.trim();
       port = scheme === 'https' ? 443 : (scheme.startsWith('socks') ? 1080 : 80);
@@ -1545,13 +1556,13 @@ export function parseProxyString(rawInput) {
     if (parts.length === 2) {
       // host:port
       host = parts[0];
-      port = parseInt(parts[1], 10);
+      port = parseStrictPort(parts[1]);
     } else if (parts.length === 4) {
       // Tự động nhận diện host:port:username:password hoặc username:password:host:port
       if (isPortNum(parts[1])) {
         // host:port:username:password (chuẩn phổ biến nhất)
         host = parts[0];
-        port = parseInt(parts[1], 10);
+        port = parseStrictPort(parts[1]);
         username = parts[2] || null;
         password = parts[3] || null;
       } else if (isPortNum(parts[3])) {
@@ -1559,26 +1570,26 @@ export function parseProxyString(rawInput) {
         username = parts[0] || null;
         password = parts[1] || null;
         host = parts[2];
-        port = parseInt(parts[3], 10);
+        port = parseStrictPort(parts[3]);
       } else {
         host = parts[0];
-        port = parseInt(parts[1], 10);
+        port = parseStrictPort(parts[1]);
         username = parts[2] || null;
         password = parts[3] || null;
       }
     } else if (parts.length === 3) {
       host = parts[0];
-      port = parseInt(parts[1], 10);
+      port = parseStrictPort(parts[1]);
       username = parts[2] || null;
     } else if (parts.length > 4) {
       if (isPortNum(parts[1])) {
         host = parts[0];
-        port = parseInt(parts[1], 10);
+        port = parseStrictPort(parts[1]);
         username = parts[2] || null;
         password = parts.slice(3).join(':') || null;
       } else if (isPortNum(parts[parts.length - 1])) {
         host = parts[parts.length - 2];
-        port = parseInt(parts[parts.length - 1], 10);
+        port = parseStrictPort(parts[parts.length - 1]);
         username = parts[0] || null;
         password = parts.slice(1, parts.length - 2).join(':') || null;
       }
@@ -1591,8 +1602,8 @@ export function parseProxyString(rawInput) {
     return null;
   }
 
-  // Host không được chứa ký tự c_user hay ký tự query
-  if (host.includes('=') || host.includes(';') || host.includes('?')) {
+  // Host không được chứa ký tự c_user, query hay khoảng trắng
+  if (host.includes('=') || host.includes(';') || host.includes('?') || /\s/.test(host)) {
     return null;
   }
 
@@ -2052,7 +2063,7 @@ export function removeGroupUrlFromCollectionData({
       if (removedCount > 0) {
         changedKeys.add('accounts');
         removedLocations.push(`Danh sách nhóm của "${acc.name || acc.id}"`);
-        return { ...acc, groups: nextText };
+        return { ...acc, groups: nextText, groupsUpdatedAt: Date.now() };
       }
     }
     return acc;
@@ -2093,6 +2104,7 @@ export function removeGroupUrlFromCollectionData({
       }
     }
     if (catChanged) {
+      nextCat.updatedAt = Date.now();
       changedKeys.add('groupCategories');
       removedLocations.push(`Danh mục "${cat.name || cat.id}"`);
       return nextCat;

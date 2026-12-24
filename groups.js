@@ -1,8 +1,8 @@
 // groups.js – Quản lý kho nhóm và phân loại danh mục nhóm
-import { enforceLicenseGate } from './license.js?v=20261218_1635';
+import { enforceLicenseGate } from './license.js?v=20261223_1100';
 import { remoteController } from './remote_controller.js';
 import { getGroupKey, getAllPostedGroupKeys } from './core.js';
-import { supabaseClearReportScope } from './supabase.js?v=20261223_1015';
+import { supabaseClearReportScope, pushLocalChangesToSupabase, resolveActiveSyncUsername } from './supabase.js?v=20261223_1100';
 import {
   extractCanonicalGroupKey,
   normalizeGroupName,
@@ -88,8 +88,55 @@ async function loadCategories() {
   return groupCategories || [];
 }
 
-async function saveCategories(categories) {
-  await chrome.storage.local.set({ groupCategories: categories });
+async function saveCategories(categories, { deletedCat = null } = {}) {
+  const nextList = Array.isArray(categories) ? categories : [];
+  const { groupCategories: prevList = [], deletedGroupCategories: prevDeleted = {} } = await chrome.storage.local.get(['groupCategories', 'deletedGroupCategories']).catch(() => ({}));
+  const nextDeleted = { ...(prevDeleted && typeof prevDeleted === 'object' ? prevDeleted : {}) };
+  let delChanged = false;
+  const nowTs = Date.now();
+
+  if (deletedCat && typeof deletedCat === 'object') {
+    const k = String(deletedCat.id || deletedCat.name || '').trim();
+    if (k) { nextDeleted[k] = nowTs; delChanged = true; }
+  }
+  const nextIds = new Set(nextList.map(c => String(c?.id || c?.name || '').trim()).filter(Boolean));
+  if (Array.isArray(prevList)) {
+    for (const oldCat of prevList) {
+      const k = String(oldCat?.id || oldCat?.name || '').trim();
+      if (k && !nextIds.has(k)) {
+        nextDeleted[k] = nowTs;
+        delChanged = true;
+      }
+    }
+  }
+  for (const k of nextIds) {
+    if (nextDeleted[k]) {
+      delete nextDeleted[k];
+      delChanged = true;
+    }
+  }
+
+  const toSave = { groupCategories: nextList };
+  if (delChanged) toSave.deletedGroupCategories = nextDeleted;
+  await chrome.storage.local.set(toSave);
+
+  const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
+  if (isWebPlatform && window.chrome?.runtime?.sendToExtension) {
+    window.chrome.runtime.sendToExtension({
+      type: 'SYNC_DATA_TO_EXTENSION',
+      data: toSave
+    }).catch(() => {});
+  }
+  try {
+    const u = await resolveActiveSyncUsername();
+    if (u) {
+      const keys = delChanged ? ['groupCategories', 'deletedGroupCategories'] : ['groupCategories'];
+      pushLocalChangesToSupabase(u, keys, {
+        groupCategories: nextList,
+        ...(delChanged ? { deletedGroupCategories: nextDeleted } : {})
+      }).catch(() => {});
+    }
+  } catch (_) {}
 }
 
 // ── Render Statistics ─────────────────────────────────────────────────────────
@@ -121,7 +168,7 @@ function renderCategories(categories, filterKeyword = '') {
   if (!filtered.length) {
     listEl.innerHTML = `
       <div class="empty-state">
-        <p>${kw ? `Không tìm thấy danh mục nào khớp với "${filterKeyword}".` : 'Chưa có danh mục nào. Hãy tạo danh mục đầu tiên ở bên trái!'}</p>
+        <p>${kw ? `Không tìm thấy danh mục nào khớp với "${escapeHtml(filterKeyword)}".` : 'Chưa có danh mục nào. Hãy tạo danh mục đầu tiên ở bên trái!'}</p>
       </div>`;
     return;
   }
@@ -179,7 +226,7 @@ function renderCategories(categories, filterKeyword = '') {
       </div>
 
       <!-- Preview first few links -->
-      <div class="cat-preview">${links.length ? links.slice(0, 15).join('\n') + (links.length > 15 ? `\n... và ${links.length - 15} nhóm khác` : '') : '(Danh mục trống, chưa có link)'}</div>
+      <div class="cat-preview">${links.length ? escapeHtml(links.slice(0, 15).join('\n') + (links.length > 15 ? `\n... và ${links.length - 15} nhóm khác` : '')) : '(Danh mục trống, chưa có link)'}</div>
     `;
 
     listEl.appendChild(item);
@@ -403,7 +450,7 @@ function attachCardEvents(categories) {
 
       const all = await loadCategories();
       const updated = all.filter(c => c.id !== id);
-      await saveCategories(updated);
+      await saveCategories(updated, { deletedCat: cat });
       showToast(`🗑️ Đã xóa danh mục "${cat.name}".`);
       renderCategories(updated, $('searchCat').value);
     };

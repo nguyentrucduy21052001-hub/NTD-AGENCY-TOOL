@@ -3,7 +3,7 @@
  * Quản lý các danh mục cài đặt tối giản (Accordion), chạy nền, Zalo Bot,
  * an toàn đăng bài và sao lưu / khôi phục dữ liệu toàn hệ thống.
  */
-import { enforceLicenseGate } from './license.js?v=20261218_1635';
+import { enforceLicenseGate } from './license.js?v=20261223_1100';
 await enforceLicenseGate();
 
 import {
@@ -349,9 +349,9 @@ function initBackupAndRestore() {
 
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text);
+      const rawParsed = JSON.parse(text);
 
-      if (typeof parsed !== 'object' || parsed === null) {
+      if (typeof rawParsed !== 'object' || rawParsed === null) {
         throw new Error('Định dạng tệp JSON không hợp lệ.');
       }
 
@@ -359,6 +359,9 @@ function initBackupAndRestore() {
         fileInput.value = '';
         return;
       }
+
+      const parsed = Array.isArray(rawParsed) ? { accounts: rawParsed } : { ...rawParsed };
+      const restoreNowTs = Date.now();
 
       // Bảo toàn phiên đăng nhập hiện tại trên Web, không để file cũ đè mất session
       const currentAuth = await chrome.storage.local.get(['license', 'machineId']);
@@ -369,7 +372,54 @@ function initBackupAndRestore() {
         delete parsed.machineId;
       }
 
+      // Gắn mốc thời gian khôi phục để dữ liệu cũ không bị tombstone Cloud xóa ngược sau khi tải lại trang
+      if (Array.isArray(parsed.accounts)) {
+        parsed.accounts = parsed.accounts.map(a => (a && typeof a === 'object'
+          ? { ...a, addedAt: a.addedAt || restoreNowTs, readdedAt: restoreNowTs }
+          : a));
+      }
+      if (Array.isArray(parsed.groupCategories)) {
+        parsed.groupCategories = parsed.groupCategories.map(c => (c && typeof c === 'object'
+          ? { ...c, updatedAt: Math.max(Number(c.updatedAt) || 0, restoreNowTs) }
+          : c));
+      }
+      if (Array.isArray(parsed.accountGroupsList)) {
+        const nextUpd = { ...(parsed.accountGroupsUpdatedAt && typeof parsed.accountGroupsUpdatedAt === 'object' ? parsed.accountGroupsUpdatedAt : {}) };
+        for (const g of parsed.accountGroupsList) {
+          const clean = String(g || '').trim();
+          if (clean) nextUpd[clean] = Math.max(Number(nextUpd[clean]) || 0, restoreNowTs);
+        }
+        parsed.accountGroupsUpdatedAt = nextUpd;
+      }
+
       await chrome.storage.local.set(parsed);
+
+      const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
+      if (isWebPlatform && window.chrome?.runtime?.sendToExtension) {
+        await window.chrome.runtime.sendToExtension({
+          type: 'SYNC_DATA_TO_EXTENSION',
+          allowReduce: true,
+          data: parsed
+        }).catch(() => {});
+      }
+
+      try {
+        const sb = await import('./supabase.js?v=20261223_1100');
+        const u = await sb.resolveActiveSyncUsername?.();
+        if (u && typeof sb.pushLocalChangesToSupabase === 'function') {
+          const syncKeys = [];
+          const syncOpts = { allowReduce: true };
+          for (const k of ['accounts', 'groupCategories', 'accountGroupsList', 'accountGroupsUpdatedAt', 'draft', 'warmupConfig']) {
+            if (parsed[k] !== undefined) {
+              syncKeys.push(k);
+              syncOpts[k] = parsed[k];
+            }
+          }
+          if (syncKeys.length > 0) {
+            await sb.pushLocalChangesToSupabase(u, syncKeys, syncOpts).catch(() => {});
+          }
+        }
+      } catch (_) {}
 
       if (backupMsg) {
         backupMsg.textContent = 'Đã khôi phục dữ liệu thành công! Tiện ích đang làm mới...';

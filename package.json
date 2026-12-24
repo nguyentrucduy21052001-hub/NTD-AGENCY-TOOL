@@ -6,6 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "node local_server.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "test:e2e": "node tests/e2e_browser.mjs",
+    "test:all": "node --test tests/*.test.js && node tests/e2e_browser.mjs"
   }
 }

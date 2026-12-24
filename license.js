@@ -1,6 +1,6 @@
 // ─── license.js - NTD Agency Account & License Management ────────────────────
 // Quản lý xác thực tài khoản (Username + Password) và thời hạn bản quyền qua Supabase & Google Sheets
-import { isSupabaseConfigured, supabaseLogin, supabaseCheckLicense } from './supabase.js?v=20261223_1015';
+import { isSupabaseConfigured, supabaseLogin, supabaseCheckLicense } from './supabase.js?v=20261223_1100';
 import { normalizeUserRole, canRoleAccessPage, resolveActivePageKey } from './workspace_nav.js?v=20261221_1135';
 
 // SECRET giữ nguyên để tương thích giải mã sync_helper.js
@@ -549,6 +549,22 @@ export async function getCurrentUserRole() {
 export async function logoutAccount() {
   try {
     await chrome.storage.local.remove('license');
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('dg_license_cache');
+        localStorage.removeItem('ntd_store_license');
+      }
+    } catch (_) {}
+    try {
+      const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
+      if (isWebPlatform && window.chrome?.runtime?.sendToExtension) {
+        await window.chrome.runtime.sendToExtension({
+          type: 'SYNC_DATA_TO_EXTENSION',
+          allowClearLicense: true,
+          data: { license: null }
+        }).catch(() => {});
+      }
+    } catch (_) {}
     return true;
   } catch (e) {
     return false;

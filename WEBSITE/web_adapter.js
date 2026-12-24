@@ -256,10 +256,10 @@
       const tryBridge = () => {
         if (typeof window !== 'undefined') {
           const requestId = 'req_' + Math.random().toString(36).slice(2);
-          const isFastProbe = Boolean(message?.probe) && document.documentElement.dataset.ntdExtensionConnected !== 'true';
+          const extDisconnected = document.documentElement.dataset.ntdExtensionConnected !== 'true';
           const isLongCommand = message?.type === 'DO_LOGIN' || message?.type === 'ACTIVATE_ACCOUNT_SESSION' || message?.type === 'CHOTCARE_PAIR_CHAT_ID';
           const isZaloBridgeCmd = message?.type === 'rinPair' || message?.type === 'rinTest' || message?.type === 'rinNotify';
-          const timeoutMs = Number(message?.timeoutMs) || (isFastProbe ? 1500 : (isLongCommand ? 180000 : (isZaloBridgeCmd ? 25000 : 15000)));
+          const timeoutMs = Number(message?.timeoutMs) || (extDisconnected ? 800 : (isLongCommand ? 180000 : (isZaloBridgeCmd ? 25000 : 15000)));
           const timer = setTimeout(() => {
             window.removeEventListener('message', handler);
             done({ ok: false, extensionUnavailable: document.documentElement.dataset.ntdExtensionConnected !== 'true', error: 'Extension Runner timeout' });
@@ -331,8 +331,7 @@
   // Nạp ngầm Background Worker vào Web Platform để xử lý toàn bộ tác vụ đăng bài, chiến dịch và quét số
   let _workerLoadPromise = null;
   try {
-    _workerLoadPromise = window.__NTD_SKIP_EMBEDDED_WORKER__ ? Promise.resolve(false) : import('./worker.js?v=20261221_0915')
-    _workerLoadPromise = window.__NTD_SKIP_EMBEDDED_WORKER__ ? Promise.resolve(false) : import('./worker.js?v=20261221_1110')
+    _workerLoadPromise = window.__NTD_SKIP_EMBEDDED_WORKER__ ? Promise.resolve(false) : import('./worker.js?v=20261223_1100')
       .then(() => {
         console.log('✅ [NTD Agency] Background Worker đã nạp thành công vào Web Platform!');
         return true;
@@ -413,6 +412,8 @@
       // và tiện ích mở rộng NTD Agency đã được cài đặt -> Chuyển tiếp ngay sang Extension Runner!
       const EXT_PRIVILEGED = new Set([
         'TEST_PROXY',
+        'APPLY_PROXY',
+        'CLEAR_PROXY',
         'ACTIVATE_ACCOUNT_SESSION',
         'DO_LOGIN',
         'CLEAR_FACEBOOK_SESSION',
@@ -583,7 +584,7 @@
         try {
           const extResp = await window.chrome.runtime.sendToExtension(message);
           const isAuthCmd = message.type === 'DO_LOGIN' || message.type === 'ACTIVATE_ACCOUNT_SESSION';
-          const isProxyCmd = message.type === 'TEST_PROXY';
+          const isProxyCmd = message.type === 'TEST_PROXY' || message.type === 'APPLY_PROXY' || message.type === 'CLEAR_PROXY';
           const hasRealBridgeReply = Boolean(extResp && !extResp.extensionUnavailable && extResp.error !== 'Extension Runner timeout' && extResp.error !== 'Chưa nạp Tiện ích Extension');
           const hasExtAnswer = extResp && (
             extResp.ok ||
@@ -985,6 +986,7 @@
       if (alarmInfo?.when) {
         const ms = Math.max(50, alarmInfo.when - Date.now());
         const timer = setTimeout(() => {
+          alarmsMap.delete(name);
           alarmListeners.forEach(listener => {
             try { listener({ name }); } catch (_) { }
           });

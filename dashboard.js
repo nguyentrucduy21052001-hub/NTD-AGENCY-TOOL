@@ -3,8 +3,8 @@
  * Giám sát hoạt động của toàn bộ tài khoản khách hàng trên hệ thống.
  */
 
-import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261218_1635';
-import { supabaseListUsers } from './supabase.js?v=20261223_1015';
+import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261223_1100';
+import { supabaseListUsers } from './supabase.js?v=20261223_1100';
 
 const $ = id => document.getElementById(id);
 const MANAGE_USERS_CACHE_KEY = 'ntd_manage_users_cache_v1';

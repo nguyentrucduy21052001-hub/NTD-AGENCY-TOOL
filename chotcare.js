@@ -2,7 +2,7 @@
  * NTD Agency - Thông báo Chotcare Controller (chotcare.js)
  * Điều khiển luồng 2 bước: Đăng nhập care.chotnhanh.vn/login -> Quét tự động bằng Extension (RIN-CARE 0.3.1).
  */
-import { enforceLicenseGate } from './license.js?v=20261218_1635';
+import { enforceLicenseGate } from './license.js?v=20261223_1100';
 import { normalizeUserRole } from './workspace_nav.js?v=20261221_1135';
 const activeLicense = await enforceLicenseGate();
 const isAdminUser = Boolean(activeLicense && normalizeUserRole(activeLicense.role, activeLicense.username) === 'admin');

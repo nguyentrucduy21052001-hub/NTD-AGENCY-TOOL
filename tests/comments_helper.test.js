@@ -202,3 +202,25 @@ test('expandKeywordsWithSynonyms and DEFAULT_KEYWORD_GROUPS expand "lắp intern
   assert.equal(normalizePostCommentConfig({ mode: 'keyword_search' }).expandSynonyms, true);
   assert.equal(normalizePostCommentConfig({ mode: 'keyword_search', expandSynonyms: false }).expandSynonyms, false);
 });
+
+test('parseFacebookPostAgeDays prioritizes calendar dates over embedded hour tokens and handles weekdays accurately', async () => {
+  const { parseFacebookPostAgeDays, isSearchPostWithinAgeDays } = await import('../comments_helper.js');
+  // Dec 23, 2026 is a Wednesday
+  const now = new Date(2026, 11, 23, 10, 0, 0).getTime();
+  assert.equal(parseFacebookPostAgeDays('10 tháng 12 lúc 14h', now), 13);
+  assert.equal(isSearchPostWithinAgeDays('10 tháng 12 lúc 14h', 2, now), false);
+  assert.equal(parseFacebookPostAgeDays('Thứ 7 lúc 14:20', now), 4);
+  assert.equal(isSearchPostWithinAgeDays('Thứ 7 lúc 14:20', 2, now), false);
+  assert.equal(parseFacebookPostAgeDays('Saturday at 2 PM', now), 4);
+  assert.equal(parseFacebookPostAgeDays('Thứ 2 lúc 08:00', now), 2);
+  assert.equal(isSearchPostWithinAgeDays('Thứ 2 lúc 08:00', 2, now), true);
+
+  // Vietnamese words like "Máy 10" or page names after "·" must NOT false-match English month "May", and singular EN phrases work
+  assert.equal(parseFacebookPostAgeDays('2 giờ · Máy 10', now), 2 / 24);
+  assert.equal(isSearchPostWithinAgeDays('2 giờ · Máy 10', 2, now), true);
+  assert.equal(parseFacebookPostAgeDays('27 phút · May 10', now), 0);
+  assert.equal(parseFacebookPostAgeDays('about an hour ago', now), 1 / 24);
+  assert.equal(parseFacebookPostAgeDays('a day ago', now), 1);
+  assert.equal(parseFacebookPostAgeDays('a week ago', now), 7);
+  assert.equal(isSearchPostWithinAgeDays('a week ago', 2, now), false);
+});

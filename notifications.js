@@ -3,7 +3,7 @@
  * Tổng hợp tin nhắn Messenger & bình luận bài viết theo từng nick Facebook,
  * đồng bộ Zalo Bot và mở đúng phiên nick để trả lời chỉ bằng 1 bấm.
  */
-import { enforceLicenseGate } from './license.js?v=20261218_1635';
+import { enforceLicenseGate } from './license.js?v=20261223_1100';
 const activeLicenseInfo = await enforceLicenseGate();
 
 import {
@@ -28,7 +28,7 @@ import {
   formatNotificationRelativeTime,
   dedupeDailyNotifications,
   pruneExpiredNotifications
-} from './fb_notifications_helper.js?v=20261221_1425';
+} from './fb_notifications_helper.js?v=20261223_1100';
 
 const $ = id => document.getElementById(id);
 
@@ -151,7 +151,7 @@ async function persistOwnNotifications(nextOwnList) {
     }).catch(() => {});
   }
   try {
-    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261223_1015');
+    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261223_1100');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       await pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: true, fbNotifications: cleanOwn }).catch(() => {});
@@ -160,7 +160,7 @@ async function persistOwnNotifications(nextOwnList) {
 }
 
 async function applyOwnerUpdatesMap(ownerUpdates) {
-  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261223_1015');
+  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261223_1100');
   const tasks = [];
   for (const [owner, nextList] of ownerUpdates.entries()) {
     const normOwner = normalizeNotificationOwner(owner);
@@ -761,6 +761,8 @@ async function loadStateAndRender() {
   recomputeVisibleNotifications();
   renderScanTargetDropdown();
   updateScanUI(st.fbNotifyScanStatus || null);
+  // Hiển thị ngay dữ liệu cục bộ, không để màn hình trống chờ timeout Extension/Cloud
+  renderAll();
 
   // Kéo thêm từ Extension (gộp cả fbNotifications lẫn accounts & status quét live) nếu đang ở Webapp
   const isWeb = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
@@ -789,7 +791,7 @@ async function loadStateAndRender() {
           }
         }
         if (Array.isArray(extState.accounts) && extState.accounts.length > 0) {
-          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261223_1015');
+          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261223_1100');
           const { deletedAccounts = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
           const mergedAccs = applyAccountDeletionTombstones(
             mergeAccountLists(accounts, extState.accounts, false),
@@ -813,11 +815,11 @@ async function loadStateAndRender() {
       getActiveSyncUsername,
       hydrateLocalFromSupabase,
       supabaseFetchAllUserNotifications
-    } = await import('./supabase.js?v=20261223_1015');
+    } = await import('./supabase.js?v=20261223_1100');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       const hRes = await hydrateLocalFromSupabase(username, { force: false });
-      if (hRes?.changed) {
+      if (hRes?.changed || (Array.isArray(hRes?.updatedKeys) && hRes.updatedKeys.length > 0)) {
         const latest = await chrome.storage.local.get(['fbNotifications', 'fbNotificationsOwner', 'accounts']);
         if (Array.isArray(latest.fbNotifications)) ownNotifications = latest.fbNotifications;
         if (latest.fbNotificationsOwner !== undefined) storedNotificationsOwner = normalizeNotificationOwner(latest.fbNotificationsOwner);

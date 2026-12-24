@@ -1,6 +1,6 @@
 // warmup.js – Quản lý giao diện và điều phối tiến trình nuôi tài khoản Facebook
 import { getTodayDateStr, mergeIsolatedAccountsFromSource } from './core.js';
-import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261218_1635';
+import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261223_1100';
 await enforceLicenseGate();
 import { remoteController } from './remote_controller.js';
 import {
@@ -11,7 +11,7 @@ import {
   supabaseUpsertWorkspaceKeys,
   supabaseFetchWorkspace,
   DEFAULT_SHARED_CONTENT_LIBRARY
-} from './supabase.js?v=20261223_1015';
+} from './supabase.js?v=20261223_1100';
 
 const $ = id => document.getElementById(id);
 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -250,7 +250,9 @@ function checkAndReleaseRateLimitAccounts(accounts) {
         const restoredAcc = {
           ...acc,
           rateLimitRestricted: false,
-          accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup
+          rateLimitReleasedAt: now,
+          accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup,
+          accountGroupUpdatedAt: now
         };
         delete restoredAcc.rateLimitRestrictedUntil;
         delete restoredAcc.rateLimitRestrictedAt;
@@ -3362,7 +3364,7 @@ async function handleWarmupCheckpointDetected(m) {
 }
 
 // ── 10. Khởi động trang Web ─────────────────────────────────────────────────
-document.addEventListener('DOMContentLoaded', async () => {
+async function initWarmupPage() {
   const urlParams = new URLSearchParams(window.location.search);
   const requestedGroup = urlParams.get('group');
   if (requestedGroup) {
@@ -3531,7 +3533,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Nếu không có tiến trình chạy trước đó, đặt lại giao diện sẵn sàng
   resetWarmupUI();
-});
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initWarmupPage, { once: true });
+} else {
+  initWarmupPage();
+}
 
 // Lắng nghe cập nhật từ chrome.storage (báo cáo, danh sách tài khoản)
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -3547,13 +3555,29 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.runtime.onMessage.addListener(async m => {
   if (!m) return;
 
-  if (m.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED') {
-    if (Array.isArray(m.accounts)) {
-      await chrome.storage.local.set({ accounts: m.accounts });
-    }
-    if (Array.isArray(m.accountGroupsList)) {
-      await chrome.storage.local.set({ accountGroupsList: m.accountGroupsList });
-    }
+  if (m.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED' || m.type === 'ACCOUNT_RELOGIN_REQUIRED') {
+    try {
+      const sb = await import('./supabase.js?v=20261223_1100');
+      const localSnap = await chrome.storage.local.get(['accounts', 'deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
+      let finalAccounts = Array.isArray(localSnap.accounts) ? localSnap.accounts : [];
+      if (Array.isArray(m.accounts)) {
+        finalAccounts = sb.applyAccountDeletionTombstones(
+          sb.mergeAccountLists(finalAccounts, m.accounts, false),
+          localSnap.deletedAccounts || {}
+        );
+        await chrome.storage.local.set({ accounts: finalAccounts });
+      }
+      if (Array.isArray(m.accountGroupsList)) {
+        const finalGroups = sb.mergeAccountGroupsLists(
+          Array.isArray(localSnap.accountGroupsList) ? localSnap.accountGroupsList : [],
+          m.accountGroupsList,
+          localSnap.deletedAccountGroups || {},
+          finalAccounts,
+          localSnap.accountGroupsUpdatedAt || {}
+        );
+        await chrome.storage.local.set({ accountGroupsList: finalGroups });
+      }
+    } catch (_) {}
     await loadAccounts();
     return;
   }

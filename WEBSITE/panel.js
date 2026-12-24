@@ -1,5 +1,5 @@
 import {validate, groups, spinText, getTodayDateStr, findBannedWords, highlightBannedWordsHtml, removeBannedWords, getGroupKey, getAllPostedGroupKeys, getAccountDailyLimit, normalizeAccountDailyLimits, FACEBOOK_RATE_LIMIT_NOTE_RE, RELOGIN_ACCOUNT_GROUP, isAuthExpiredFailureNote, isAccountReloginRequired, normalizeAutoJoinGroupRate, mergeIsolatedAccountsFromSource} from './core.js';
-import {validateKey, getMachineId, checkCurrentLicense, enforceLicenseGate} from './license.js?v=20261218_1635';
+import {validateKey, getMachineId, checkCurrentLicense, enforceLicenseGate} from './license.js?v=20261223_1100';
 import {initSyncModal, parseJsonFile, applyRestoredData, exportJsonBackup} from './sync_helper.js';
 import {
   parseTimeSlotsInput,
@@ -15,7 +15,7 @@ import {
   resolvePicturesIntoPayload,
   pruneUnreferencedScheduledPictures
 } from './post_schedule_helper.js?v=20261112_1000';
-import { pushLocalChangesToSupabase, supabaseClearReportScope } from './supabase.js?v=20261223_1015';
+import { pushLocalChangesToSupabase, supabaseClearReportScope } from './supabase.js?v=20261223_1100';
 import { remoteController } from './remote_controller.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -76,7 +76,8 @@ function checkAndReleaseRateLimitAccounts(accounts) {
           ...acc,
           rateLimitRestricted: false,
           rateLimitReleasedAt: now,
-          accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup
+          accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup,
+          accountGroupUpdatedAt: now
         };
         delete restoredAcc.rateLimitRestrictedUntil;
         delete restoredAcc.rateLimitRestrictedAt;
@@ -3655,7 +3656,7 @@ async function _renderImpl() {
               await safeStorageSet({ accountGroupsList: cleanGrps });
             }
             try {
-              const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261223_1015');
+              const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261223_1100');
               const username = await getActiveSyncUsername();
               if (username) {
                 await pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], { allowReduce: false, accounts: mergedWebAccs, accountGroupsList: cleanGrps });
@@ -3793,7 +3794,7 @@ async function _renderImpl() {
       } catch (_) {}
     }
     try {
-      const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261223_1015');
+      const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261223_1100');
       const username = await getActiveSyncUsername();
       if (username) {
         await pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], { allowReduce: false, accounts: accs, accountGroupsList: cleanGrps });
@@ -5448,21 +5449,37 @@ const debouncedRenderCategories = debounce(renderAccountCategoryAssignments, 200
 
 chrome.runtime?.onMessage?.addListener(async (msg) => {
   if (msg?.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED' || msg?.type === 'ACCOUNT_RELOGIN_REQUIRED') {
-    if (Array.isArray(msg.accounts)) {
-      await chrome.storage.local.set({ accounts: msg.accounts });
-      cachedAccounts = msg.accounts;
-    }
-    if (Array.isArray(msg.accountGroupsList)) {
-      await chrome.storage.local.set({ accountGroupsList: msg.accountGroupsList });
-    }
+    let finalAccounts = null;
+    let finalGroups = null;
     try {
-      const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261223_1015');
-      const username = await getActiveSyncUsername();
-      if (username && Array.isArray(msg.accounts)) {
-        await pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], {
+      const sb = await import('./supabase.js?v=20261223_1100');
+      const localSnap = await chrome.storage.local.get(['accounts', 'deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
+      if (Array.isArray(msg.accounts)) {
+        const localAccs = Array.isArray(localSnap.accounts) ? localSnap.accounts : [];
+        const tombstones = localSnap.deletedAccounts || {};
+        finalAccounts = sb.applyAccountDeletionTombstones(
+          sb.mergeAccountLists(localAccs, msg.accounts, false),
+          tombstones
+        );
+        await chrome.storage.local.set({ accounts: finalAccounts });
+        cachedAccounts = finalAccounts;
+      }
+      if (Array.isArray(msg.accountGroupsList)) {
+        finalGroups = sb.mergeAccountGroupsLists(
+          Array.isArray(localSnap.accountGroupsList) ? localSnap.accountGroupsList : [],
+          msg.accountGroupsList,
+          localSnap.deletedAccountGroups || {},
+          finalAccounts || (Array.isArray(localSnap.accounts) ? localSnap.accounts : []),
+          localSnap.accountGroupsUpdatedAt || {}
+        );
+        await chrome.storage.local.set({ accountGroupsList: finalGroups });
+      }
+      const username = await sb.getActiveSyncUsername();
+      if (username && Array.isArray(finalAccounts)) {
+        await sb.pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], {
           allowReduce: false,
-          accounts: msg.accounts,
-          ...(Array.isArray(msg.accountGroupsList) ? { accountGroupsList: msg.accountGroupsList } : {})
+          accounts: finalAccounts,
+          ...(Array.isArray(finalGroups) ? { accountGroupsList: finalGroups } : {})
         });
       }
     } catch (_) {}

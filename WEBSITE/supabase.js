@@ -5,7 +5,7 @@
 
 import { sanitizeScheduledJobsForCloud } from './post_schedule_helper.js';
 import { isValidMapsJob, pickBestMapsJob, extractMapsJobSnapshot } from './maps_job_state.js';
-import { mergeFacebookNotifications, filterNotificationsByViewerAccess, normalizeNotificationOwner, pruneExpiredNotifications } from './fb_notifications_helper.js?v=20261221_1425';
+import { mergeFacebookNotifications, filterNotificationsByViewerAccess, normalizeNotificationOwner, pruneExpiredNotifications } from './fb_notifications_helper.js?v=20261223_1100';
 
 // Key lưu trữ cấu hình trong chrome.storage.local
 export const STORAGE_SUPABASE_URL = 'ntd_supabase_url';
@@ -1968,7 +1968,10 @@ export const SYNC_WORKSPACE_KEYS = [
   'accounts',
   'deletedAccounts',
   'accountGroupsList',
+  'deletedAccountGroups',
+  'accountGroupsUpdatedAt',
   'groupCategories',
+  'deletedGroupCategories',
   'draft',
   'scheduledPostJobs',
   'dailyPostStats',
@@ -1984,8 +1987,136 @@ export const SYNC_WORKSPACE_KEYS = [
 ];
 
 export const DELETED_ACCOUNTS_KEY = 'deletedAccounts';
+export const DELETED_GROUP_CATEGORIES_KEY = 'deletedGroupCategories';
+export const DELETED_ACCOUNT_GROUPS_KEY = 'deletedAccountGroups';
+export const ACCOUNT_GROUPS_UPDATED_AT_KEY = 'accountGroupsUpdatedAt';
 const DELETED_ACCOUNTS_TTL_MS = 60 * 24 * 60 * 60 * 1000;
 const DELETED_ACCOUNTS_MAX_ENTRIES = 1000;
+
+export function mergeDeletedKeyTimestampsMap(localMap, remoteMap, nowMs = Date.now()) {
+  const merged = new Map();
+  const absorb = (src) => {
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return;
+    for (const [k, rawTs] of Object.entries(src)) {
+      const key = String(k || '').trim();
+      const ts = Number(rawTs) || 0;
+      if (!key || ts <= 0) continue;
+      if ((nowMs - ts) > DELETED_ACCOUNTS_TTL_MS) continue;
+      const prev = merged.get(key) || 0;
+      if (ts > prev) merged.set(key, ts);
+    }
+  };
+  absorb(localMap);
+  absorb(remoteMap);
+  const entries = Array.from(merged.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, DELETED_ACCOUNTS_MAX_ENTRIES);
+  return Object.fromEntries(entries);
+}
+
+export function pruneSupersededKeyTombstones(deletedMap = {}, activeTimestampsMap = {}) {
+  const del = (deletedMap && typeof deletedMap === 'object' && !Array.isArray(deletedMap)) ? { ...deletedMap } : {};
+  const act = (activeTimestampsMap && typeof activeTimestampsMap === 'object' && !Array.isArray(activeTimestampsMap)) ? activeTimestampsMap : {};
+  let changed = false;
+  for (const [k, rawDelTs] of Object.entries(del)) {
+    const delTs = Number(rawDelTs) || 0;
+    const actTs = Number(act[k]) || 0;
+    if (actTs > delTs) {
+      delete del[k];
+      changed = true;
+    }
+  }
+  return { tombstones: del, changed };
+}
+
+export function pruneSupersededCategoryTombstones(deletedMap = {}, categories = []) {
+  const actMap = {};
+  for (const c of (Array.isArray(categories) ? categories : [])) {
+    if (!c || typeof c !== 'object') continue;
+    const ts = Number(c.updatedAt || c.createdAt || 0);
+    if (ts <= 0) continue;
+    const key = String(c.id || c.name || '').trim();
+    if (key) actMap[key] = Math.max(actMap[key] || 0, ts);
+    if (c.id) {
+      const idKey = String(c.id).trim();
+      actMap[idKey] = Math.max(actMap[idKey] || 0, ts);
+    }
+  }
+  return pruneSupersededKeyTombstones(deletedMap, actMap);
+}
+
+export function mergeGroupCategoryLists(localList, remoteList, deletedMap = {}, force = false) {
+  const localArr = Array.isArray(localList) ? localList : [];
+  const remoteArr = Array.isArray(remoteList) ? remoteList : [];
+  const delMap = (deletedMap && typeof deletedMap === 'object') ? deletedMap : {};
+
+  const getCatKey = (c) => String(c?.id || c?.name || '').trim();
+  const isDeletedCat = (c) => {
+    if (!c || typeof c !== 'object') return true;
+    const key = getCatKey(c);
+    if (!key) return true;
+    const delTs = Math.max(Number(delMap[key]) || 0, c.id ? (Number(delMap[String(c.id).trim()]) || 0) : 0);
+    if (delTs <= 0) return false;
+    const itemTs = Number(c.updatedAt || c.createdAt || 0);
+    return itemTs <= delTs;
+  };
+
+  const mergedMap = new Map();
+  for (const item of localArr) {
+    if (isDeletedCat(item)) continue;
+    const k = getCatKey(item);
+    mergedMap.set(k, item);
+  }
+  for (const item of remoteArr) {
+    if (isDeletedCat(item)) continue;
+    const k = getCatKey(item);
+    if (!mergedMap.has(k)) {
+      mergedMap.set(k, item);
+    } else {
+      const existing = mergedMap.get(k);
+      const localTs = Number(existing?.updatedAt || existing?.createdAt || 0);
+      const remoteTs = Number(item?.updatedAt || item?.createdAt || 0);
+      if (remoteTs > localTs || (force && remoteTs >= localTs)) {
+        mergedMap.set(k, item);
+      }
+    }
+  }
+  return Array.from(mergedMap.values());
+}
+
+export function mergeAccountGroupsLists(localList, remoteList, deletedMap = {}, activeAccounts = [], updatedAtMap = {}) {
+  const delMap = (deletedMap && typeof deletedMap === 'object') ? deletedMap : {};
+  const updMap = (updatedAtMap && typeof updatedAtMap === 'object') ? updatedAtMap : {};
+  const accList = Array.isArray(activeAccounts) ? activeAccounts : [];
+  const activeUsed = new Set();
+  for (const a of accList) {
+    const g = String(a?.accountGroup || '').trim();
+    if (g) activeUsed.add(g);
+  }
+  const hasAccNuoi = accList.some(a => a?.accountGroup === 'Acc nuôi' || isAccountActivelyRateLimited(a));
+  const hasRelogin = accList.some(a => a?.accountGroup === SUPABASE_RELOGIN_GROUP_NAME || isAccountActivelyReloginRequired(a));
+
+  const localSet = new Set((Array.isArray(localList) ? localList : []).map(g => String(g || '').trim()).filter(Boolean));
+  const candidates = new Set([
+    ...localSet,
+    ...(Array.isArray(remoteList) ? remoteList : []).map(g => String(g || '').trim()).filter(Boolean),
+    ...activeUsed,
+    ...(hasAccNuoi ? ['Acc nuôi'] : []),
+    ...(hasRelogin ? [SUPABASE_RELOGIN_GROUP_NAME] : [])
+  ]);
+
+  const out = [];
+  for (const g of candidates) {
+    const delTs = Number(delMap[g]) || 0;
+    const updTs = Number(updMap[g]) || 0;
+    if (delTs > 0 && updTs <= delTs && !activeUsed.has(g) && !(g === 'Acc nuôi' && hasAccNuoi) && !(g === SUPABASE_RELOGIN_GROUP_NAME && hasRelogin)) {
+      // Nếu nhóm đã bị đánh dấu xóa (và không được tạo lại sau mốc xóa, cũng không còn tài khoản nào đang gắn) thì loại bỏ
+      continue;
+    }
+    out.push(g);
+  }
+  return out.sort((a, b) => a.localeCompare(b, 'vi'));
+}
 
 export function getAccountDeletionKeys(a) {
   if (!a || typeof a !== 'object') return [];
@@ -2661,7 +2792,14 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
   const startLedger = await readCloudClearLedger();
 
   const keysToRead = changedKeys && Array.isArray(changedKeys) && changedKeys.length > 0
-    ? Array.from(new Set([...changedKeys, ...(changedKeys.includes('accounts') ? [DELETED_ACCOUNTS_KEY] : [])]))
+    ? Array.from(new Set([
+        ...changedKeys,
+        ...(changedKeys.includes('accounts') ? [DELETED_ACCOUNTS_KEY] : []),
+        ...(changedKeys.includes('groupCategories') || changedKeys.includes(DELETED_GROUP_CATEGORIES_KEY) ? ['groupCategories', DELETED_GROUP_CATEGORIES_KEY] : []),
+        ...(changedKeys.includes('accountGroupsList') || changedKeys.includes(DELETED_ACCOUNT_GROUPS_KEY) || changedKeys.includes(ACCOUNT_GROUPS_UPDATED_AT_KEY)
+          ? ['accountGroupsList', DELETED_ACCOUNT_GROUPS_KEY, ACCOUNT_GROUPS_UPDATED_AT_KEY]
+          : [])
+      ]))
     : [...SYNC_WORKSPACE_KEYS, 'rinMaps', 'rinFbGroup'];
 
   const local = await chrome.storage.local.get(keysToRead);
@@ -2740,6 +2878,75 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
           wsMap.accounts = mergedAccs;
           await chrome.storage.local.set({ accounts: mergedAccs }).catch(() => {});
         }
+      }
+    } catch (_) {}
+  }
+
+  // BẢO VỆ TOMBSTONE DANH MỤC NHÓM ĐA THIẾT BỊ (gộp tombstone Cloud trước khi đẩy để máy B không xóa mất tombstone máy A)
+  if (wsMap.groupCategories !== undefined || wsMap[DELETED_GROUP_CATEGORIES_KEY] !== undefined) {
+    try {
+      const remoteRows = await supabaseRequest(
+        `ntd_workspaces?owner_username=eq.${encodeURIComponent(u)}&data_key=eq.${DELETED_GROUP_CATEGORIES_KEY}&select=payload`
+      ).catch(() => []);
+      const remoteDeletedCats = (Array.isArray(remoteRows) && remoteRows[0]?.payload && typeof remoteRows[0].payload === 'object')
+        ? remoteRows[0].payload
+        : {};
+      const localDeletedCats = wsMap[DELETED_GROUP_CATEGORIES_KEY] !== undefined
+        ? wsMap[DELETED_GROUP_CATEGORIES_KEY]
+        : local[DELETED_GROUP_CATEGORIES_KEY];
+      const rawMergedDeletedCats = mergeDeletedKeyTimestampsMap(localDeletedCats, remoteDeletedCats);
+      const activeCats = Array.isArray(wsMap.groupCategories) ? wsMap.groupCategories : (Array.isArray(local.groupCategories) ? local.groupCategories : []);
+      const { tombstones: mergedDeletedCats } = pruneSupersededCategoryTombstones(rawMergedDeletedCats, activeCats);
+      if (Object.keys(mergedDeletedCats).length > 0 || Object.keys(remoteDeletedCats).length > 0) {
+        wsMap[DELETED_GROUP_CATEGORIES_KEY] = mergedDeletedCats;
+        if (JSON.stringify(mergedDeletedCats) !== JSON.stringify(local[DELETED_GROUP_CATEGORIES_KEY] || {})) {
+          await chrome.storage.local.set({ [DELETED_GROUP_CATEGORIES_KEY]: mergedDeletedCats }).catch(() => {});
+        }
+      }
+      if (Array.isArray(wsMap.groupCategories)) {
+        wsMap.groupCategories = mergeGroupCategoryLists(wsMap.groupCategories, [], mergedDeletedCats, false);
+      }
+    } catch (_) {}
+  }
+
+  // BẢO VỆ TOMBSTONE & TẠO LẠI NHÓM TÀI KHOẢN ĐA THIẾT BỊ
+  if (wsMap.accountGroupsList !== undefined || wsMap[DELETED_ACCOUNT_GROUPS_KEY] !== undefined || wsMap[ACCOUNT_GROUPS_UPDATED_AT_KEY] !== undefined) {
+    try {
+      const remoteRows = await supabaseRequest(
+        `ntd_workspaces?owner_username=eq.${encodeURIComponent(u)}&data_key=in.(${DELETED_ACCOUNT_GROUPS_KEY},${ACCOUNT_GROUPS_UPDATED_AT_KEY})&select=data_key,payload`
+      ).catch(() => []);
+      let remoteDeletedGrps = {};
+      let remoteUpdatedGrps = {};
+      if (Array.isArray(remoteRows)) {
+        const dRow = remoteRows.find(r => r && r.data_key === DELETED_ACCOUNT_GROUPS_KEY);
+        const uRow = remoteRows.find(r => r && r.data_key === ACCOUNT_GROUPS_UPDATED_AT_KEY);
+        if (dRow?.payload && typeof dRow.payload === 'object') remoteDeletedGrps = dRow.payload;
+        if (uRow?.payload && typeof uRow.payload === 'object') remoteUpdatedGrps = uRow.payload;
+      }
+      const localDeletedGrps = wsMap[DELETED_ACCOUNT_GROUPS_KEY] !== undefined
+        ? wsMap[DELETED_ACCOUNT_GROUPS_KEY]
+        : local[DELETED_ACCOUNT_GROUPS_KEY];
+      const localUpdatedGrps = wsMap[ACCOUNT_GROUPS_UPDATED_AT_KEY] !== undefined
+        ? wsMap[ACCOUNT_GROUPS_UPDATED_AT_KEY]
+        : local[ACCOUNT_GROUPS_UPDATED_AT_KEY];
+      const mergedUpdatedGrps = mergeDeletedKeyTimestampsMap(localUpdatedGrps, remoteUpdatedGrps);
+      const rawMergedDeletedGrps = mergeDeletedKeyTimestampsMap(localDeletedGrps, remoteDeletedGrps);
+      const { tombstones: mergedDeletedGrps } = pruneSupersededKeyTombstones(rawMergedDeletedGrps, mergedUpdatedGrps);
+      if (Object.keys(mergedUpdatedGrps).length > 0 || Object.keys(remoteUpdatedGrps).length > 0) {
+        wsMap[ACCOUNT_GROUPS_UPDATED_AT_KEY] = mergedUpdatedGrps;
+        if (JSON.stringify(mergedUpdatedGrps) !== JSON.stringify(local[ACCOUNT_GROUPS_UPDATED_AT_KEY] || {})) {
+          await chrome.storage.local.set({ [ACCOUNT_GROUPS_UPDATED_AT_KEY]: mergedUpdatedGrps }).catch(() => {});
+        }
+      }
+      if (Object.keys(mergedDeletedGrps).length > 0 || Object.keys(remoteDeletedGrps).length > 0) {
+        wsMap[DELETED_ACCOUNT_GROUPS_KEY] = mergedDeletedGrps;
+        if (JSON.stringify(mergedDeletedGrps) !== JSON.stringify(local[DELETED_ACCOUNT_GROUPS_KEY] || {})) {
+          await chrome.storage.local.set({ [DELETED_ACCOUNT_GROUPS_KEY]: mergedDeletedGrps }).catch(() => {});
+        }
+      }
+      if (Array.isArray(wsMap.accountGroupsList)) {
+        const activeAccs = Array.isArray(wsMap.accounts) ? wsMap.accounts : (Array.isArray(local.accounts) ? local.accounts : []);
+        wsMap.accountGroupsList = mergeAccountGroupsLists(wsMap.accountGroupsList, [], mergedDeletedGrps, activeAccs, mergedUpdatedGrps);
       }
     } catch (_) {}
   }
@@ -2995,37 +3202,57 @@ function mergeAccountObjects(localAcc, remoteAcc) {
   const useRemoteCookies = (!localAcc.cookies && Boolean(remoteAcc.cookies)) ||
     (Boolean(remoteAcc.cookies) && remoteSync > localSync);
 
+  const localGroupsTs = Number(localAcc.groupsUpdatedAt) || 0;
+  const remoteGroupsTs = Number(remoteAcc.groupsUpdatedAt) || 0;
   let mergedGroups = localAcc.groups;
-  if (!mergedGroups || (typeof mergedGroups === 'string' && !mergedGroups.trim())) {
-    mergedGroups = remoteAcc.groups || '';
-  } else if (remoteAcc.groups && typeof remoteAcc.groups === 'string' && remoteAcc.groups.length > String(mergedGroups).length) {
-    mergedGroups = remoteAcc.groups;
+  let mergedGroupsUpdatedAt = 0;
+  if (localGroupsTs > 0 || remoteGroupsTs > 0) {
+    if (localGroupsTs >= remoteGroupsTs) {
+      mergedGroups = localAcc.groups || '';
+      mergedGroupsUpdatedAt = localGroupsTs;
+    } else {
+      mergedGroups = remoteAcc.groups || '';
+      mergedGroupsUpdatedAt = remoteGroupsTs;
+    }
+  } else {
+    if (!mergedGroups || (typeof mergedGroups === 'string' && !mergedGroups.trim())) {
+      mergedGroups = remoteAcc.groups || '';
+    } else if (remoteAcc.groups && typeof remoteAcc.groups === 'string' && remoteAcc.groups.length > String(mergedGroups).length) {
+      mergedGroups = remoteAcc.groups;
+    }
   }
 
   const rlState = resolveMergedRateLimitState(localAcc, remoteAcc);
   const reloginState = resolveMergedReloginState(localAcc, remoteAcc);
+  const resolvedAccountGroupField = resolveTimestampedOptionalField(localAcc, remoteAcc, 'accountGroup', 'accountGroupUpdatedAt');
   const resolvedAccountGroup = rlState.isActive
     ? 'Acc nuôi'
     : (reloginState.isActive
       ? SUPABASE_RELOGIN_GROUP_NAME
-      : (reloginState.isResolved
-        ? reloginState.accountGroup
-        : (rlState.isReleased ? rlState.accountGroup : (localAcc.accountGroup || remoteAcc.accountGroup || ''))));
+      : (resolvedAccountGroupField.updatedAt > 0 && resolvedAccountGroupField.updatedAt >= Math.max(rlState.rateLimitReleasedAt || 0, reloginState.reloginResolvedAt || 0)
+        ? resolvedAccountGroupField.value
+        : (reloginState.isResolved
+          ? reloginState.accountGroup
+          : (rlState.isReleased ? rlState.accountGroup : resolvedAccountGroupField.value))));
 
   const resolvedProxy = resolveTimestampedOptionalField(localAcc, remoteAcc, 'proxy', 'proxyUpdatedAt');
   const resolvedTwoFactor = resolveTimestampedOptionalField(localAcc, remoteAcc, 'twoFactor', 'twoFactorUpdatedAt');
   const resolvedMessengerPin = resolveTimestampedOptionalField(localAcc, remoteAcc, 'messengerPin', 'messengerPinUpdatedAt');
+  const resolvedEmail = resolveTimestampedOptionalField(localAcc, remoteAcc, 'email', 'emailUpdatedAt');
+  const resolvedPassword = resolveTimestampedOptionalField(localAcc, remoteAcc, 'password', 'passwordUpdatedAt');
+  const resolvedToken = resolveTimestampedOptionalField(localAcc, remoteAcc, 'token', 'tokenUpdatedAt');
 
   const merged = {
     ...remoteAcc,
     ...localAcc,
     cookies: useRemoteCookies ? remoteAcc.cookies : (localAcc.cookies || remoteAcc.cookies || ''),
     lastCookieSync: Math.max(localSync, remoteSync) || Date.now(),
-    password: localAcc.password || remoteAcc.password || '',
+    email: resolvedEmail.value,
+    password: resolvedPassword.value,
     twoFactor: resolvedTwoFactor.value,
     messengerPin: resolvedMessengerPin.value,
     proxy: resolvedProxy.value,
-    token: localAcc.token || remoteAcc.token || '',
+    token: resolvedToken.value,
     fbId: localAcc.fbId || remoteAcc.fbId || '',
     groups: mergedGroups,
     accountGroup: resolvedAccountGroup,
@@ -3034,6 +3261,11 @@ function mergeAccountObjects(localAcc, remoteAcc) {
   if (resolvedProxy.updatedAt > 0) merged.proxyUpdatedAt = resolvedProxy.updatedAt;
   if (resolvedTwoFactor.updatedAt > 0) merged.twoFactorUpdatedAt = resolvedTwoFactor.updatedAt;
   if (resolvedMessengerPin.updatedAt > 0) merged.messengerPinUpdatedAt = resolvedMessengerPin.updatedAt;
+  if (resolvedEmail.updatedAt > 0) merged.emailUpdatedAt = resolvedEmail.updatedAt;
+  if (resolvedPassword.updatedAt > 0) merged.passwordUpdatedAt = resolvedPassword.updatedAt;
+  if (resolvedToken.updatedAt > 0) merged.tokenUpdatedAt = resolvedToken.updatedAt;
+  if (mergedGroupsUpdatedAt > 0) merged.groupsUpdatedAt = mergedGroupsUpdatedAt;
+  if (resolvedAccountGroupField.updatedAt > 0) merged.accountGroupUpdatedAt = resolvedAccountGroupField.updatedAt;
 
   if (rlState.isActive) {
     merged.rateLimitRestricted = true;
@@ -3203,27 +3435,51 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
     toSet.accounts = filteredLocalAccs;
   }
 
-  // 2. Danh mục nhóm
+  // 2. Danh mục nhóm (gộp theo updatedAt và tôn trọng tombstone danh mục đã xóa)
+  const localDeletedCats = local[DELETED_GROUP_CATEGORIES_KEY];
+  const remoteDeletedCats = wsMap.get(DELETED_GROUP_CATEGORIES_KEY);
   const remoteCats = wsMap.get('groupCategories');
-  if (Array.isArray(remoteCats) && remoteCats.length > 0) {
-    const localCats = Array.isArray(local.groupCategories) ? local.groupCategories : [];
-    const merged = mergeByKey(localCats, remoteCats, c => c?.id || c?.name, force);
-    if (merged.length > localCats.length || force) toSet.groupCategories = merged;
+  const localCats = Array.isArray(local.groupCategories) ? local.groupCategories : [];
+  const rawMergedDeletedCats = mergeDeletedKeyTimestampsMap(localDeletedCats, remoteDeletedCats);
+  const { tombstones: mergedDeletedCats } = pruneSupersededCategoryTombstones(rawMergedDeletedCats, [
+    ...localCats,
+    ...(Array.isArray(remoteCats) ? remoteCats : [])
+  ]);
+  if (JSON.stringify(mergedDeletedCats) !== JSON.stringify(localDeletedCats || {})) {
+    toSet[DELETED_GROUP_CATEGORIES_KEY] = mergedDeletedCats;
+  }
+  if (Array.isArray(remoteCats) || Object.keys(mergedDeletedCats).length > 0) {
+    const merged = mergeGroupCategoryLists(localCats, Array.isArray(remoteCats) ? remoteCats : [], mergedDeletedCats, force);
+    if (JSON.stringify(merged) !== JSON.stringify(localCats) || force) {
+      toSet.groupCategories = merged;
+    }
   }
 
-  // 2.5. Danh sách nhóm tài khoản (accountGroupsList) — bảo đảm có 'Acc nuôi' & 'ACC ĐĂNG NHẬP LẠI' khi có tài khoản tương ứng
+  // 2.5. Danh sách nhóm tài khoản (accountGroupsList) — tôn trọng tombstone + mốc tạo lại nhóm & bảo đảm 'Acc nuôi'/'ACC ĐĂNG NHẬP LẠI'
+  const localDeletedAccGroups = local[DELETED_ACCOUNT_GROUPS_KEY];
+  const remoteDeletedAccGroups = wsMap.get(DELETED_ACCOUNT_GROUPS_KEY);
+  const localAccGroupsUpdatedAt = local[ACCOUNT_GROUPS_UPDATED_AT_KEY];
+  const remoteAccGroupsUpdatedAt = wsMap.get(ACCOUNT_GROUPS_UPDATED_AT_KEY);
+  const mergedAccGroupsUpdatedAt = mergeDeletedKeyTimestampsMap(localAccGroupsUpdatedAt, remoteAccGroupsUpdatedAt);
+  if (JSON.stringify(mergedAccGroupsUpdatedAt) !== JSON.stringify(localAccGroupsUpdatedAt || {})) {
+    toSet[ACCOUNT_GROUPS_UPDATED_AT_KEY] = mergedAccGroupsUpdatedAt;
+  }
+  const rawMergedDeletedAccGroups = mergeDeletedKeyTimestampsMap(localDeletedAccGroups, remoteDeletedAccGroups);
+  const { tombstones: mergedDeletedAccGroups } = pruneSupersededKeyTombstones(rawMergedDeletedAccGroups, mergedAccGroupsUpdatedAt);
+  if (JSON.stringify(mergedDeletedAccGroups) !== JSON.stringify(localDeletedAccGroups || {})) {
+    toSet[DELETED_ACCOUNT_GROUPS_KEY] = mergedDeletedAccGroups;
+  }
   const remoteAccountGroups = wsMap.get('accountGroupsList');
   const localAccountGroups = Array.isArray(local.accountGroupsList) ? local.accountGroupsList : [];
   const mergedAccList = toSet.accounts || localAccs;
-  const hasAccNuoiAccount = Array.isArray(mergedAccList) && mergedAccList.some(a => a?.accountGroup === 'Acc nuôi' || isAccountActivelyRateLimited(a));
-  const hasReloginAccount = Array.isArray(mergedAccList) && mergedAccList.some(a => a?.accountGroup === SUPABASE_RELOGIN_GROUP_NAME || isAccountActivelyReloginRequired(a));
-  const combinedAccGroups = Array.from(new Set([
-    ...localAccountGroups,
-    ...(Array.isArray(remoteAccountGroups) ? remoteAccountGroups : []),
-    ...(hasAccNuoiAccount ? ['Acc nuôi'] : []),
-    ...(hasReloginAccount ? [SUPABASE_RELOGIN_GROUP_NAME] : [])
-  ].map(g => String(g || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'vi'));
-  if (combinedAccGroups.length > 0 && (JSON.stringify(combinedAccGroups) !== JSON.stringify(localAccountGroups) || force)) {
+  const combinedAccGroups = mergeAccountGroupsLists(
+    localAccountGroups,
+    remoteAccountGroups,
+    mergedDeletedAccGroups,
+    mergedAccList,
+    mergedAccGroupsUpdatedAt
+  );
+  if (JSON.stringify(combinedAccGroups) !== JSON.stringify(localAccountGroups) || (force && combinedAccGroups.length > 0)) {
     toSet.accountGroupsList = combinedAccGroups;
   }
 

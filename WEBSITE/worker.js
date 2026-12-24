@@ -62,7 +62,7 @@ import {
 } from './comments_helper.js';
 
 const isWebEmbeddedWorker = (typeof window !== 'undefined' && window.chrome?.runtime?.id === 'ntd-agency-webapp');
-const WORKER_VERSION = '20261218_0915';
+const WORKER_VERSION = '20261223_1100';
 export const FB_NOTIFY_AUTO_SCAN_ALARM = 'fb_notify_auto_scan_1h';
 export const FB_NOTIFY_AUTO_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -1840,42 +1840,45 @@ async function ensureFanpageProfileSwitched(pageId, pageName, windowId = null, e
 
     if (!tabId) return false;
 
-    await waitForTabLoaded(tabId, 15000);
     try {
-      await chrome.scripting.executeScript({
+      await waitForTabLoaded(tabId, 15000);
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          world: 'MAIN',
+          func: () => {
+            try {
+              Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+              Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+              document.hasFocus = () => true;
+              window.hasFocus = () => true;
+            } catch (_) {}
+          }
+        });
+      } catch (_) {}
+      await new Promise(r => setTimeout(r, 1500));
+
+      const results = await chrome.scripting.executeScript({
         target: { tabId },
-        world: 'MAIN',
-        func: () => {
-          try {
-            Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
-            Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
-            document.hasFocus = () => true;
-            window.hasFocus = () => true;
-          } catch (_) {}
-        }
+        func: runPageProfileSwitcher,
+        args: [String(pageId), String(pageName || '')]
+      }).catch(e => {
+        console.warn('[FanpageSwitch] Lỗi executeScript:', e);
+        return null;
       });
-    } catch (_) {}
-    await new Promise(r => setTimeout(r, 1500));
 
-    const results = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: runPageProfileSwitcher,
-      args: [String(pageId), String(pageName || '')]
-    }).catch(e => {
-      console.warn('[FanpageSwitch] Lỗi executeScript:', e);
-      return null;
-    });
+      const switchResult = results?.[0]?.result;
+      console.log('[FanpageSwitch] Kết quả switcher:', switchResult);
 
-    const switchResult = results?.[0]?.result;
-    console.log('[FanpageSwitch] Kết quả switcher:', switchResult);
+      // Chờ 3.5s để Facebook cập nhật toàn bộ trạng thái phiên
+      await new Promise(r => setTimeout(r, 3500));
 
-    // Chờ 3.5s để Facebook cập nhật toàn bộ trạng thái phiên
-    await new Promise(r => setTimeout(r, 3500));
-
-    if (shouldCloseTab) {
-      try { await chrome.tabs.remove(tabId); } catch (_) {}
+      return switchResult?.ok || false;
+    } finally {
+      if (shouldCloseTab && tabId) {
+        try { await chrome.tabs.remove(tabId); } catch (_) {}
+      }
     }
-    return switchResult?.ok || false;
   } catch (err) {
     console.error('[FanpageSwitch] Lỗi đảm bảo phiên Fanpage:', err);
     return false;
@@ -1886,6 +1889,7 @@ async function ensureFanpageProfileSwitched(pageId, pageName, windowId = null, e
  * Đảm bảo trình duyệt đã chuyển về danh tính cá nhân khi cần
  */
 async function ensurePersonalProfileSwitched(personalId, personalName, windowId = null) {
+  let tempTabId = null;
   try {
     const targetUrl = 'https://www.facebook.com/?_r=' + Date.now();
     const tabOpts = { url: targetUrl, active: false };
@@ -1897,22 +1901,26 @@ async function ensurePersonalProfileSwitched(personalId, personalName, windowId 
     }
 
     const tempTab = await chrome.tabs.create(tabOpts);
-    if (!tempTab?.id) return false;
+    tempTabId = tempTab?.id || null;
+    if (!tempTabId) return false;
 
-    await waitForTabLoaded(tempTab.id, 15000);
+    await waitForTabLoaded(tempTabId, 15000);
     await new Promise(r => setTimeout(r, 1200));
 
     await chrome.scripting.executeScript({
-      target: { tabId: tempTab.id },
+      target: { tabId: tempTabId },
       func: runPersonalProfileSwitcher,
       args: [String(personalId || ''), String(personalName || '')]
     }).catch(() => {});
 
     await new Promise(r => setTimeout(r, 2000));
-    try { await chrome.tabs.remove(tempTab.id); } catch (_) {}
     return true;
   } catch (_) {
     return false;
+  } finally {
+    if (tempTabId) {
+      try { await chrome.tabs.remove(tempTabId); } catch (_) {}
+    }
   }
 }
 
@@ -3547,8 +3555,36 @@ export async function extractFbNotificationsDomScript(accountName = '', accountT
     const HARD_REJECT_RE = /(@mọi người|@everyone|nhắc đến mọi người|mentioned everyone|mentioned @everyone|cùng bình luận|cũng đã bình luận|also commented|bài viết bạn theo dõi|bài viết mà bạn theo dõi|post you follow|đã duyệt bài viết|approved your post|đã bày tỏ cảm xúc|reacted to|đã thích bài|liked your|đã chia sẻ bài|shared your|lời mời kết bạn|sinh nhật|kỷ niệm|gợi ý kết bạn)/i;
     const OWN_POST_COMMENT_RE = /(?:(?:bình luận về (?:bài viết|ảnh|hình ảnh|video|thước phim|reels?|livestream|trạng thái|liên kết|bài đăng)|trả lời (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|nhắc đến bạn trong (?:một )?bình luận (?:trên|về|trong) (?:bài viết|ảnh|video|bài đăng)|viết lên dòng thời gian|đăng trên dòng thời gian)\s+của bạn|trả lời (?:một )?bình luận (?:của bạn|mà bạn (?:đã )?(?:đưa ra|viết|đăng))|(?:commented on your (?:post|photo|picture|video|reel|live video|status|link)|replied to a comment on your (?:post|photo|video)|replied to your comment|replied to a comment you (?:made|left|posted)|mentioned you in a comment on your (?:post|photo|video)|posted on your timeline))/i;
     const DIRECT_MSG_RE = /(đã nhắn tin cho bạn|đã gửi tin nhắn cho bạn|tin nhắn mới|sent you a message|messaged you)/i;
-    const STANDALONE_TIME_RE = /^(?:(?:khoảng|about)\s+)?(?:\d+\s*(?:phút|giờ|tiếng|ngày|tuần|tháng|năm|giây|mins?|minutes?|hrs?|hours?|days?|weeks?|wks?|months?|mos?|years?|yrs?|secs?|seconds?|h|m|d|w|mo|y)(?:\s*(?:trước|ago))?|vừa xong|just now|hôm nay(?:\s+lúc\s+\d{1,2}:\d{2})?|today(?:\s+at\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?|hôm qua(?:\s+lúc\s+\d{1,2}:\d{2})?|yesterday(?:\s+at\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?|(?:thứ\s+(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|t[2-7]|cn|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)(?:\s+(?:lúc|at)\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?|\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2}(?:\s*(?:năm|\/|,)\s*\d{2,4})?(?:\s+(?:lúc|at)\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?|\d{1,2}:\d{2})$/i;
-    const TIME_RE_GLOBAL = /(?<![a-z\u00C0-\u1EF9\d])(?:\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2}(?:\s*(?:năm|\/|,)\s*\d{2,4})?(?:\s+(?:lúc|at)\s+\d{1,2}:\d{2})?|(?:thứ\s+(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:lúc|at)\s+\d{1,2}:\d{2})?|(?:hôm qua|yesterday|hôm nay|today)(?:\s+(?:lúc|at)\s+\d{1,2}:\d{2})?|vừa xong|just now|\d+\s*(?:phút|giờ|tiếng|ngày|tuần|tháng|năm|giây|mins?|minutes?|hrs?|hours?|days?|weeks?|wks?|months?|mos?|years?|yrs?|secs?|seconds?|h|m|d|w|mo|y)(?:\s*(?:trước|ago))?)(?![a-z\u00C0-\u1EF9\d])/gi;
+    const EN_MONTH_PAT = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+    const STANDALONE_TIME_RE = new RegExp(
+      '^(?:(?:khoảng|about)\\s+)?(?:' +
+        '(?:\\d+|a|an)\\s*(?:phút|giờ|tiếng|ngày|tuần|tháng|năm|giây|mins?|minutes?|hrs?|hours?|days?|weeks?|wks?|months?|mos?|years?|yrs?|secs?|seconds?|h|m|d|w|mo|y)(?:\\s*(?:trước|ago))?' +
+        '|vừa xong|just now' +
+        '|hôm nay(?:\\s+lúc\\s+\\d{1,2}:\\d{2})?' +
+        '|today(?:\\s+at\\s+\\d{1,2}:\\d{2}(?:\\s*[ap]m)?)?' +
+        '|hôm qua(?:\\s+lúc\\s+\\d{1,2}:\\d{2})?' +
+        '|yesterday(?:\\s+at\\s+\\d{1,2}:\\d{2}(?:\\s*[ap]m)?)?' +
+        '|(?:thứ\\s+(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|t[2-7]|cn|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)(?:\\s+(?:lúc|at)\\s+\\d{1,2}:\\d{2}(?:\\s*[ap]m)?)?' +
+        '|\\d{1,2}\\s*(?:tháng|thg|\\/)\\s*\\d{1,2}(?:\\s*(?:năm|\\/|,)\\s*\\d{2,4})?(?:\\s+(?:lúc|at)\\s+\\d{1,2}:\\d{2}(?:\\s*[ap]m)?)?' +
+        '|' + EN_MONTH_PAT + '\\s+\\d{1,2}(?:\\s*,?\\s*\\d{4})?(?:\\s+at\\s+\\d{1,2}:\\d{2}(?:\\s*[ap]m)?)?' +
+        '|\\d{1,2}\\s+' + EN_MONTH_PAT + '(?:\\s*,?\\s*\\d{4})?(?:\\s+at\\s+\\d{1,2}:\\d{2}(?:\\s*[ap]m)?)?' +
+        '|\\d{1,2}:\\d{2}' +
+      ')$',
+      'i'
+    );
+    const TIME_RE_GLOBAL = new RegExp(
+      '(?<![a-z\\u00C0-\\u1EF9\\d])(?:' +
+        '\\d{1,2}\\s*(?:tháng|thg|\\/)\\s*\\d{1,2}(?:\\s*(?:năm|\\/|,)\\s*\\d{2,4})?(?:\\s+(?:lúc|at)\\s+\\d{1,2}:\\d{2})?' +
+        '|' + EN_MONTH_PAT + '\\s+\\d{1,2}(?:\\s*,?\\s*\\d{4})?(?:\\s+at\\s+\\d{1,2}:\\d{2}(?:\\s*[ap]m)?)?' +
+        '|\\d{1,2}\\s+' + EN_MONTH_PAT + '(?:\\s*,?\\s*\\d{4})?(?:\\s+at\\s+\\d{1,2}:\\d{2}(?:\\s*[ap]m)?)?' +
+        '|(?:thứ\\s+(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\\s+(?:lúc|at)\\s+\\d{1,2}:\\d{2}(?:\\s*[ap]m)?)?' +
+        '|(?:hôm qua|yesterday|hôm nay|today)(?:\\s+(?:lúc|at)\\s+\\d{1,2}:\\d{2}(?:\\s*[ap]m)?)?' +
+        '|vừa xong|just now' +
+        '|(?:about\\s+)?(?:a|an)\\s+(?:sec|second|min|minute|hr|hour|day|week|month|year)(?:\\s+ago)?' +
+        '|\\d+\\s*(?:phút|giờ|tiếng|ngày|tuần|tháng|năm|giây|mins?|minutes?|hrs?|hours?|days?|weeks?|wks?|months?|mos?|years?|yrs?|secs?|seconds?|h|m|d|w|mo|y)(?:\\s*(?:trước|ago))?' +
+      ')(?![a-z\\u00C0-\\u1EF9\\d])',
+      'gi'
+    );
     const extractRowTimeLabel = (rowEl, collapsedText) => {
       // 1. Ưu tiên thẻ thời gian chuyên biệt (<abbr>, <time>) nếu có
       const timeNodes = [...(rowEl?.querySelectorAll?.('abbr, time') || [])].reverse();
@@ -3556,13 +3592,13 @@ export async function extractFbNotificationsDomScript(accountName = '', accountT
         const cand = (tn.innerText || tn.textContent || tn.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim();
         if (cand && cand.length <= 45 && STANDALONE_TIME_RE.test(cand)) return cand;
       }
-      // 2. Quét từng dòng từ cuối lên đầu (tách thêm theo dấu "·" vì FB hay ghép "27 phút · Tên Page" hoặc "Thứ 7 · Tên Page")
+      // 2. Quét từng dòng từ cuối lên đầu (tách thêm theo dấu "·" theo chiều trái->phải vì FB ghép "27 phút · Tên Page")
       const rawMulti = String(rowEl?.innerText || '').trim();
       if (rawMulti) {
         const rawLines = rawMulti.split(/\r?\n+/).map(l => l.trim()).filter(Boolean).reverse();
         for (const ln of rawLines) {
           if (ln.length <= 45 && STANDALONE_TIME_RE.test(ln)) return ln;
-          const segs = ln.split(/\s*[·•]\s*/).map(s => s.trim()).filter(Boolean).reverse();
+          const segs = ln.split(/\s*[·•]\s*/).map(s => s.trim()).filter(Boolean);
           for (const seg of segs) {
             if (seg.length <= 45 && STANDALONE_TIME_RE.test(seg)) return seg;
           }
@@ -3573,13 +3609,17 @@ export async function extractFbNotificationsDomScript(accountName = '', accountT
       return matches.length > 0 ? matches[matches.length - 1] : '';
     };
     const isWithin24hDom = (label) => {
-      const s = String(label || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const rawSeg = String(label || '').split(/\s*[·•]\s*/)[0] || String(label || '');
+      const s = rawSeg.replace(/\s+/g, ' ').trim().toLowerCase();
       if (!s) return true;
       if (/^(?:vừa xong|just now|hôm nay|today)(?:$|\s|,|·)/i.test(s)) return true;
       if (/^\d{1,2}:\d{2}$/.test(s)) return true;
       if (/^(?:hôm qua|yesterday)(?:$|\s|,|·)/i.test(s)) return false;
       if (/(?<![a-z\u00C0-\u1EF9\d])\d{1,2}\s*(?:tháng|thg|\/)\s*\d{1,2}(?![a-z\u00C0-\u1EF9\d])/i.test(s)) return false;
+      if (new RegExp(`^(?:on\\s+)?(?:${EN_MONTH_PAT}\\s+\\d{1,2}|\\d{1,2}\\s+${EN_MONTH_PAT})(?:\\b|$)`, 'i').test(s)) return false;
       if (/^(?:t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)(?:$|\s|,|·)/i.test(s)) return false;
+      if (/\b(?:about\s+)?a\s+(?:day|week|month|year)\b/i.test(s)) return false;
+      if (/\b(?:about\s+)?(?:a|an)\s+(?:sec|second|min|minute|hr|hour)\b/i.test(s)) return true;
       if (/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:ngày|days?|d|tuần|weeks?|wks?|w|tháng|months?|mos?|mo|năm|years?|yrs?|y)(?![a-z\u00C0-\u1EF9\d])/i.test(s)) return false;
       if (/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:giây|secs?|seconds?|s|phút|mins?|minutes?|m)(?![a-z\u00C0-\u1EF9\d])/i.test(s)) return true;
       const hm = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:giờ|tiếng|hrs?|hours?|h)(?![a-z\u00C0-\u1EF9\d])/i);
@@ -10241,6 +10281,18 @@ function getWorkerAccountMatchKey(acc) {
   return '';
 }
 
+function resolveWorkerTimestampedField(inAcc, exAcc, fieldName, tsFieldName, emptyValue = null) {
+  const inTs = Number(inAcc?.[tsFieldName]) || 0;
+  const exTs = Number(exAcc?.[tsFieldName]) || 0;
+  if (inTs > 0 || exTs > 0) {
+    if (inTs >= exTs) {
+      return { value: inAcc?.[fieldName] || emptyValue, updatedAt: inTs };
+    }
+    return { value: exAcc?.[fieldName] || emptyValue, updatedAt: exTs };
+  }
+  return { value: inAcc?.[fieldName] || exAcc?.[fieldName] || emptyValue, updatedAt: 0 };
+}
+
 function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAccounts, now = Date.now()) {
   if (!Array.isArray(incomingAccounts)) return [];
   const existing = Array.isArray(existingAccounts) ? existingAccounts : [];
@@ -10258,6 +10310,35 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
     const exAcc = (inAcc.id && byId.get(String(inAcc.id))) || byAltKey.get(getWorkerAccountMatchKey(inAcc));
     if (!exAcc) return inAcc;
 
+    const resolvedPin = inAcc.messengerPinCleared
+      ? { value: null, updatedAt: Number(inAcc.messengerPinUpdatedAt) || now }
+      : resolveWorkerTimestampedField(inAcc, exAcc, 'messengerPin', 'messengerPinUpdatedAt', null);
+    const resolved2FA = resolveWorkerTimestampedField(inAcc, exAcc, 'twoFactor', 'twoFactorUpdatedAt', null);
+    const resolvedProxy = resolveWorkerTimestampedField(inAcc, exAcc, 'proxy', 'proxyUpdatedAt', null);
+    const resolvedEmail = resolveWorkerTimestampedField(inAcc, exAcc, 'email', 'emailUpdatedAt', '');
+    const resolvedPass = resolveWorkerTimestampedField(inAcc, exAcc, 'password', 'passwordUpdatedAt', '');
+    const resolvedToken = resolveWorkerTimestampedField(inAcc, exAcc, 'token', 'tokenUpdatedAt', null);
+    const resolvedGroups = resolveWorkerTimestampedField(inAcc, exAcc, 'groups', 'groupsUpdatedAt', '');
+    const resolvedAccGroup = resolveWorkerTimestampedField(inAcc, exAcc, 'accountGroup', 'accountGroupUpdatedAt', '');
+
+    const sharedFields = {
+      messengerPin: resolvedPin.value,
+      ...(resolvedPin.updatedAt > 0 ? { messengerPinUpdatedAt: resolvedPin.updatedAt } : {}),
+      twoFactor: resolved2FA.value,
+      ...(resolved2FA.updatedAt > 0 ? { twoFactorUpdatedAt: resolved2FA.updatedAt } : {}),
+      proxy: resolvedProxy.value,
+      ...(resolvedProxy.updatedAt > 0 ? { proxyUpdatedAt: resolvedProxy.updatedAt } : {}),
+      email: resolvedEmail.value,
+      ...(resolvedEmail.updatedAt > 0 ? { emailUpdatedAt: resolvedEmail.updatedAt } : {}),
+      password: resolvedPass.value,
+      ...(resolvedPass.updatedAt > 0 ? { passwordUpdatedAt: resolvedPass.updatedAt } : {}),
+      token: resolvedToken.value,
+      ...(resolvedToken.updatedAt > 0 ? { tokenUpdatedAt: resolvedToken.updatedAt } : {}),
+      groups: resolvedGroups.value,
+      ...(resolvedGroups.updatedAt > 0 ? { groupsUpdatedAt: resolvedGroups.updatedAt } : {}),
+      ...(resolvedAccGroup.updatedAt > 0 ? { accountGroupUpdatedAt: resolvedAccGroup.updatedAt } : {})
+    };
+
     const exActive = isAccountRateLimitActive(exAcc, now);
     const inActive = isAccountRateLimitActive(inAcc, now);
     const inReleasedAt = Number(inAcc.rateLimitReleasedAt) || 0;
@@ -10266,12 +10347,7 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
     if (exActive && !inActive && !(inReleasedAt > 0 && inReleasedAt >= exRestrictedAt)) {
       const mergedAcc = {
         ...inAcc,
-        messengerPin: (Number(inAcc.messengerPinUpdatedAt) || 0) > (Number(exAcc.messengerPinUpdatedAt) || 0)
-          ? (inAcc.messengerPin || null)
-          : (inAcc.messengerPin || exAcc.messengerPin || null),
-        twoFactor: (Number(inAcc.twoFactorUpdatedAt) || 0) > (Number(exAcc.twoFactorUpdatedAt) || 0)
-          ? (inAcc.twoFactor || null)
-          : (inAcc.twoFactor || exAcc.twoFactor || null),
+        ...sharedFields,
         previousAccountGroup: exAcc.previousAccountGroup || (inAcc.accountGroup !== 'Acc nuôi' && inAcc.accountGroup !== RELOGIN_ACCOUNT_GROUP ? (inAcc.accountGroup || '') : ''),
         accountGroup: 'Acc nuôi',
         rateLimitRestricted: true,
@@ -10290,12 +10366,7 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
     if (exRelogin && !inRelogin && !inActive && !(inResolvedAt > 0 && inResolvedAt >= exFlaggedAt)) {
       const mergedAcc = {
         ...inAcc,
-        messengerPin: (Number(inAcc.messengerPinUpdatedAt) || 0) > (Number(exAcc.messengerPinUpdatedAt) || 0)
-          ? (inAcc.messengerPin || null)
-          : (inAcc.messengerPin || exAcc.messengerPin || null),
-        twoFactor: (Number(inAcc.twoFactorUpdatedAt) || 0) > (Number(exAcc.twoFactorUpdatedAt) || 0)
-          ? (inAcc.twoFactor || null)
-          : (inAcc.twoFactor || exAcc.twoFactor || null),
+        ...sharedFields,
         previousReloginGroup: exAcc.previousReloginGroup || (inAcc.accountGroup !== RELOGIN_ACCOUNT_GROUP && inAcc.accountGroup !== 'Acc nuôi' ? (inAcc.accountGroup || '') : ''),
         accountGroup: RELOGIN_ACCOUNT_GROUP,
         reloginRequired: true,
@@ -10307,10 +10378,8 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
     }
     return {
       ...inAcc,
-      messengerPin: ('messengerPin' in inAcc && inAcc.messengerPin !== undefined && inAcc.messengerPin !== '')
-        ? inAcc.messengerPin
-        : (inAcc.messengerPinCleared ? null : (exAcc.messengerPin || null)),
-      twoFactor: inAcc.twoFactor || exAcc.twoFactor || null
+      ...sharedFields,
+      accountGroup: resolvedAccGroup.updatedAt > 0 ? resolvedAccGroup.value : (inAcc.accountGroup !== undefined ? inAcc.accountGroup : (exAcc.accountGroup || ''))
     };
   });
 }
@@ -10352,7 +10421,8 @@ function checkAndReleaseRateLimitAccounts(accounts) {
           ...acc,
           rateLimitRestricted: false,
           rateLimitReleasedAt: now,
-          accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup
+          accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup,
+          accountGroupUpdatedAt: now
         };
         delete restoredAcc.rateLimitRestrictedUntil;
         delete restoredAcc.rateLimitRestrictedAt;
@@ -11817,14 +11887,14 @@ async function performFacebookLogin(m) {
       if (existingIdx >= 0) {
         const cur = accList[existingIdx];
         if (m.accountName) cur.name = m.accountName;
-        if (m.email) cur.email = m.email;
-        if (m.password) cur.password = m.password;
-        if (m.twoFactor) cur.twoFactor = m.twoFactor;
-        if (m.messengerPin) cur.messengerPin = m.messengerPin;
-        if (m.proxy !== null && m.proxy !== undefined) cur.proxy = m.proxy;
-        if (m.groups) cur.groups = m.groups;
+        if (m.email) { cur.email = m.email; cur.emailUpdatedAt = nowTs; }
+        if (m.password) { cur.password = m.password; cur.passwordUpdatedAt = nowTs; }
+        if (m.twoFactor) { cur.twoFactor = m.twoFactor; cur.twoFactorUpdatedAt = nowTs; }
+        if (m.messengerPin) { cur.messengerPin = m.messengerPin; cur.messengerPinUpdatedAt = nowTs; }
+        if (m.proxy !== null && m.proxy !== undefined) { cur.proxy = m.proxy; cur.proxyUpdatedAt = nowTs; }
+        if (m.groups) { cur.groups = m.groups; cur.groupsUpdatedAt = nowTs; }
         cur.cookies = cookieStr;
-        if (activeToken) cur.token = activeToken;
+        if (activeToken) { cur.token = activeToken; cur.tokenUpdatedAt = nowTs; }
         cur.fbId = cleanCUser;
         cur.type = 'personal';
         cur.status = 'active';
@@ -12064,7 +12134,7 @@ function handleRuntimeMessage(m, sender, reply) {
   if (m.type === 'PING') {
     reply({
       ok: true,
-      version: '0.4.4',
+      version: chrome.runtime?.getManifest?.()?.version || '0.6.6',
       workerVersion: WORKER_VERSION,
       syncVersion: 2,
       capabilities: ['GROUP_SEARCH', 'MAPS_SYNC_V2', 'FB_GROUP_SYNC_V2'],
@@ -14800,8 +14870,8 @@ function extractAccountIdentityKeys(acc) {
   return keys;
 }
 
-function isAccountRemovedByTombstone(acc, tombstones) {
-  if (!acc || !tombstones || typeof tombstones !== 'object') return false;
+function extractAccountTombstoneKeys(acc) {
+  if (!acc || typeof acc !== 'object') return [];
   const checkKeys = [];
   if (acc.id) checkKeys.push(`id_${String(acc.id).trim()}`);
   const isPage = acc.type === 'fanpage';
@@ -14815,6 +14885,12 @@ function isAccountRemovedByTombstone(acc, tombstones) {
     const email = String(acc.email || '').trim().toLowerCase();
     if (email) checkKeys.push(`em_${email}`);
   }
+  return checkKeys;
+}
+
+function isAccountRemovedByTombstone(acc, tombstones) {
+  if (!acc || !tombstones || typeof tombstones !== 'object') return false;
+  const checkKeys = extractAccountTombstoneKeys(acc);
   let latestDel = 0;
   for (const k of checkKeys) {
     const ts = Number(tombstones[k]) || 0;
@@ -14825,25 +14901,70 @@ function isAccountRemovedByTombstone(acc, tombstones) {
   return addedAt <= latestDel;
 }
 
+function mergeTimestampMapsMax(mapA, mapB) {
+  const out = {};
+  const absorb = (src) => {
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return;
+    for (const [k, rawTs] of Object.entries(src)) {
+      const key = String(k || '').trim();
+      const ts = Number(rawTs) || 0;
+      if (!key || ts <= 0) continue;
+      if (!out[key] || ts > out[key]) out[key] = ts;
+    }
+  };
+  absorb(mapA);
+  absorb(mapB);
+  return out;
+}
+
 async function applySyncDataToExtension(requestData, allowClearLicense = false, options = {}) {
   if (!requestData || typeof requestData !== 'object') return;
   const sanitized = { ...requestData };
   const allowReduce = Boolean(options?.allowReduce || requestData?.allowReduce);
-  if ('license' in sanitized && !sanitized.license && !allowClearLicense) {
+  const removeKeys = [];
+  if ('license' in sanitized && !sanitized.license) {
     delete sanitized.license;
+    if (allowClearLicense) {
+      removeKeys.push('license');
+    }
+  }
+  if (sanitized.deletedGroupCategories && typeof sanitized.deletedGroupCategories === 'object') {
+    const { deletedGroupCategories: exDelCats = {} } = await chrome.storage.local.get('deletedGroupCategories').catch(() => ({}));
+    sanitized.deletedGroupCategories = mergeTimestampMapsMax(exDelCats, sanitized.deletedGroupCategories);
+  }
+  if (sanitized.deletedAccountGroups || sanitized.accountGroupsUpdatedAt) {
+    const storedGrpMaps = await chrome.storage.local.get(['deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
+    const mergedUpd = mergeTimestampMapsMax(storedGrpMaps.accountGroupsUpdatedAt, sanitized.accountGroupsUpdatedAt);
+    const mergedDel = mergeTimestampMapsMax(storedGrpMaps.deletedAccountGroups, sanitized.deletedAccountGroups);
+    for (const [k, delTs] of Object.entries(mergedDel)) {
+      if ((Number(mergedUpd[k]) || 0) > (Number(delTs) || 0)) {
+        delete mergedDel[k];
+      }
+    }
+    if (Object.keys(mergedUpd).length > 0) sanitized.accountGroupsUpdatedAt = mergedUpd;
+    if (Object.keys(mergedDel).length > 0 || sanitized.deletedAccountGroups) sanitized.deletedAccountGroups = mergedDel;
   }
   if (Array.isArray(sanitized.accounts)) {
     const stored = await chrome.storage.local.get(['accounts', 'deletedAccounts']);
     const existingAccounts = Array.isArray(stored.accounts) ? stored.accounts : [];
-    const mergedTombstones = {
-      ...(stored.deletedAccounts && typeof stored.deletedAccounts === 'object' ? stored.deletedAccounts : {}),
-      ...(sanitized.deletedAccounts && typeof sanitized.deletedAccounts === 'object' ? sanitized.deletedAccounts : {})
-    };
-    if (Object.keys(mergedTombstones).length > 0) {
+    const mergedTombstones = mergeTimestampMapsMax(stored.deletedAccounts, sanitized.deletedAccounts);
+    // Dọn tombstone đã bị vượt qua bởi thao tác thêm lại tài khoản (readdedAt / addedAt > delTs)
+    for (const acc of sanitized.accounts) {
+      if (!acc || typeof acc !== 'object') continue;
+      const addedAt = Number(acc.readdedAt || acc.addedAt || 0);
+      if (addedAt <= 0) continue;
+      for (const k of extractAccountTombstoneKeys(acc)) {
+        if (mergedTombstones[k] && addedAt > mergedTombstones[k]) {
+          delete mergedTombstones[k];
+        }
+      }
+    }
+    if (Object.keys(mergedTombstones).length > 0 || (stored.deletedAccounts && Object.keys(stored.deletedAccounts).length > 0)) {
       sanitized.deletedAccounts = mergedTombstones;
     }
 
-    let nextAccounts = mergeIncomingAccountsWithExistingRateLimit(sanitized.accounts, existingAccounts);
+    const filteredIncoming = sanitized.accounts.filter(acc => !isAccountRemovedByTombstone(acc, mergedTombstones));
+    let nextAccounts = mergeIncomingAccountsWithExistingRateLimit(filteredIncoming, existingAccounts);
     if (!allowReduce && existingAccounts.length > 0) {
       const seenKeys = new Set();
       for (const a of nextAccounts) {
@@ -14879,7 +15000,6 @@ async function applySyncDataToExtension(requestData, allowClearLicense = false, 
       }
     }
   }
-  const removeKeys = [];
   if ('rinZalo' in sanitized && sanitized.rinZalo === null) {
     delete sanitized.rinZalo;
     removeKeys.push('rinZalo');
@@ -14897,7 +15017,7 @@ async function applySyncDataToExtension(requestData, allowClearLicense = false, 
   if ('scheduledPostJobs' in sanitized || 'scheduledPictures' in sanitized) {
     await syncScheduleAlarms();
   }
-  if ('license' in sanitized || 'accounts' in sanitized) {
+  if ('license' in sanitized || 'accounts' in sanitized || removeKeys.includes('license')) {
     triggerWorkerTelemetryDebounced(800);
   }
 }
@@ -14908,7 +15028,7 @@ chrome.runtime.onMessageExternal?.addListener((request, sender, sendResponse) =>
   if (request?.type === 'PING') {
     sendResponse({
       ok: true,
-      version: '0.4.4',
+      version: chrome.runtime?.getManifest?.()?.version || '0.6.6',
       workerVersion: WORKER_VERSION,
       syncVersion: 2,
       capabilities: ['GROUP_SEARCH', 'MAPS_SYNC_V2', 'FB_GROUP_SYNC_V2', 'REMOTE_CONTROL_V1'],

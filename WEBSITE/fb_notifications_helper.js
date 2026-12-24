@@ -208,8 +208,8 @@ export function isNotificationRelevantToOwnPosts(item = {}, options = {}) {
   return false;
 }
 
-export function parseNotificationTimeLabelAgeMs(timeLabel = '', now = Date.now()) {
-  const s = String(timeLabel || '').replace(/\s+/g, ' ').trim().toLowerCase();
+function parseSingleNotificationTimeSegmentAgeMs(seg = '', now = Date.now()) {
+  const s = String(seg || '').replace(/\s+/g, ' ').trim().toLowerCase();
   if (!s) return null;
 
   if (/^(?:vừa xong|vua xong|just now|now|vừa kiểm tra|vua kiem tra)$/i.test(s)) return 0;
@@ -237,10 +237,44 @@ export function parseNotificationTimeLabelAgeMs(timeLabel = '', now = Date.now()
     return 48 * 60 * 60 * 1000;
   }
 
+  // English calendar dates ("Dec 15", "December 15, 2025", "15 Dec", "May 10 at 2:30 PM")
+  const EN_MONTHS = {
+    jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+    may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
+    sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12
+  };
+  const enCal1 = s.match(/^(?:on\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:\s*,?\s*(\d{4}))?(?:\b|$)/i);
+  const enCal2 = !enCal1 && s.match(/^(?:on\s+)?(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*,?\s*(\d{4}))?(?:\b|$)/i);
+  if (enCal1 || enCal2) {
+    const month = EN_MONTHS[(enCal1 ? enCal1[1] : enCal2[2]).toLowerCase()];
+    const day = Number(enCal1 ? enCal1[2] : enCal2[1]);
+    const yearStr = enCal1 ? enCal1[3] : enCal2[3];
+    if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+      const ref = new Date(now + 7 * 3600 * 1000);
+      let year = yearStr ? Number(yearStr) : ref.getUTCFullYear();
+      let candidateMs = Date.UTC(year, month - 1, day) - 7 * 3600 * 1000;
+      if (!yearStr && candidateMs > now + 2 * 86400_000) {
+        year -= 1;
+        candidateMs = Date.UTC(year, month - 1, day) - 7 * 3600 * 1000;
+      }
+      return Math.max(48 * 60 * 60 * 1000, now - candidateMs);
+    }
+    return 48 * 60 * 60 * 1000;
+  }
+
   // Weekdays (bao gồm cả "Thứ 7 lúc 14:20", "Thứ bảy", "Saturday at 2 PM")
   if (/^(?:t[2-7]|cn|th[ứu]\s*(?:hai|ba|tư|tu|năm|nam|sáu|sau|bảy|bay|[2-7])|chủ nhật|chu nhat|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)(?:$|\s|,|·)/i.test(s)) {
     return 48 * 60 * 60 * 1000;
   }
+
+  // English singular relative phrases ("about an hour ago", "a day ago", "a week ago", ...)
+  if (/\b(?:about\s+)?(?:a|an)\s+(?:sec|second)\b/i.test(s)) return 1000;
+  if (/\b(?:about\s+)?(?:a|an)\s+(?:min|minute)\b/i.test(s)) return 60 * 1000;
+  if (/\b(?:about\s+)?(?:a|an)\s+(?:hr|hour)\b/i.test(s)) return 60 * 60 * 1000;
+  if (/\b(?:about\s+)?a\s+day\b/i.test(s)) return 24 * 60 * 60 * 1000;
+  if (/\b(?:about\s+)?a\s+week\b/i.test(s)) return 7 * 24 * 60 * 60 * 1000;
+  if (/\b(?:about\s+)?a\s+month\b/i.test(s)) return 30 * 24 * 60 * 60 * 1000;
+  if (/\b(?:about\s+)?a\s+year\b/i.test(s)) return 365 * 24 * 60 * 60 * 1000;
 
   const secM = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:giây|giay|secs?|seconds?|s)(?![a-z\u00C0-\u1EF9\d])/i);
   if (secM) return Number(secM[1]) * 1000;
@@ -263,6 +297,18 @@ export function parseNotificationTimeLabelAgeMs(timeLabel = '', now = Date.now()
   const yearM = s.match(/(?<![a-z\u00C0-\u1EF9\d])(\d+)\s*(?:năm|nam|years?|yrs?|y)(?![a-z\u00C0-\u1EF9\d])/i);
   if (yearM) return Number(yearM[1]) * 365 * 24 * 60 * 60 * 1000;
 
+  return null;
+}
+
+export function parseNotificationTimeLabelAgeMs(timeLabel = '', now = Date.now()) {
+  const raw = String(timeLabel || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return null;
+  // Tách phần thời gian trước dấu "·" / "•" (VD: "27 phút · May 10" hoặc "27 phút · Shop 12/12") để tên Page không làm sai ngày
+  const segments = raw.split(/\s*[·•]\s*/).map(p => p.trim()).filter(Boolean);
+  for (const seg of segments) {
+    const parsed = parseSingleNotificationTimeSegmentAgeMs(seg, now);
+    if (parsed !== null) return parsed;
+  }
   return null;
 }
 
