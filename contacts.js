@@ -18,7 +18,7 @@ import {
   supabaseListContactShares,
   supabaseSaveContactShare,
   supabaseListShareableWebappUsers
-} from './supabase.js?v=20261223_1100';
+} from './supabase.js?v=20261224_1445';
 import {
   CONTACTS_SHEET_ID,
   CONTACTS_SHEET_GID,

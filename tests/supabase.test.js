@@ -563,6 +563,24 @@ test('mergeAccountLists preserves messengerPin across local and remote account m
   );
   assert.equal(remoteDeletedProxy[0].proxy, '');
   assert.equal(remoteDeletedProxy[0].proxyUpdatedAt, 7000);
+
+  // Regression (dng_kieumtt): 2 distinct personal accounts with different fbId that collided on same id
+  // MUST both be preserved and healed to have distinct unique IDs; fanpage sharing email with personal never collides
+  const healed = mergeAccountLists(
+    [
+      { id: '315a19e9-dup', type: 'personal', name: 'Đan Khánh', fbId: '61596814835093', email: 'tumytcdt@gmail.com' },
+      { id: 'fp-1', type: 'fanpage', name: 'Wifi Toàn Quốc', fbId: '61596763005210', pageId: '61596763005210', email: '0706278499' }
+    ],
+    [
+      { id: '315a19e9-dup', type: 'personal', name: 'Mai Thanh (proxy 2)', fbId: '61597112512234', email: 'thanhthanhtcdtdng@gmail.com' },
+      { id: 'acc-p1', type: 'personal', name: 'Quỳnh Nga', fbId: '61596106208926', email: '0706278499' }
+    ]
+  );
+  assert.equal(healed.length, 4, 'All 4 distinct accounts must be preserved');
+  const maiThanh = healed.find(a => a.fbId === '61597112512234');
+  const danKhanh = healed.find(a => a.fbId === '61596814835093');
+  assert.ok(maiThanh && danKhanh, 'Both Mai Thanh and Dan Khanh must survive merge');
+  assert.notEqual(maiThanh.id, danKhanh.id, 'Colliding IDs between different fbIds must be auto-healed to distinct UUIDs');
 });
 
 test('parseProxyString & normalizeProxyString handle passwords with @, bare scheme prefixes, socks5h, and whitespace', async () => {

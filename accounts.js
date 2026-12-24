@@ -28,7 +28,7 @@ import {
   snapshotOpenEditBox,
   restoreOpenEditBox
 } from './core.js';
-import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261223_1100';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261224_1445';
 
 const $ = id => document.getElementById(id);
 
@@ -538,6 +538,7 @@ async function getCurrentFacebookSession() {
     }
   }
 
+  const cookieStr = extCookieStr || [...cookieMap.values()].map(c => `${c.name}=${c.value}`).join('; ');
   const parsedSess = parseUniversalCookies(cookieStr);
   const cUser = extCUser || cookieMap.get('c_user')?.value || parsedSess['c_user'] || '';
   const xs = cookieMap.get('xs')?.value || parsedSess['xs'] || '';
@@ -564,17 +565,34 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
   const cleanMessengerPin = normalizeMessengerPin(messengerPin);
 
   // CHỈ tìm trong tài khoản cá nhân (a.type !== 'fanpage') để tuyệt đối không lưu đè vào bản ghi Fanpage bị ẩn!
+  // CHỐNG GHI ĐÈ NICK KHÁC:
+  // - Không bao giờ ghi đè nick cũ nếu cUser trùng nhưng email mới hoàn toàn khác email đã lưu của nick cũ (dấu hiệu bắt nhầm cookie nick cũ đang mở sẵn!)
+  // - Không bao giờ ghi đè nick cũ nếu email trùng nhưng fbId khác nhau!
   const existingIdx = accounts.findIndex(a => {
     if (!a || a.type === 'fanpage') return false;
     const accFbId = String(a.fbId || '').trim() || parseUniversalCookies(a.cookies || '')['c_user'] || '';
-    return Boolean(
-      (cleanAccId && a.id === cleanAccId) ||
-      (cleanCUser && accFbId && accFbId === cleanCUser) ||
-      (cleanEmail && a.email && a.email.trim().toLowerCase() === cleanEmail)
-    );
+    const accEmail = String(a.email || '').trim().toLowerCase();
+    if (cleanAccId && a.id === cleanAccId) {
+      if (cleanCUser && accFbId && accFbId !== cleanCUser) return false;
+      if (cleanEmail && accEmail && accEmail !== cleanEmail && cleanEmail !== accFbId && accEmail !== cleanCUser) return false;
+      return true;
+    }
+    if (cleanCUser && accFbId && accFbId === cleanCUser) {
+      if (cleanEmail && accEmail && accEmail !== cleanEmail && cleanEmail !== cleanCUser && accEmail !== cleanCUser) {
+        return false;
+      }
+      return true;
+    }
+    if (cleanEmail && accEmail && accEmail === cleanEmail) {
+      if (cleanCUser && accFbId && accFbId !== cleanCUser) return false;
+      return true;
+    }
+    return false;
   });
   const isExisting = existingIdx >= 0;
   const nowTs = Date.now();
+  // Bảo vệ ID duy nhất: nếu cleanAccId trùng với 1 nick khác không khớp (khác fbId/email), cấp UUID mới!
+  const safeNewId = (cleanAccId && !accounts.some(a => a && a.id === cleanAccId)) ? cleanAccId : crypto.randomUUID();
 
   if (isExisting) {
     const cur = accounts[existingIdx];
@@ -605,7 +623,7 @@ async function saveOrUpdateAccountRecord({ accountId = null, name, email, pass, 
     return { isExisting: true, account: cur };
   } else {
     const newAcc = {
-      id: cleanAccId || crypto.randomUUID(),
+      id: safeNewId,
       type: 'personal',
       name: name || (cleanCUser ? `FB Nick (${cleanCUser})` : 'Tài khoản FB'),
       email: email || '',
@@ -860,6 +878,7 @@ $('loginBtn').onclick = async () => {
       messengerPin,
       proxy: normalizedProxy,
       groups,
+      preLoginCUser,
       autoSaveNewAccount: true,
       keepSession: true,
       openFacebookTab: true
@@ -1289,12 +1308,20 @@ $('addCookieBtn').onclick = async () => {
     if (!name) name = `Nick FB (${cUser || 'Mới'})`;
 
     const accounts = await loadAccounts();
-    // Kiểm tra xem tài khoản này đã có trong danh sách chưa (CHỈ khớp trong nick cá nhân, không đụng Fanpage)
+    // Kiểm tra xem tài khoản này đã có trong danh sách chưa (CHỈ khớp trong nick cá nhân, không đụng Fanpage và không ghi đè nick khác fbId/email)
     const existingIdx = accounts.findIndex(a => {
       if (!a || a.type === 'fanpage') return false;
       const accFbId = String(a.fbId || '').trim() || parseUniversalCookies(a.cookies || '')['c_user'] || '';
-      if (cUser && accFbId && accFbId === String(cUser).trim()) return true;
-      if (parsed.email && a.email && a.email.toLowerCase() === parsed.email.toLowerCase()) return true;
+      const accEmail = String(a.email || '').trim().toLowerCase();
+      const parsedEmail = String(parsed.email || '').trim().toLowerCase();
+      if (cUser && accFbId && accFbId === String(cUser).trim()) {
+        if (parsedEmail && accEmail && accEmail !== parsedEmail && parsedEmail !== String(cUser).trim() && accEmail !== String(cUser).trim()) return false;
+        return true;
+      }
+      if (parsedEmail && accEmail && accEmail === parsedEmail) {
+        if (cUser && accFbId && accFbId !== String(cUser).trim()) return false;
+        return true;
+      }
       return false;
     });
 
@@ -2556,7 +2583,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261223_1100');
+    const sb = await import('./supabase.js?v=20261224_1445');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts, accountGroupsList, deletedAccountGroups, accountGroupsUpdatedAt } = await chrome.storage.local.get(['deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
       const keysToSync = ['accounts', 'deletedAccounts'];
@@ -2686,7 +2713,7 @@ chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
 (async () => {
   try {
     const extUpdated = await syncExtensionRateLimitIntoLocal();
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261223_1100');
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261224_1445');
     const username = await getActiveSyncUsername();
     let cloudChanged = false;
     if (username) {
@@ -2711,7 +2738,7 @@ if (forceSyncBtn) {
       // 2. Kéo và gộp tài khoản từ Supabase Cloud về máy (force: true)
       let cloudRes = null;
       try {
-        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261223_1100');
+        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261224_1445');
         const username = await getActiveSyncUsername();
         if (username) {
           cloudRes = await hydrateLocalFromSupabase(username, { force: true });

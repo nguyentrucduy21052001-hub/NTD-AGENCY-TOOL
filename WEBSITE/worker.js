@@ -10307,7 +10307,12 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
 
   return incomingAccounts.map(inAcc => {
     if (!inAcc || typeof inAcc !== 'object') return inAcc;
-    const exAcc = (inAcc.id && byId.get(String(inAcc.id))) || byAltKey.get(getWorkerAccountMatchKey(inAcc));
+    const altMatch = byAltKey.get(getWorkerAccountMatchKey(inAcc)) || null;
+    const idMatch = inAcc.id ? byId.get(String(inAcc.id)) : null;
+    const inFbId = String(inAcc.pageId || inAcc.fbId || '').trim();
+    const idMatchFbId = idMatch ? String(idMatch.pageId || idMatch.fbId || '').trim() : '';
+    const isIdMatchSafe = Boolean(idMatch && (!inFbId || !idMatchFbId || inFbId === idMatchFbId) && (idMatch.type === inAcc.type || (!idMatch.type && inAcc.type === 'personal') || (!inAcc.type && idMatch.type === 'personal')));
+    const exAcc = altMatch || (isIdMatchSafe ? idMatch : null);
     if (!exAcc) return inAcc;
 
     const resolvedPin = inAcc.messengerPinCleared
@@ -11549,6 +11554,39 @@ async function performFacebookLogin(m) {
 
     broadcastLoginStep('step1');
 
+    // Ghi nhận c_user hiện đang mở trên Chrome TRƯỚC khi xóa phiên để chặn tuyệt đối việc bắt nhầm cookie nick cũ khi thêm nick mới!
+    let preLoginCUser = String(m.preLoginCUser || '').trim();
+    if (!preLoginCUser) {
+      try {
+        const preCks = await chrome.cookies.getAll({ domain: 'facebook.com' }).catch(() => []);
+        preLoginCUser = String(preCks.find(c => c.name === 'c_user')?.value || '').trim();
+      } catch (_) {}
+    }
+    let staleOtherAccountName = '';
+    let staleOtherPreLoginCUser = '';
+    if (!m.existingAccountId && preLoginCUser) {
+      try {
+        const storedAccs = await readAccounts().catch(() => []);
+        const cleanReqEmail = String(m.email || '').trim().toLowerCase();
+        const oldAcc = storedAccs.find(a => {
+          if (!a || a.type === 'fanpage') return false;
+          const aFbId = String(a.fbId || '').trim() || ((a.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || '');
+          return aFbId === preLoginCUser;
+        });
+        if (oldAcc) {
+          const oldEmail = String(oldAcc.email || '').trim().toLowerCase();
+          const isLoggingIntoSameAccount = Boolean(
+            (cleanReqEmail && cleanReqEmail === preLoginCUser) ||
+            (cleanReqEmail && oldEmail && cleanReqEmail === oldEmail)
+          );
+          if (!isLoggingIntoSameAccount) {
+            staleOtherPreLoginCUser = preLoginCUser;
+            staleOtherAccountName = oldAcc.name || oldEmail || preLoginCUser;
+          }
+        }
+      } catch (_) {}
+    }
+
     // Nếu truyền targetTabId hợp lệ, tái sử dụng tab đó để không mở dư nhiều tab
     if (m.targetTabId) {
       const targetTab = await chrome.tabs.get(m.targetTabId).catch(() => null);
@@ -11687,9 +11725,24 @@ async function performFacebookLogin(m) {
       cUser = cookieMap.get('c_user');
       const xsCookie = cookieMap.get('xs');
       if (cUser && cUser.value && xsCookie && xsCookie.value) {
-        // Phiên đăng nhập thực tế đã thành công mỹ mãn! Đã có c_user và xs!
-        // (Dù URL hiện tại có chứa 'checkpoint' như nhắc "Lưu trình duyệt" hay "Xác nhận thiết bị",
-        // thì cookie phiên đã hoàn toàn hợp lệ, không được hủy bỏ hay báo lỗi 2FA).
+        // CHỐNG GHI ĐÈ NICK CŨ: Nếu đây là luồng thêm nick mới (email khác) mà Chrome vẫn trả lại đúng c_user của nick cũ
+        // chưa đăng xuất sạch -> xóa lại session, ép về trang login.php và KHÔNG chấp nhận cookie cũ này!
+        if (staleOtherPreLoginCUser && String(cUser.value).trim() === staleOtherPreLoginCUser) {
+          cUser = null;
+          if (loopTick <= 3 || (Date.now() - lastLoginRetryAt >= 4500)) {
+            lastLoginRetryAt = Date.now();
+            console.warn(`[LoginGuard] Phát hiện Chrome còn giữ cookie cũ của "${staleOtherAccountName}" (${staleOtherPreLoginCUser}), xóa phiên và ép đăng nhập lại...`);
+            await chrome.tabs.update(tabId, { url: 'about:blank' }).catch(() => {});
+            await clearAllFacebookSession();
+            await new Promise(r => setTimeout(r, 600));
+            await chrome.tabs.update(tabId, { url: 'https://www.facebook.com/login.php?login_attempt=1' }).catch(() => {});
+            await waitForTabLoadComplete(tabId, 12000);
+            await new Promise(r => setTimeout(r, 900));
+            await injectAndSubmitLogin();
+          }
+          continue;
+        }
+        // Phiên đăng nhập thực tế đã thành công mỹ mãn! Đã có c_user và xs của nick mới!
         break;
       }
 
@@ -11813,6 +11866,12 @@ async function performFacebookLogin(m) {
 
     if (!cUser) {
       if (m.isBackground && createdFreshTab && tabId) await chrome.tabs.remove(tabId).catch(() => {});
+      if (staleOtherPreLoginCUser) {
+        return {
+          ok: false,
+          error: `Trình duyệt vẫn đang giữ phiên Facebook cũ của "${staleOtherAccountName}". Hãy đăng xuất nick cũ trên tab Facebook rồi đăng nhập lại nick mới để tránh ghi đè mất nick cũ.`
+        };
+      }
       if (notified2FA) {
         return { ok: false, error: 'Hết thời gian chờ xác minh 2FA. Tab Facebook vẫn giữ mở để bạn nhập tay hoặc kiểm tra lại mã 2FA.' };
       }
@@ -11876,11 +11935,28 @@ async function performFacebookLogin(m) {
       const accList = Array.isArray(accounts) ? accounts : [];
       const cleanEmail = String(m.email || '').trim().toLowerCase();
       const cleanCUser = String(cUser.value || '').trim();
+      // Kiểm tra nghiêm ngặt: tuyệt đối không ghi đè 1 nick cũ có email khác nếu c_user trùng (chống mất nick cũ!)
+      const conflictingCUserAcc = accList.find(a => {
+        if (!a || a.type === 'fanpage') return false;
+        const aFbId = String(a.fbId || '').trim() || ((a.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || '');
+        const aEmail = String(a.email || '').trim().toLowerCase();
+        return Boolean(cleanCUser && aFbId === cleanCUser && cleanEmail && aEmail && aEmail !== cleanEmail && cleanEmail !== cleanCUser && aEmail !== cleanCUser);
+      });
+      if (conflictingCUserAcc) {
+        return {
+          ok: false,
+          error: `Cookie vừa lấy thuộc về tài khoản cũ "${conflictingCUserAcc.name}" (FB ID: ${cleanCUser}, email khác "${m.email}"). Đã chặn lưu để không ghi đè mất nick cũ — hãy đăng xuất nick cũ trên Facebook rồi thử lại.`
+        };
+      }
       const existingIdx = accList.findIndex(a => {
         if (!a || a.type === 'fanpage') return false;
         const aFbId = String(a.fbId || '').trim() || ((a.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || '');
+        const aEmail = String(a.email || '').trim().toLowerCase();
         if (cleanCUser && aFbId && aFbId === cleanCUser) return true;
-        if (cleanEmail && String(a.email || '').trim().toLowerCase() === cleanEmail) return true;
+        if (cleanEmail && aEmail && aEmail === cleanEmail) {
+          if (cleanCUser && aFbId && aFbId !== cleanCUser) return false;
+          return true;
+        }
         return false;
       });
       const nowTs = Date.now();
@@ -14973,12 +15049,31 @@ async function applySyncDataToExtension(requestData, allowClearLicense = false, 
       for (const ex of existingAccounts) {
         if (!ex || typeof ex !== 'object') continue;
         const exKeys = extractAccountIdentityKeys(ex);
-        if (exKeys.some(k => seenKeys.has(k))) continue;
+        const strongFbKey = exKeys.find(k => k.startsWith('fb:') || k.startsWith('pg:'));
+        const isDuplicate = strongFbKey
+          ? seenKeys.has(strongFbKey)
+          : exKeys.some(k => seenKeys.has(k));
+        if (isDuplicate) continue;
         if (isAccountRemovedByTombstone(ex, mergedTombstones)) continue;
         for (const k of exKeys) seenKeys.add(k);
         nextAccounts.push(ex);
       }
     }
+    // Tự động tách ID duy nhất nếu 2 tài khoản khác nhau (khác fbId/pageId) từng bị trùng UUID
+    const seenFinalIds = new Set();
+    nextAccounts = nextAccounts.map(acc => {
+      if (!acc || typeof acc !== 'object') return acc;
+      const curId = String(acc.id || '').trim();
+      if (curId && !seenFinalIds.has(curId)) {
+        seenFinalIds.add(curId);
+        return acc;
+      }
+      const freshId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+        ? crypto.randomUUID()
+        : `acc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      seenFinalIds.add(freshId);
+      return { ...acc, id: freshId };
+    });
     sanitized.accounts = nextAccounts;
     const hasRestrictedInMerged = sanitized.accounts.some(a => a?.accountGroup === 'Acc nuôi' || isAccountRateLimitActive(a));
     const hasReloginInMerged = sanitized.accounts.some(a => a?.accountGroup === RELOGIN_ACCOUNT_GROUP || isAccountReloginRequired(a));

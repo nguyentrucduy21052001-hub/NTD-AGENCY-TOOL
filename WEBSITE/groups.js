@@ -2,7 +2,7 @@
 import { enforceLicenseGate } from './license.js?v=20261223_1100';
 import { remoteController } from './remote_controller.js';
 import { getGroupKey, getAllPostedGroupKeys } from './core.js';
-import { supabaseClearReportScope, pushLocalChangesToSupabase, resolveActiveSyncUsername } from './supabase.js?v=20261223_1100';
+import { supabaseClearReportScope, pushLocalChangesToSupabase, resolveActiveSyncUsername } from './supabase.js?v=20261224_1445';
 import {
   extractCanonicalGroupKey,
   normalizeGroupName,

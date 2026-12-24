@@ -2773,4 +2773,31 @@ test('SYNC_DATA_TO_EXTENSION respects updatedAt timestamps when clearing 2FA, PI
   await send('SYNC_DATA_TO_EXTENSION', { allowClearLicense: true, data: { license: null } });
   const afterLogout = await chrome.storage.local.get('license');
   assert.equal(afterLogout.license, undefined, 'allowClearLicense: true must remove license key from Extension storage');
+
+  // Regression (dng_kieumtt): SYNC_DATA_TO_EXTENSION must NEVER drop an existing account with a different fbId
+  // even if a legacy bug caused the incoming new account to reuse the same UUID!
+  await chrome.storage.local.set({
+    accounts: [
+      { id: '315a19e9-dup', type: 'personal', name: 'Mai Thanh (proxy 2)', fbId: '61597112512234', email: 'thanhthanhtcdtdng@gmail.com', cookies: 'c_user=61597112512234; xs=old' }
+    ],
+    deletedAccounts: {}
+  });
+  await send('SYNC_DATA_TO_EXTENSION', {
+    allowReduce: false,
+    data: {
+      accounts: [
+        { id: '315a19e9-dup', type: 'personal', name: 'Đan Khánh', fbId: '61596814835093', email: 'tumytcdt@gmail.com', cookies: 'c_user=61596814835093; xs=new' }
+      ]
+    }
+  });
+  const afterDupId = await chrome.storage.local.get('accounts');
+  assert.equal(afterDupId.accounts.length, 2, 'Both Mai Thanh and Dan Khanh must be preserved in Extension storage');
+  const extMai = afterDupId.accounts.find(a => a.fbId === '61597112512234');
+  const extDan = afterDupId.accounts.find(a => a.fbId === '61596814835093');
+  assert.ok(extMai && extDan, 'Neither account may be dropped');
+  assert.notEqual(extMai.id, extDan.id, 'Duplicate UUIDs across distinct fbIds must be split');
+
+  // Regression: accounts.js getCurrentFacebookSession must define cookieStr before parseUniversalCookies(cookieStr)
+  const accSrc = fs.readFileSync(new URL('../accounts.js', import.meta.url), 'utf8');
+  assert.match(accSrc, /const cookieStr = extCookieStr \|\| \[\.\.\.cookieMap\.values\(\)\]/, 'getCurrentFacebookSession must define cookieStr');
 });

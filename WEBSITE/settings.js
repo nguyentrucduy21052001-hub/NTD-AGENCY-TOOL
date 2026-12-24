@@ -404,7 +404,7 @@ function initBackupAndRestore() {
       }
 
       try {
-        const sb = await import('./supabase.js?v=20261223_1100');
+        const sb = await import('./supabase.js?v=20261224_1445');
         const u = await sb.resolveActiveSyncUsername?.();
         if (u && typeof sb.pushLocalChangesToSupabase === 'function') {
           const syncKeys = [];

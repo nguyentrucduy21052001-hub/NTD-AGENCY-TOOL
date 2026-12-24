@@ -3057,10 +3057,13 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
 
 export function getAccountKey(a) {
   if (!a || typeof a !== 'object') return '';
-  const fbId = String(a.fbId || a.cUser || a.uid || '').trim();
-  if (fbId && fbId !== '0') return `fb_${fbId}`;
-  const email = String(a.email || '').trim().toLowerCase();
-  if (email) return `em_${email}`;
+  const isFanpage = a.type === 'fanpage';
+  const fbId = String(a.pageId || a.fbId || a.cUser || a.uid || '').trim();
+  if (fbId && fbId !== '0') return isFanpage ? `fp_${fbId}` : `fb_${fbId}`;
+  if (!isFanpage) {
+    const email = String(a.email || '').trim().toLowerCase();
+    if (email) return `em_${email}`;
+  }
   const id = String(a.id || '').trim();
   if (id) return `id_${id}`;
   return '';
@@ -3300,12 +3303,38 @@ function mergeAccountObjects(localAcc, remoteAcc) {
   return merged;
 }
 
+function ensureUniqueAccountIds(list) {
+  const arr = Array.isArray(list) ? list : [];
+  const seenIds = new Set();
+  return arr.map(acc => {
+    if (!acc || typeof acc !== 'object') return acc;
+    const rawId = String(acc.id || '').trim();
+    if (!rawId) {
+      const nextId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+        ? crypto.randomUUID()
+        : `acc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      seenIds.add(nextId);
+      return { ...acc, id: nextId };
+    }
+    if (!seenIds.has(rawId)) {
+      seenIds.add(rawId);
+      return acc;
+    }
+    // Tự động tách ID riêng nếu 2 tài khoản khác nhau (khác fbId/type) bị trùng UUID từ lỗi phiên cũ
+    const freshId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+      ? crypto.randomUUID()
+      : `acc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    seenIds.add(freshId);
+    return { ...acc, id: freshId };
+  });
+}
+
 export function mergeAccountLists(localList, remoteList, force = false) {
   const localArr = Array.isArray(localList) ? localList : [];
   const remoteArr = Array.isArray(remoteList) ? remoteList : [];
 
-  if (localArr.length === 0) return [...remoteArr];
-  if (remoteArr.length === 0) return [...localArr];
+  if (localArr.length === 0) return ensureUniqueAccountIds([...remoteArr]);
+  if (remoteArr.length === 0) return ensureUniqueAccountIds([...localArr]);
 
   const resultMap = new Map();
   const remoteKeyMap = new Map();
@@ -3332,7 +3361,7 @@ export function mergeAccountLists(localList, remoteList, force = false) {
     }
   }
 
-  return Array.from(resultMap.values());
+  return ensureUniqueAccountIds(Array.from(resultMap.values()));
 }
 
 function mergeByKey(localList, remoteList, keyFn, preferRemote = false) {
