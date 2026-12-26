@@ -27,7 +27,9 @@ import {
   pushLocalChangesToSupabase,
   resolveActiveSyncUsername,
   TELEMETRY_LEDGER_KEY,
-  DEFAULT_SHARED_CONTENT_LIBRARY
+  DEFAULT_SHARED_CONTENT_LIBRARY,
+  areSameAccountRecord,
+  deduplicateAccountList
 } from './supabase.js';
 import { initRemoteWorker, logRemoteStep, syncCampaignProgressToSupabase } from './remote_worker.js';
 import {
@@ -10309,10 +10311,10 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
     if (!inAcc || typeof inAcc !== 'object') return inAcc;
     const altMatch = byAltKey.get(getWorkerAccountMatchKey(inAcc)) || null;
     const idMatch = inAcc.id ? byId.get(String(inAcc.id)) : null;
-    const inFbId = String(inAcc.pageId || inAcc.fbId || '').trim();
-    const idMatchFbId = idMatch ? String(idMatch.pageId || idMatch.fbId || '').trim() : '';
-    const isIdMatchSafe = Boolean(idMatch && (!inFbId || !idMatchFbId || inFbId === idMatchFbId) && (idMatch.type === inAcc.type || (!idMatch.type && inAcc.type === 'personal') || (!inAcc.type && idMatch.type === 'personal')));
-    const exAcc = altMatch || (isIdMatchSafe ? idMatch : null);
+    const isIdMatchSafe = Boolean(idMatch && areSameAccountRecord(inAcc, idMatch));
+    const exAcc = (altMatch && areSameAccountRecord(inAcc, altMatch))
+      ? altMatch
+      : (isIdMatchSafe ? idMatch : (existing.find(ex => areSameAccountRecord(inAcc, ex)) || null));
     if (!exAcc) return inAcc;
 
     const resolvedPin = inAcc.messengerPinCleared
@@ -11564,24 +11566,53 @@ async function performFacebookLogin(m) {
     }
     let staleOtherAccountName = '';
     let staleOtherPreLoginCUser = '';
-    if (!m.existingAccountId && preLoginCUser) {
+    if (preLoginCUser) {
       try {
         const storedAccs = await readAccounts().catch(() => []);
         const cleanReqEmail = String(m.email || '').trim().toLowerCase();
-        const oldAcc = storedAccs.find(a => {
-          if (!a || a.type === 'fanpage') return false;
-          const aFbId = String(a.fbId || '').trim() || ((a.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || '');
-          return aFbId === preLoginCUser;
-        });
-        if (oldAcc) {
-          const oldEmail = String(oldAcc.email || '').trim().toLowerCase();
-          const isLoggingIntoSameAccount = Boolean(
-            (cleanReqEmail && cleanReqEmail === preLoginCUser) ||
-            (cleanReqEmail && oldEmail && cleanReqEmail === oldEmail)
-          );
-          if (!isLoggingIntoSameAccount) {
+        if (m.existingAccountId) {
+          const targetExistingAcc = storedAccs.find(a => a && a.id === m.existingAccountId);
+          const expectedTargetFbId = targetExistingAcc
+            ? (String(targetExistingAcc.fbId || '').trim() || ((targetExistingAcc.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || ''))
+            : '';
+          if (expectedTargetFbId && preLoginCUser !== expectedTargetFbId) {
+            const ownerOfPre = storedAccs.find(a => {
+              if (!a || a.type === 'fanpage' || a.id === m.existingAccountId) return false;
+              const aFbId = String(a.fbId || '').trim() || ((a.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || '');
+              return aFbId === preLoginCUser;
+            });
             staleOtherPreLoginCUser = preLoginCUser;
-            staleOtherAccountName = oldAcc.name || oldEmail || preLoginCUser;
+            staleOtherAccountName = ownerOfPre?.name || preLoginCUser;
+          } else {
+            const otherAcc = storedAccs.find(a => {
+              if (!a || a.type === 'fanpage' || a.id === m.existingAccountId) return false;
+              const aFbId = String(a.fbId || '').trim() || ((a.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || '');
+              if (aFbId !== preLoginCUser) return false;
+              const aEmail = String(a.email || '').trim().toLowerCase();
+              const targetEmail = String(targetExistingAcc?.email || cleanReqEmail || '').trim().toLowerCase();
+              return !targetEmail || !aEmail || aEmail !== targetEmail;
+            });
+            if (otherAcc) {
+              staleOtherPreLoginCUser = preLoginCUser;
+              staleOtherAccountName = otherAcc.name || otherAcc.email || preLoginCUser;
+            }
+          }
+        } else {
+          const oldAcc = storedAccs.find(a => {
+            if (!a || a.type === 'fanpage') return false;
+            const aFbId = String(a.fbId || '').trim() || ((a.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || '');
+            return aFbId === preLoginCUser;
+          });
+          if (oldAcc) {
+            const oldEmail = String(oldAcc.email || '').trim().toLowerCase();
+            const isLoggingIntoSameAccount = Boolean(
+              (cleanReqEmail && cleanReqEmail === preLoginCUser) ||
+              (cleanReqEmail && oldEmail && cleanReqEmail === oldEmail)
+            );
+            if (!isLoggingIntoSameAccount) {
+              staleOtherPreLoginCUser = preLoginCUser;
+              staleOtherAccountName = oldAcc.name || oldEmail || preLoginCUser;
+            }
           }
         }
       } catch (_) {}
@@ -11912,9 +11943,28 @@ async function performFacebookLogin(m) {
       const accList = Array.isArray(accounts) ? accounts : [];
       const targetAcc = accList.find(a => a.id === m.existingAccountId);
       if (targetAcc) {
+        const cleanNewCUser = String(cUser.value || '').trim();
+        const targetEmail = String(targetAcc.email || m.email || '').trim().toLowerCase();
+        const targetName = String(targetAcc.name || '').trim().toLowerCase();
+        const conflictingOtherAcc = accList.find(a => {
+          if (!a || a.type === 'fanpage' || a.id === targetAcc.id) return false;
+          const aFbId = String(a.fbId || '').trim() || ((a.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || '');
+          if (!cleanNewCUser || aFbId !== cleanNewCUser) return false;
+          const aEmail = String(a.email || '').trim().toLowerCase();
+          const aName = String(a.name || '').trim().toLowerCase();
+          const sameIdentity = Boolean((targetEmail && aEmail && aEmail === targetEmail) && (!targetName || !aName || targetName === aName));
+          return !sameIdentity;
+        });
+        if (conflictingOtherAcc) {
+          if (m.isBackground && createdFreshTab && tabId) await chrome.tabs.remove(tabId).catch(() => {});
+          return {
+            ok: false,
+            error: `Cookie vừa lấy thuộc về tài khoản khác "${conflictingOtherAcc.name}" (FB ID: ${cleanNewCUser}). Đã chặn ghi đè để không làm lệch FB ID / nhân đôi tài khoản "${targetAcc.name}".`
+          };
+        }
         targetAcc.cookies = cookieStr;
         if (activeToken) targetAcc.token = activeToken;
-        targetAcc.fbId = cUser.value;
+        targetAcc.fbId = cleanNewCUser;
         targetAcc.status = 'active';
         targetAcc.errorMsg = null;
         targetAcc.lastCookieSync = Date.now();
@@ -11926,7 +11976,7 @@ async function performFacebookLogin(m) {
             clearReloginStateOnAccount(a);
           }
         }
-        await chrome.storage.local.set({ accounts: accList });
+        await chrome.storage.local.set({ accounts: deduplicateAccountList(accList) });
       }
     } else if (m.autoSaveNewAccount) {
       // Dự phòng an toàn tuyệt đối: tự lưu/cập nhật ngay tài khoản cá nhân mới vào chrome.storage.local
@@ -15042,38 +15092,15 @@ async function applySyncDataToExtension(requestData, allowClearLicense = false, 
     const filteredIncoming = sanitized.accounts.filter(acc => !isAccountRemovedByTombstone(acc, mergedTombstones));
     let nextAccounts = mergeIncomingAccountsWithExistingRateLimit(filteredIncoming, existingAccounts);
     if (!allowReduce && existingAccounts.length > 0) {
-      const seenKeys = new Set();
-      for (const a of nextAccounts) {
-        for (const k of extractAccountIdentityKeys(a)) seenKeys.add(k);
-      }
       for (const ex of existingAccounts) {
         if (!ex || typeof ex !== 'object') continue;
-        const exKeys = extractAccountIdentityKeys(ex);
-        const strongFbKey = exKeys.find(k => k.startsWith('fb:') || k.startsWith('pg:'));
-        const isDuplicate = strongFbKey
-          ? seenKeys.has(strongFbKey)
-          : exKeys.some(k => seenKeys.has(k));
-        if (isDuplicate) continue;
+        if (nextAccounts.some(a => areSameAccountRecord(a, ex))) continue;
         if (isAccountRemovedByTombstone(ex, mergedTombstones)) continue;
-        for (const k of exKeys) seenKeys.add(k);
         nextAccounts.push(ex);
       }
     }
-    // Tự động tách ID duy nhất nếu 2 tài khoản khác nhau (khác fbId/pageId) từng bị trùng UUID
-    const seenFinalIds = new Set();
-    nextAccounts = nextAccounts.map(acc => {
-      if (!acc || typeof acc !== 'object') return acc;
-      const curId = String(acc.id || '').trim();
-      if (curId && !seenFinalIds.has(curId)) {
-        seenFinalIds.add(curId);
-        return acc;
-      }
-      const freshId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
-        ? crypto.randomUUID()
-        : `acc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-      seenFinalIds.add(freshId);
-      return { ...acc, id: freshId };
-    });
+    // Tự động khử trùng lặp bản clone (cùng id hoặc cùng email+tên bị lệch fbId) và tách UUID duy nhất cho các nick thực sự khác nhau
+    nextAccounts = deduplicateAccountList(nextAccounts);
     sanitized.accounts = nextAccounts;
     const hasRestrictedInMerged = sanitized.accounts.some(a => a?.accountGroup === 'Acc nuôi' || isAccountRateLimitActive(a));
     const hasReloginInMerged = sanitized.accounts.some(a => a?.accountGroup === RELOGIN_ACCOUNT_GROUP || isAccountReloginRequired(a));

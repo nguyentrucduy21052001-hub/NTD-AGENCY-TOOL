@@ -28,7 +28,7 @@ import {
   snapshotOpenEditBox,
   restoreOpenEditBox
 } from './core.js';
-import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261224_1445';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones, deduplicateAccountList } from './supabase.js?v=20261226_0930';
 
 const $ = id => document.getElementById(id);
 
@@ -210,11 +210,27 @@ function isAccountRateLimited(acc) {
 }
 
 // ── Load / Save accounts ──────────────────────────────────────────────────────
+let _dedupHealSyncTimer = null;
+function isCUserOwnedByAnotherAccount(accounts, targetId, candidateCUser, targetEmail = '') {
+  const cleanCUser = String(candidateCUser || '').trim();
+  if (!cleanCUser || cleanCUser === 'N/A' || cleanCUser === '0') return false;
+  const cleanTargetEmail = String(targetEmail || '').trim().toLowerCase();
+  return (Array.isArray(accounts) ? accounts : []).some(a => {
+    if (!a || a.type === 'fanpage' || a.id === targetId) return false;
+    const aFbId = String(a.fbId || '').trim() || parseUniversalCookies(a.cookies || '')['c_user'] || '';
+    if (aFbId !== cleanCUser) return false;
+    const aEmail = String(a.email || '').trim().toLowerCase();
+    return !(cleanTargetEmail && aEmail && aEmail === cleanTargetEmail);
+  });
+}
+
 async function loadAccounts() {
   const { accounts } = await chrome.storage.local.get('accounts');
   const rawAccounts = accounts || [];
-  const { changed, accounts: updatedAccounts } = checkAndReleaseRateLimitAccounts(rawAccounts);
-  let finalAccounts = changed ? updatedAccounts : rawAccounts;
+  const dedupedAccounts = deduplicateAccountList(rawAccounts);
+  const dedupChanged = dedupedAccounts.length !== rawAccounts.length;
+  const { changed, accounts: updatedAccounts } = checkAndReleaseRateLimitAccounts(dedupedAccounts);
+  let finalAccounts = changed ? updatedAccounts : dedupedAccounts;
 
   let groupFixed = false;
   let needReloginGrp = false;
@@ -233,8 +249,24 @@ async function loadAccounts() {
     }
   });
 
-  if (changed || groupFixed) {
+  if (dedupChanged || changed || groupFixed) {
     await chrome.storage.local.set({ accounts: finalAccounts });
+    if (dedupChanged) {
+      const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
+      if (isWebPlatform && window.chrome?.runtime?.sendToExtension) {
+        window.chrome.runtime.sendToExtension({
+          type: 'SYNC_DATA_TO_EXTENSION',
+          allowReduce: true,
+          data: { accounts: finalAccounts }
+        }).catch(() => {});
+      }
+      if (!_dedupHealSyncTimer) {
+        _dedupHealSyncTimer = setTimeout(() => {
+          _dedupHealSyncTimer = null;
+          syncAccountsToCloudImmediately(finalAccounts, { allowReduce: true }).catch(() => {});
+        }, 1200);
+      }
+    }
     const { accountGroupsList = [] } = await chrome.storage.local.get('accountGroupsList');
     const cleanList = Array.isArray(accountGroupsList) ? [...accountGroupsList] : [];
     let groupsUpdated = false;
@@ -256,7 +288,7 @@ async function loadAccounts() {
 let _saveAccountsCloudSyncTimer = null;
 let _saveAccountsPendingAllowReduce = false;
 async function saveAccounts(accounts, { allowReduce = false } = {}) {
-  const incomingList = Array.isArray(accounts) ? accounts : [];
+  const incomingList = deduplicateAccountList(Array.isArray(accounts) ? accounts : []);
   const prevAccounts = await loadAccounts().catch(() => []);
   let finalAccounts = incomingList;
   let deletedAccounts;
@@ -267,9 +299,11 @@ async function saveAccounts(accounts, { allowReduce = false } = {}) {
   } else {
     const { deletedAccounts: storedTombstones = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
     // Khi không phải thao tác xóa chủ đích: gộp lại với danh sách mới nhất đang có trong storage để tránh ghi đè mất nick do race-condition
-    finalAccounts = applyAccountDeletionTombstones(
-      mergeAccountLists(incomingList, prevAccounts, false),
-      storedTombstones
+    finalAccounts = deduplicateAccountList(
+      applyAccountDeletionTombstones(
+        mergeAccountLists(incomingList, prevAccounts, false),
+        storedTombstones
+      )
     );
   }
 
@@ -1407,7 +1441,7 @@ $('addCookieBtn').onclick = async () => {
           if (res.autoRelogged && res.cookies) {
             const refreshedAccs = await loadAccounts();
             const targetAcc = refreshedAccs.find(a => a.id === accId);
-            if (targetAcc) {
+            if (targetAcc && !isCUserOwnedByAnotherAccount(refreshedAccs, targetAcc.id, res.cUser, targetAcc.email)) {
               targetAcc.cookies = res.cookies;
               if (res.cUser && res.cUser !== 'N/A') targetAcc.fbId = res.cUser;
               targetAcc.lastCookieSync = Date.now();
@@ -2252,7 +2286,7 @@ async function render(opts = {}) {
           if (res.autoRelogged && res.cookies) {
             const refreshed = await loadAccounts();
             const targetAcc = refreshed.find(a => a.id === id);
-            if (targetAcc) {
+            if (targetAcc && !isCUserOwnedByAnotherAccount(refreshed, targetAcc.id, res.cUser, targetAcc.email)) {
               targetAcc.cookies = res.cookies;
               if (res.cUser && res.cUser !== 'N/A') targetAcc.fbId = res.cUser;
               targetAcc.lastCookieSync = Date.now();
@@ -2278,7 +2312,7 @@ async function render(opts = {}) {
             if (loginRes.cookies) {
               const refreshed = await loadAccounts();
               const targetAcc = refreshed.find(a => a.id === id);
-              if (targetAcc) {
+              if (targetAcc && !isCUserOwnedByAnotherAccount(refreshed, targetAcc.id, loginRes.cUser, targetAcc.email)) {
                 targetAcc.cookies = loginRes.cookies;
                 if (loginRes.token) targetAcc.token = loginRes.token;
                 if (loginRes.cUser) targetAcc.fbId = loginRes.cUser;
@@ -2583,7 +2617,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261224_1445');
+    const sb = await import('./supabase.js?v=20261226_0930');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts, accountGroupsList, deletedAccountGroups, accountGroupsUpdatedAt } = await chrome.storage.local.get(['deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
       const keysToSync = ['accounts', 'deletedAccounts'];
@@ -2713,7 +2747,7 @@ chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
 (async () => {
   try {
     const extUpdated = await syncExtensionRateLimitIntoLocal();
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261224_1445');
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261226_0930');
     const username = await getActiveSyncUsername();
     let cloudChanged = false;
     if (username) {
@@ -2738,7 +2772,7 @@ if (forceSyncBtn) {
       // 2. Kéo và gộp tài khoản từ Supabase Cloud về máy (force: true)
       let cloudRes = null;
       try {
-        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261224_1445');
+        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261226_0930');
         const username = await getActiveSyncUsername();
         if (username) {
           cloudRes = await hydrateLocalFromSupabase(username, { force: true });
@@ -2839,7 +2873,7 @@ if (autoReloginAllBtn) {
         if (loginRes?.ok && loginRes.cookies) {
           const currentAccs = await loadAccounts();
           const target = currentAccs.find(a => a.id === acc.id);
-          if (target) {
+          if (target && !isCUserOwnedByAnotherAccount(currentAccs, target.id, loginRes.cUser, target.email)) {
             target.cookies = loginRes.cookies;
             if (loginRes.token) target.token = loginRes.token;
             if (loginRes.cUser) target.fbId = loginRes.cUser;

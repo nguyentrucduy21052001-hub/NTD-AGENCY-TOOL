@@ -11,7 +11,7 @@ import {
   supabaseUpsertWorkspaceKeys,
   supabaseFetchWorkspace,
   DEFAULT_SHARED_CONTENT_LIBRARY
-} from './supabase.js?v=20261224_1445';
+} from './supabase.js?v=20261226_0930';
 
 const $ = id => document.getElementById(id);
 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -3557,7 +3557,7 @@ chrome.runtime.onMessage.addListener(async m => {
 
   if (m.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED' || m.type === 'ACCOUNT_RELOGIN_REQUIRED') {
     try {
-      const sb = await import('./supabase.js?v=20261224_1445');
+      const sb = await import('./supabase.js?v=20261226_0930');
       const localSnap = await chrome.storage.local.get(['accounts', 'deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
       let finalAccounts = Array.isArray(localSnap.accounts) ? localSnap.accounts : [];
       if (Array.isArray(m.accounts)) {

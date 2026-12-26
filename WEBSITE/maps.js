@@ -6,7 +6,7 @@ import { enforceLicenseGate } from './license.js?v=20261223_1100';
 await enforceLicenseGate();
 
 import { remoteController } from './remote_controller.js';
-import { supabaseClearReportScope, recordLocalTelemetryIncrement, getVietnamDateStr } from './supabase.js?v=20261224_1445';
+import { supabaseClearReportScope, recordLocalTelemetryIncrement, getVietnamDateStr } from './supabase.js?v=20261226_0930';
 
 const savedLicense = (await chrome.storage.local.get('license'))?.license;
 if (savedLicense?.username) {

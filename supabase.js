@@ -2862,8 +2862,10 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
         }
       }
 
-      const filteredLocalAccs = applyAccountDeletionTombstones(wsMap.accounts, mergedTombstones);
-      if (filteredLocalAccs.length !== wsMap.accounts.length) {
+      const filteredLocalAccs = deduplicateAccountList(
+        applyAccountDeletionTombstones(wsMap.accounts, mergedTombstones)
+      );
+      if (filteredLocalAccs.length !== wsMap.accounts.length || JSON.stringify(filteredLocalAccs) !== JSON.stringify(wsMap.accounts)) {
         wsMap.accounts = filteredLocalAccs;
         await chrome.storage.local.set({ accounts: filteredLocalAccs }).catch(() => {});
       }
@@ -3055,13 +3057,102 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
   return { ok: !needTables, needTables, count: totalRecords };
 }
 
+function normalizeAccountEmail(a) {
+  return String(a?.email || '').trim().toLowerCase();
+}
+
+function normalizeAccountName(a) {
+  return String(a?.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function isGenericPlaceholderAccountName(name) {
+  const n = String(name || '').trim();
+  if (!n) return true;
+  return /^(?:fb\s*nick|nick\s*fb|tài\s*khoản\s*fb)(?:\s*\(\d+\))?$/i.test(n);
+}
+
+function extractAccountFbId(a) {
+  if (!a || typeof a !== 'object') return '';
+  const isFanpage = a.type === 'fanpage';
+  let fbId = String(isFanpage ? (a.pageId || a.fbId || '') : (a.fbId || a.cUser || a.uid || '')).trim();
+  if (!fbId && !isFanpage && typeof a.cookies === 'string') {
+    const m = a.cookies.match(/(?:^|;\s*)c_user=(\d+)/);
+    if (m && m[1]) fbId = m[1].trim();
+  }
+  if (!fbId || fbId === '0' || fbId === 'N/A') return '';
+  return fbId;
+}
+
+function hasValidSessionCookies(a) {
+  if (!a || typeof a.cookies !== 'string') return false;
+  return /(?:^|;\s*)c_user=\d+/.test(a.cookies) && /(?:^|;\s*)xs=[^;\s]+/.test(a.cookies);
+}
+
+export function areSameAccountRecord(a, b) {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const fpA = a.type === 'fanpage';
+  const fpB = b.type === 'fanpage';
+  if (fpA !== fpB) return false;
+
+  const idA = String(a.id || '').trim();
+  const idB = String(b.id || '').trim();
+  const fbA = extractAccountFbId(a);
+  const fbB = extractAccountFbId(b);
+  const nameA = normalizeAccountName(a);
+  const nameB = normalizeAccountName(b);
+
+  if (fpA) {
+    if (fbA && fbB && fbA === fbB) return true;
+    if (idA && idB && idA === idB && (!fbA || !fbB || (nameA && nameA === nameB))) return true;
+    return false;
+  }
+
+  const emA = normalizeAccountEmail(a);
+  const emB = normalizeAccountEmail(b);
+
+  // 1. Trùng fbId: coi là cùng tài khoản trừ khi rõ ràng là 2 nick khác nhau bị ô nhiễm chéo cookie (khác cả email lẫn tên riêng)
+  if (fbA && fbB && fbA === fbB) {
+    const distinctRealEmails = Boolean(emA && emB && emA !== emB && emA !== fbA && emB !== fbA);
+    const distinctRealNames = Boolean(
+      nameA && nameB && nameA !== nameB &&
+      !isGenericPlaceholderAccountName(a.name) &&
+      !isGenericPlaceholderAccountName(b.name)
+    );
+    if (distinctRealEmails && distinctRealNames && (!idA || !idB || idA !== idB)) {
+      return false;
+    }
+    return true;
+  }
+
+  // 2. Trùng UUID id: coi là cùng 1 tài khoản (ví dụ đổi fbId khi đăng nhập lại / đồng bộ cookie),
+  // CHỈ tách đôi nếu rõ ràng là 2 nick hoàn toàn khác nhau từng bị đụng UUID (khác cả fbId, email và tên hiển thị)
+  if (idA && idB && idA === idB) {
+    const distinctFb = Boolean(fbA && fbB && fbA !== fbB);
+    const distinctEmail = Boolean(emA && emB && emA !== emB && emA !== fbB && emB !== fbA);
+    const distinctName = Boolean(nameA && nameB && nameA !== nameB);
+    if (distinctFb && distinctEmail && distinctName) {
+      return false;
+    }
+    return true;
+  }
+
+  // 3. Trùng email/SĐT đăng nhập (không rỗng): gộp các bản clone trùng tên hiển thị, hoặc 1 bản chưa có fbId, hoặc 1 bản mang tên mặc định
+  if (emA && emB && emA === emB) {
+    if (nameA && nameB && nameA === nameB) return true;
+    if (!fbA || !fbB) return true;
+    if (isGenericPlaceholderAccountName(a.name) || isGenericPlaceholderAccountName(b.name)) return true;
+  }
+
+  return false;
+}
+
 export function getAccountKey(a) {
   if (!a || typeof a !== 'object') return '';
   const isFanpage = a.type === 'fanpage';
-  const fbId = String(a.pageId || a.fbId || a.cUser || a.uid || '').trim();
+  const fbId = extractAccountFbId(a);
   if (fbId && fbId !== '0') return isFanpage ? `fp_${fbId}` : `fb_${fbId}`;
   if (!isFanpage) {
-    const email = String(a.email || '').trim().toLowerCase();
+    const email = normalizeAccountEmail(a);
     if (email) return `em_${email}`;
   }
   const id = String(a.id || '').trim();
@@ -3202,8 +3293,30 @@ function mergeAccountObjects(localAcc, remoteAcc) {
 
   const localSync = Number(localAcc.lastCookieSync) || 0;
   const remoteSync = Number(remoteAcc.lastCookieSync) || 0;
-  const useRemoteCookies = (!localAcc.cookies && Boolean(remoteAcc.cookies)) ||
-    (Boolean(remoteAcc.cookies) && remoteSync > localSync);
+  const localFb = extractAccountFbId(localAcc);
+  const remoteFb = extractAccountFbId(remoteAcc);
+  const localHasCookies = hasValidSessionCookies(localAcc);
+  const remoteHasCookies = hasValidSessionCookies(remoteAcc);
+  const resolvedEmailForUid = resolveTimestampedOptionalField(localAcc, remoteAcc, 'email', 'emailUpdatedAt');
+  const normalizedUidEmail = String(resolvedEmailForUid.value || '').trim().toLowerCase();
+  const isNumericUidEmail = /^\d{8,}$/.test(normalizedUidEmail);
+  const localMatchesUidEmail = isNumericUidEmail && localFb === normalizedUidEmail;
+  const remoteMatchesUidEmail = isNumericUidEmail && remoteFb === normalizedUidEmail;
+
+  let useRemoteCookies;
+  if (remoteMatchesUidEmail && !localMatchesUidEmail && (remoteHasCookies || !localHasCookies)) {
+    useRemoteCookies = true;
+  } else if (localMatchesUidEmail && !remoteMatchesUidEmail && (localHasCookies || !remoteHasCookies)) {
+    useRemoteCookies = false;
+  } else if (remoteHasCookies && !localHasCookies) {
+    useRemoteCookies = true;
+  } else if (localHasCookies && !remoteHasCookies) {
+    useRemoteCookies = false;
+  } else {
+    useRemoteCookies = (!localAcc.cookies && Boolean(remoteAcc.cookies)) ||
+      (Boolean(remoteAcc.cookies) && remoteSync > localSync) ||
+      (!localHasCookies && !remoteHasCookies && remoteSync > localSync);
+  }
 
   const localGroupsTs = Number(localAcc.groupsUpdatedAt) || 0;
   const remoteGroupsTs = Number(remoteAcc.groupsUpdatedAt) || 0;
@@ -3245,10 +3358,30 @@ function mergeAccountObjects(localAcc, remoteAcc) {
   const resolvedPassword = resolveTimestampedOptionalField(localAcc, remoteAcc, 'password', 'passwordUpdatedAt');
   const resolvedToken = resolveTimestampedOptionalField(localAcc, remoteAcc, 'token', 'tokenUpdatedAt');
 
+  const mergedCookies = useRemoteCookies
+    ? (remoteAcc.cookies || localAcc.cookies || '')
+    : (localAcc.cookies || remoteAcc.cookies || '');
+  const mergedCookieCUser = typeof mergedCookies === 'string'
+    ? (mergedCookies.match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || '')
+    : '';
+  const isFanpageMerged = localAcc.type === 'fanpage' || remoteAcc.type === 'fanpage';
+  const mergedFbId = isFanpageMerged
+    ? (localAcc.pageId || remoteAcc.pageId || localAcc.fbId || remoteAcc.fbId || '')
+    : (useRemoteCookies
+      ? (remoteFb || mergedCookieCUser || localFb || '')
+      : (localFb || mergedCookieCUser || remoteFb || ''));
+  const mergedName = (!isGenericPlaceholderAccountName(localAcc.name))
+    ? localAcc.name
+    : (!isGenericPlaceholderAccountName(remoteAcc.name) ? remoteAcc.name : (localAcc.name || remoteAcc.name || ''));
+  const addedAts = [Number(localAcc.addedAt) || 0, Number(remoteAcc.addedAt) || 0].filter(v => v > 0);
+  const readdedAts = [Number(localAcc.readdedAt) || 0, Number(remoteAcc.readdedAt) || 0].filter(v => v > 0);
+
   const merged = {
     ...remoteAcc,
     ...localAcc,
-    cookies: useRemoteCookies ? remoteAcc.cookies : (localAcc.cookies || remoteAcc.cookies || ''),
+    id: localAcc.id || remoteAcc.id,
+    name: mergedName,
+    cookies: mergedCookies,
     lastCookieSync: Math.max(localSync, remoteSync) || Date.now(),
     email: resolvedEmail.value,
     password: resolvedPassword.value,
@@ -3256,11 +3389,13 @@ function mergeAccountObjects(localAcc, remoteAcc) {
     messengerPin: resolvedMessengerPin.value,
     proxy: resolvedProxy.value,
     token: resolvedToken.value,
-    fbId: localAcc.fbId || remoteAcc.fbId || '',
+    fbId: mergedFbId,
     groups: mergedGroups,
     accountGroup: resolvedAccountGroup,
     status: (localAcc.status === 'active' || remoteAcc.status === 'active') ? 'active' : (localAcc.status || remoteAcc.status || 'active')
   };
+  if (addedAts.length > 0) merged.addedAt = Math.min(...addedAts);
+  if (readdedAts.length > 0) merged.readdedAt = Math.max(...readdedAts);
   if (resolvedProxy.updatedAt > 0) merged.proxyUpdatedAt = resolvedProxy.updatedAt;
   if (resolvedTwoFactor.updatedAt > 0) merged.twoFactorUpdatedAt = resolvedTwoFactor.updatedAt;
   if (resolvedMessengerPin.updatedAt > 0) merged.messengerPinUpdatedAt = resolvedMessengerPin.updatedAt;
@@ -3329,39 +3464,53 @@ function ensureUniqueAccountIds(list) {
   });
 }
 
-export function mergeAccountLists(localList, remoteList, force = false) {
-  const localArr = Array.isArray(localList) ? localList : [];
-  const remoteArr = Array.isArray(remoteList) ? remoteList : [];
-
-  if (localArr.length === 0) return ensureUniqueAccountIds([...remoteArr]);
-  if (remoteArr.length === 0) return ensureUniqueAccountIds([...localArr]);
-
-  const resultMap = new Map();
-  const remoteKeyMap = new Map();
-
-  for (const r of remoteArr) {
-    const k = getAccountKey(r);
-    if (k) remoteKeyMap.set(k, r);
+export function deduplicateAccountList(list) {
+  const arr = Array.isArray(list) ? list : [];
+  const deduped = [];
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const matchIdx = deduped.findIndex(existing => areSameAccountRecord(existing, item));
+    if (matchIdx >= 0) {
+      deduped[matchIdx] = mergeAccountObjects(deduped[matchIdx], item);
+    } else {
+      deduped.push(item);
+    }
   }
+  return ensureUniqueAccountIds(deduped);
+}
+
+export function mergeAccountLists(localList, remoteList, force = false) {
+  const localArr = deduplicateAccountList(Array.isArray(localList) ? localList : []);
+  const remoteArr = deduplicateAccountList(Array.isArray(remoteList) ? remoteList : []);
+
+  if (localArr.length === 0) return [...remoteArr];
+  if (remoteArr.length === 0) return [...localArr];
+
+  const merged = [];
+  const consumedRemote = new Set();
 
   for (const l of localArr) {
-    const k = getAccountKey(l);
-    if (k && remoteKeyMap.has(k)) {
-      resultMap.set(k, mergeAccountObjects(l, remoteKeyMap.get(k)));
-    } else {
-      const fallbackKey = k || `item_${Math.random()}`;
-      resultMap.set(fallbackKey, l);
+    let cur = l;
+    const lKey = getAccountKey(l);
+    for (let i = 0; i < remoteArr.length; i++) {
+      if (consumedRemote.has(i)) continue;
+      const r = remoteArr[i];
+      const rKey = getAccountKey(r);
+      const exactKeyMatch = Boolean(lKey && rKey && lKey === rKey && areSameAccountRecord(cur, r));
+      if (exactKeyMatch || areSameAccountRecord(cur, r)) {
+        cur = mergeAccountObjects(cur, r);
+        consumedRemote.add(i);
+      }
     }
+    merged.push(cur);
   }
 
-  for (const r of remoteArr) {
-    const k = getAccountKey(r);
-    if (k && !resultMap.has(k)) {
-      resultMap.set(k, r);
-    }
+  for (let i = 0; i < remoteArr.length; i++) {
+    if (consumedRemote.has(i)) continue;
+    merged.push(remoteArr[i]);
   }
 
-  return ensureUniqueAccountIds(Array.from(resultMap.values()));
+  return deduplicateAccountList(merged);
 }
 
 function mergeByKey(localList, remoteList, keyFn, preferRemote = false) {
@@ -3442,7 +3591,7 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
   const filteredLocalAccs = applyAccountDeletionTombstones(localAccs, mergedTombstones);
 
   if (Array.isArray(remoteAccs)) {
-    const filteredRemoteAccs = applyAccountDeletionTombstones(remoteAccs, mergedTombstones);
+    const filteredRemoteAccs = deduplicateAccountList(applyAccountDeletionTombstones(remoteAccs, mergedTombstones));
     let nextAccounts = null;
     if (filteredLocalAccs.length === 0) {
       nextAccounts = filteredRemoteAccs;

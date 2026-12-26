@@ -1002,3 +1002,115 @@ test('pushLocalChangesToSupabase merges remote category & account-group tombston
   assert.equal(pushedPayloads.deletedAccountGroups['Team Active'], undefined, 'Superseded tombstone for re-created Team Active must be pruned');
   assert.deepEqual(pushedPayloads.accountGroupsList, ['Team Active']);
 });
+
+test('deduplicateAccountList and mergeAccountLists heal double-acc clones without over-merging genuinely distinct accounts', async () => {
+  const { mergeAccountLists, deduplicateAccountList } = await import('../supabase.js');
+  const now = Date.now();
+
+  // 1. Same id + same email + changed fbId (single-device saveAccounts / multi-device sync) -> MUST merge to 1, NEVER clone!
+  const localUpdated = [{
+    id: 'a0e01b17-c577-4698-bcbc-b5e4494e6bc7',
+    type: 'personal',
+    name: 'Hoàng Thái',
+    email: '0782779647',
+    fbId: '61596741342742',
+    cookies: 'c_user=61596741342742; xs=newer_xs',
+    proxy: '163.223.7.10:44095:1004vl9d5d:1004vl9d5d',
+    accountGroup: 'nhóm nuôi',
+    lastCookieSync: now + 5000
+  }];
+  const remoteOld = [{
+    id: 'a0e01b17-c577-4698-bcbc-b5e4494e6bc7',
+    type: 'personal',
+    name: 'Hoàng Thái',
+    email: '0782779647',
+    fbId: '61597133915009',
+    cookies: 'c_user=61597133915009; xs=older_xs',
+    proxy: '163.223.7.10:44095:1004vl9d5d:1004vl9d5d',
+    accountGroup: 'Acc nuôi',
+    rateLimitRestricted: true,
+    rateLimitRestrictedAt: now,
+    rateLimitRestrictedUntil: now + 2 * 86400000,
+    lastCookieSync: now
+  }];
+  const mergedSameId = mergeAccountLists(localUpdated, remoteOld, false);
+  assert.equal(mergedSameId.length, 1, 'Changed fbId on same id must NOT clone account');
+  assert.equal(mergedSameId[0].fbId, '61596741342742', 'fbId must match newer winning cookies');
+  assert.equal(mergedSameId[0].cookies, 'c_user=61596741342742; xs=newer_xs');
+  assert.equal(mergedSameId[0].accountGroup, 'Acc nuôi', 'Active rate-limit isolation must be preserved');
+
+  // 2. Existing multi-UUID clones (same email + same name, 3 different ids & fbIds) -> collapses to 1 clean account!
+  const multiClones = [
+    {
+      id: '33b76166-1',
+      type: 'personal',
+      name: 'Hoàng Thái',
+      email: '0782779647',
+      fbId: '61597133915009',
+      cookies: 'c_user=61597133915009; xs=old1',
+      accountGroup: 'Acc nuôi',
+      rateLimitRestricted: true,
+      rateLimitRestrictedAt: now - 3600000,
+      rateLimitRestrictedUntil: now + 2 * 86400000,
+      lastCookieSync: now - 3600000
+    },
+    {
+      id: 'fb546eb6-2',
+      type: 'personal',
+      name: 'Hoàng Thái',
+      email: '0782779647',
+      fbId: '61596741342742',
+      cookies: '',
+      accountGroup: 'nhóm nuôi',
+      lastCookieSync: now - 1000
+    },
+    {
+      id: '0022ee14-3',
+      type: 'personal',
+      name: 'Hoàng Thái',
+      email: '0782779647',
+      fbId: '61596338589239',
+      cookies: 'c_user=61596338589239; xs=fresh3',
+      accountGroup: '',
+      lastCookieSync: now
+    }
+  ];
+  const healed = deduplicateAccountList(multiClones);
+  assert.equal(healed.length, 1, 'Multi-UUID clones with same email & name must collapse to 1');
+  assert.equal(healed[0].fbId, '61596338589239', 'Must keep newest valid session fbId');
+  assert.equal(healed[0].cookies, 'c_user=61596338589239; xs=fresh3');
+  assert.equal(healed[0].rateLimitRestricted, true);
+
+  // 3. Blank fbId + populated fbId sharing email (my tien case) -> collapses to 1 with populated fbId
+  const blankAndPopulated = deduplicateAccountList([
+    { id: 'mt-1', type: 'personal', name: 'my tien', email: 'mytien3702@gmail.com', fbId: '', cookies: '', lastCookieSync: 1000 },
+    { id: 'mt-2', type: 'personal', name: 'my tien', email: 'mytien3702@gmail.com', fbId: '61595707334405', cookies: 'c_user=61595707334405; xs=ok', lastCookieSync: 2000 }
+  ]);
+  assert.equal(blankAndPopulated.length, 1);
+  assert.equal(blankAndPopulated[0].fbId, '61595707334405');
+
+  // 4. Numeric UID email prefers the record whose fbId matches the numeric UID email
+  const uidClones = deduplicateAccountList([
+    { id: 'lk-1', type: 'personal', name: 'Lư Khiêm', email: '61578964972374', fbId: '61579007519308', cookies: 'c_user=61579007519308; xs=wrong', lastCookieSync: 5000 },
+    { id: 'lk-1', type: 'personal', name: 'Lư Khiêm', email: '61578964972374', fbId: '61578964972374', cookies: 'c_user=61578964972374; xs=real', lastCookieSync: 4000 }
+  ]);
+  assert.equal(uidClones.length, 1);
+  assert.equal(uidClones[0].fbId, '61578964972374');
+  assert.equal(uidClones[0].cookies, 'c_user=61578964972374; xs=real');
+
+  // 5. NEGATIVE GUARD: Two distinct accounts sharing same phone but DIFFERENT id, fbId, AND custom names (dng_myltm case) MUST stay 2!
+  const distinctSamePhone = deduplicateAccountList([
+    { id: '511909e9', type: 'personal', name: 'LA BÔNG', email: '0706260364', fbId: '61596519725158', cookies: 'c_user=61596519725158; xs=a' },
+    { id: 'c42e2193', type: 'personal', name: 'hoàng nhật', email: '0706260364', fbId: '61597014339766', cookies: 'c_user=61597014339766; xs=b' }
+  ]);
+  assert.equal(distinctSamePhone.length, 2, 'Distinct custom-named accounts with distinct fbIds must NOT be merged');
+
+  // 6. NEGATIVE GUARD: Legacy UUID collision across 2 completely different accounts (dng_kieumtt case) MUST stay 2 with unique UUIDs!
+  const distinctUuidCollision = mergeAccountLists(
+    [{ id: '315a19e9-dup', type: 'personal', name: 'Đan Khánh', email: 'tumytcdt@gmail.com', fbId: '61596814835093', cookies: 'c_user=61596814835093; xs=a' }],
+    [{ id: '315a19e9-dup', type: 'personal', name: 'Mai Thanh (proxy 2)', email: 'thanhthanhtcdtdng@gmail.com', fbId: '61597112512234', cookies: 'c_user=61597112512234; xs=b' }],
+    false
+  );
+  assert.equal(distinctUuidCollision.length, 2, 'Distinct accounts colliding on UUID must both survive');
+  assert.notEqual(distinctUuidCollision[0].id, distinctUuidCollision[1].id, 'Colliding UUIDs must be split into unique IDs');
+});

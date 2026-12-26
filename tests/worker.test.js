@@ -2800,4 +2800,47 @@ test('SYNC_DATA_TO_EXTENSION respects updatedAt timestamps when clearing 2FA, PI
   // Regression: accounts.js getCurrentFacebookSession must define cookieStr before parseUniversalCookies(cookieStr)
   const accSrc = fs.readFileSync(new URL('../accounts.js', import.meta.url), 'utf8');
   assert.match(accSrc, /const cookieStr = extCookieStr \|\| \[\.\.\.cookieMap\.values\(\)\]/, 'getCurrentFacebookSession must define cookieStr');
+
+  // Regression (double-acc): SYNC_DATA_TO_EXTENSION must merge same account whose fbId changed
+  // and collapse pre-existing multi-UUID clones (same email + same name) instead of creating duplicate cards
+  const rlUntil = Date.now() + 2 * 86400000;
+  await chrome.storage.local.set({
+    accounts: [
+      {
+        id: 'a0e01b17-ht',
+        type: 'personal',
+        name: 'Hoàng Thái',
+        email: '0782779647',
+        fbId: '61597133915009',
+        cookies: 'c_user=61597133915009; xs=old',
+        accountGroup: 'Acc nuôi',
+        rateLimitRestricted: true,
+        rateLimitRestrictedAt: Date.now() - 10000,
+        rateLimitRestrictedUntil: rlUntil,
+        lastCookieSync: Date.now() - 10000
+      }
+    ],
+    deletedAccounts: {}
+  });
+  await send('SYNC_DATA_TO_EXTENSION', {
+    allowReduce: false,
+    data: {
+      accounts: [
+        {
+          id: 'fb546eb6-ht-clone',
+          type: 'personal',
+          name: 'Hoàng Thái',
+          email: '0782779647',
+          fbId: '61596741342742',
+          cookies: 'c_user=61596741342742; xs=new',
+          accountGroup: 'nhóm nuôi',
+          lastCookieSync: Date.now()
+        }
+      ]
+    }
+  });
+  const afterDoubleSync = await chrome.storage.local.get('accounts');
+  assert.equal(afterDoubleSync.accounts.length, 1, 'SYNC_DATA_TO_EXTENSION must NOT double-clone Hoàng Thái when fbId differs');
+  assert.equal(afterDoubleSync.accounts[0].fbId, '61596741342742');
+  assert.equal(afterDoubleSync.accounts[0].accountGroup, 'Acc nuôi', 'Active Acc nuôi rate limit must still be preserved across fbId update');
 });
