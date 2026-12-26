@@ -2843,4 +2843,40 @@ test('SYNC_DATA_TO_EXTENSION respects updatedAt timestamps when clearing 2FA, PI
   assert.equal(afterDoubleSync.accounts.length, 1, 'SYNC_DATA_TO_EXTENSION must NOT double-clone Hoàng Thái when fbId differs');
   assert.equal(afterDoubleSync.accounts[0].fbId, '61596741342742');
   assert.equal(afterDoubleSync.accounts[0].accountGroup, 'Acc nuôi', 'Active Acc nuôi rate limit must still be preserved across fbId update');
+
+  // Regression: manual accountGroup assignment newer than Extension's stale Acc nuôi/previousAccountGroup
+  // MUST update Extension storage to the new group and clear previousAccountGroup so it never jumps back next day!
+  const tIso = Date.now() - 3600000;
+  const tManual = Date.now();
+  await chrome.storage.local.set({
+    accounts: [{
+      id: 'acc-grp-sticky-1',
+      type: 'personal',
+      name: 'Sticky Group Nick',
+      fbId: '1000555666777',
+      accountGroup: 'Acc nuôi',
+      previousAccountGroup: 'Nhóm Cũ',
+      rateLimitRestricted: true,
+      rateLimitRestrictedAt: tIso,
+      rateLimitRestrictedUntil: Date.now() + 2 * 86400000
+    }],
+    deletedAccounts: {}
+  });
+  await send('SYNC_DATA_TO_EXTENSION', {
+    allowReduce: false,
+    data: {
+      accounts: [{
+        id: 'acc-grp-sticky-1',
+        type: 'personal',
+        name: 'Sticky Group Nick',
+        fbId: '1000555666777',
+        accountGroup: 'Nhóm Mới',
+        accountGroupUpdatedAt: tManual
+      }]
+    }
+  });
+  const afterManualGrp = await chrome.storage.local.get('accounts');
+  assert.equal(afterManualGrp.accounts[0].accountGroup, 'Nhóm Mới', 'Extension must accept newer manual group assignment');
+  assert.equal(afterManualGrp.accounts[0].previousAccountGroup, undefined, 'Stale previousAccountGroup must be cleared');
+  assert.equal(afterManualGrp.accounts[0].rateLimitRestricted, false, 'Older Acc nuôi isolation must be released');
 });

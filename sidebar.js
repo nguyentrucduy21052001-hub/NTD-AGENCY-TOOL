@@ -1177,7 +1177,7 @@ if (!activeLicense) {
 
       // 2. Đồng bộ an toàn theo cơ chế sổ cái cộng dồn CAS trên Supabase
       try {
-        const sb = await import('./supabase.js?v=20261226_0930');
+        const sb = await import('./supabase.js?v=20261226_1415');
         if (typeof sb.syncLocalTelemetryToSupabase === 'function') {
           await sb.syncLocalTelemetryToSupabase(username, {
             isWebExtensionBridged: extBridged,
@@ -1214,7 +1214,7 @@ if (!activeLicense) {
     _pendingCloudSyncKeys.clear();
     _pendingAllowReduceAccounts = false;
     try {
-      const sb = await import('./supabase.js?v=20261226_0930');
+      const sb = await import('./supabase.js?v=20261226_1415');
       if (typeof sb.pushLocalChangesToSupabase === 'function') {
         await sb.pushLocalChangesToSupabase(username, keys, { allowReduce });
       }
@@ -1236,7 +1236,7 @@ if (!activeLicense) {
     } catch (_) { }
 
     try {
-      const sb = await import('./supabase.js?v=20261226_0930');
+      const sb = await import('./supabase.js?v=20261226_1415');
       if (typeof sb.hydrateLocalFromSupabase !== 'function') return;
 
       _applyingRemoteSupabaseSync = true;
@@ -1245,13 +1245,34 @@ if (!activeLicense) {
         hydrateRes = await sb.hydrateLocalFromSupabase(username, { force: false });
         if (hydrateRes && hydrateRes.ok) {
           try { sessionStorage.setItem(hydrateTsKey, String(Date.now())); } catch (_) { }
-          if (hydrateRes.updatedKeys?.includes('rinZalo') && window.chrome?.runtime?.sendToExtension) {
-            const stZalo = await chrome.storage.local.get('rinZalo').catch(() => ({}));
-            if (stZalo?.rinZalo && typeof stZalo.rinZalo === 'object') {
-              window.chrome.runtime.sendToExtension({
-                type: 'SYNC_DATA_TO_EXTENSION',
-                data: { rinZalo: stZalo.rinZalo }
-              }).catch(() => { });
+          if (window.chrome?.runtime?.sendToExtension && Array.isArray(hydrateRes.updatedKeys)) {
+            const syncPayload = {};
+            const syncAccountKeys = ['accounts', 'deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt'];
+            const needAccSync = hydrateRes.updatedKeys.some(k => syncAccountKeys.includes(k));
+            const needZaloSync = hydrateRes.updatedKeys.includes('rinZalo');
+            if (needAccSync || needZaloSync) {
+              const keysToRead = [
+                ...(needAccSync ? syncAccountKeys : []),
+                ...(needZaloSync ? ['rinZalo'] : [])
+              ];
+              const stHydrated = await chrome.storage.local.get(keysToRead).catch(() => ({}));
+              if (needAccSync) {
+                if (Array.isArray(stHydrated.accounts)) syncPayload.accounts = stHydrated.accounts;
+                if (stHydrated.deletedAccounts && typeof stHydrated.deletedAccounts === 'object') syncPayload.deletedAccounts = stHydrated.deletedAccounts;
+                if (Array.isArray(stHydrated.accountGroupsList)) syncPayload.accountGroupsList = stHydrated.accountGroupsList;
+                if (stHydrated.deletedAccountGroups && typeof stHydrated.deletedAccountGroups === 'object') syncPayload.deletedAccountGroups = stHydrated.deletedAccountGroups;
+                if (stHydrated.accountGroupsUpdatedAt && typeof stHydrated.accountGroupsUpdatedAt === 'object') syncPayload.accountGroupsUpdatedAt = stHydrated.accountGroupsUpdatedAt;
+              }
+              if (needZaloSync && stHydrated?.rinZalo && typeof stHydrated.rinZalo === 'object') {
+                syncPayload.rinZalo = stHydrated.rinZalo;
+              }
+              if (Object.keys(syncPayload).length > 0) {
+                window.chrome.runtime.sendToExtension({
+                  type: 'SYNC_DATA_TO_EXTENSION',
+                  allowReduce: false,
+                  data: syncPayload
+                }).catch(() => { });
+              }
             }
           }
         }

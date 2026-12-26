@@ -167,7 +167,7 @@ export async function applyRestoredData(data) {
   // Tự động đẩy ngay lên Supabase nếu có tài khoản hoặc danh mục vừa được khôi phục
   if ((toSet.accounts && Array.isArray(toSet.accounts) && toSet.accounts.length > 0) || (toSet.groupCategories && toSet.groupCategories.length > 0)) {
     try {
-      const { resolveActiveSyncUsername, pushLocalChangesToSupabase, supabaseUpdateUserStats } = await import('./supabase.js?v=20261226_0930');
+      const { resolveActiveSyncUsername, pushLocalChangesToSupabase, supabaseUpdateUserStats } = await import('./supabase.js?v=20261226_1415');
       const u = await resolveActiveSyncUsername();
       if (u) {
         const pushKeys = [];

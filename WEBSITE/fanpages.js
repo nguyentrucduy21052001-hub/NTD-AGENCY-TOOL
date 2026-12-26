@@ -8,7 +8,7 @@ import {
   snapshotOpenEditBox,
   restoreOpenEditBox
 } from './core.js';
-import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261226_0930';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones } from './supabase.js?v=20261226_1415';
 
 const $ = id => document.getElementById(id);
 
@@ -751,7 +751,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261226_0930');
+    const sb = await import('./supabase.js?v=20261226_1415');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
       await sb.pushLocalChangesToSupabase(username, ['accounts', 'deletedAccounts'], {

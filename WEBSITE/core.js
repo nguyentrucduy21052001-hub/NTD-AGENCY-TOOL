@@ -1816,7 +1816,10 @@ export function mergeIsolatedAccountsFromSource(targetAccounts, sourceAccounts, 
     const srcRestrictedAt = Number(srcAcc.rateLimitRestrictedAt) || 0;
     const srcActive = isAccountRateLimitActive(srcAcc, now);
     if (srcActive || srcAcc.accountGroup === 'Acc nuôi') {
-      const targetReleasedAt = Number(target.rateLimitReleasedAt) || 0;
+      const targetManualGroupAt = (target.accountGroup !== 'Acc nuôi' && target.accountGroup !== RELOGIN_ACCOUNT_GROUP)
+        ? (Number(target.accountGroupUpdatedAt) || 0)
+        : 0;
+      const targetReleasedAt = Math.max(Number(target.rateLimitReleasedAt) || 0, targetManualGroupAt);
       if (!(targetReleasedAt > 0 && targetReleasedAt >= srcRestrictedAt)) {
         const needGroup = target.accountGroup !== 'Acc nuôi';
         const needFlags = srcActive && (!target.rateLimitRestricted || Number(target.rateLimitRestrictedUntil || 0) < Number(srcAcc.rateLimitRestrictedUntil || 0));
@@ -1842,7 +1845,10 @@ export function mergeIsolatedAccountsFromSource(targetAccounts, sourceAccounts, 
     const srcReloginActive = isAccountReloginRequired(srcAcc);
     if (srcReloginActive && !isAccountRateLimitActive(target, now) && target.accountGroup !== 'Acc nuôi') {
       const srcFlaggedAt = Number(srcAcc.reloginFlaggedAt) || 0;
-      const targetResolvedAt = Number(target.reloginResolvedAt) || 0;
+      const targetManualGroupAt = (target.accountGroup !== RELOGIN_ACCOUNT_GROUP && target.accountGroup !== 'Acc nuôi')
+        ? (Number(target.accountGroupUpdatedAt) || 0)
+        : 0;
+      const targetResolvedAt = Math.max(Number(target.reloginResolvedAt) || 0, targetManualGroupAt);
       if (!(targetResolvedAt > 0 && targetResolvedAt >= srcFlaggedAt)) {
         const needGroup = target.accountGroup !== RELOGIN_ACCOUNT_GROUP;
         const needFlags = !target.reloginRequired || (srcFlaggedAt > (Number(target.reloginFlaggedAt) || 0));

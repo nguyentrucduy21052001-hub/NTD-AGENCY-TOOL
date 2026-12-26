@@ -11,7 +11,7 @@ import {
   supabaseUpsertWorkspaceKeys,
   supabaseFetchWorkspace,
   DEFAULT_SHARED_CONTENT_LIBRARY
-} from './supabase.js?v=20261226_0930';
+} from './supabase.js?v=20261226_1415';
 
 const $ = id => document.getElementById(id);
 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -246,13 +246,16 @@ function checkAndReleaseRateLimitAccounts(accounts) {
         changed = true;
         const previousGrp = acc.previousAccountGroup || '';
         const oldGroup = acc.accountGroup;
+        const releaseGroupTs = (oldGroup === 'Acc nuôi')
+          ? Math.max(Number(acc.accountGroupUpdatedAt) || 0, Number(acc.rateLimitRestrictedAt) || 0)
+          : (Number(acc.accountGroupUpdatedAt) || 0);
 
         const restoredAcc = {
           ...acc,
           rateLimitRestricted: false,
           rateLimitReleasedAt: now,
           accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup,
-          accountGroupUpdatedAt: now
+          ...(releaseGroupTs > 0 ? { accountGroupUpdatedAt: releaseGroupTs } : {})
         };
         delete restoredAcc.rateLimitRestrictedUntil;
         delete restoredAcc.rateLimitRestrictedAt;
@@ -3557,7 +3560,7 @@ chrome.runtime.onMessage.addListener(async m => {
 
   if (m.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED' || m.type === 'ACCOUNT_RELOGIN_REQUIRED') {
     try {
-      const sb = await import('./supabase.js?v=20261226_0930');
+      const sb = await import('./supabase.js?v=20261226_1415');
       const localSnap = await chrome.storage.local.get(['accounts', 'deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
       let finalAccounts = Array.isArray(localSnap.accounts) ? localSnap.accounts : [];
       if (Array.isArray(m.accounts)) {

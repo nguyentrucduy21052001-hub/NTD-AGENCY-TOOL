@@ -10348,7 +10348,10 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
 
     const exActive = isAccountRateLimitActive(exAcc, now);
     const inActive = isAccountRateLimitActive(inAcc, now);
-    const inReleasedAt = Number(inAcc.rateLimitReleasedAt) || 0;
+    const inManualGroupAt = (inAcc.accountGroup !== 'Acc nuôi' && inAcc.accountGroup !== RELOGIN_ACCOUNT_GROUP)
+      ? (Number(inAcc.accountGroupUpdatedAt) || 0)
+      : 0;
+    const inReleasedAt = Math.max(Number(inAcc.rateLimitReleasedAt) || 0, inManualGroupAt);
     const exRestrictedAt = Number(exAcc.rateLimitRestrictedAt) || 0;
 
     if (exActive && !inActive && !(inReleasedAt > 0 && inReleasedAt >= exRestrictedAt)) {
@@ -10368,7 +10371,7 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
 
     const exRelogin = isAccountReloginRequired(exAcc);
     const inRelogin = isAccountReloginRequired(inAcc);
-    const inResolvedAt = Number(inAcc.reloginResolvedAt) || 0;
+    const inResolvedAt = Math.max(Number(inAcc.reloginResolvedAt) || 0, inManualGroupAt);
     const exFlaggedAt = Number(exAcc.reloginFlaggedAt) || 0;
     if (exRelogin && !inRelogin && !inActive && !(inResolvedAt > 0 && inResolvedAt >= exFlaggedAt)) {
       const mergedAcc = {
@@ -10383,11 +10386,34 @@ function mergeIncomingAccountsWithExistingRateLimit(incomingAccounts, existingAc
       delete mergedAcc.reloginResolvedAt;
       return mergedAcc;
     }
-    return {
+    const finalAccGroup = resolvedAccGroup.updatedAt > 0
+      ? resolvedAccGroup.value
+      : (inAcc.accountGroup !== undefined ? inAcc.accountGroup : (exAcc.accountGroup || ''));
+    const nextMerged = {
       ...inAcc,
       ...sharedFields,
-      accountGroup: resolvedAccGroup.updatedAt > 0 ? resolvedAccGroup.value : (inAcc.accountGroup !== undefined ? inAcc.accountGroup : (exAcc.accountGroup || ''))
+      accountGroup: finalAccGroup
     };
+    if (finalAccGroup !== 'Acc nuôi') {
+      delete nextMerged.previousAccountGroup;
+      if (inReleasedAt > 0) {
+        nextMerged.rateLimitRestricted = false;
+        nextMerged.rateLimitReleasedAt = Math.max(Number(nextMerged.rateLimitReleasedAt) || 0, inReleasedAt);
+        delete nextMerged.rateLimitRestrictedUntil;
+        delete nextMerged.rateLimitRestrictedAt;
+        delete nextMerged.rateLimitReason;
+      }
+    }
+    if (finalAccGroup !== RELOGIN_ACCOUNT_GROUP) {
+      delete nextMerged.previousReloginGroup;
+      if (inResolvedAt > 0) {
+        nextMerged.reloginRequired = false;
+        nextMerged.reloginResolvedAt = Math.max(Number(nextMerged.reloginResolvedAt) || 0, inResolvedAt);
+        delete nextMerged.reloginFlaggedAt;
+        delete nextMerged.reloginReason;
+      }
+    }
+    return nextMerged;
   });
 }
 
@@ -10423,13 +10449,16 @@ function checkAndReleaseRateLimitAccounts(accounts) {
         changed = true;
         const previousGrp = acc.previousAccountGroup || '';
         const oldGroup = acc.accountGroup;
+        const releaseGroupTs = (oldGroup === 'Acc nuôi')
+          ? Math.max(Number(acc.accountGroupUpdatedAt) || 0, Number(acc.rateLimitRestrictedAt) || 0)
+          : (Number(acc.accountGroupUpdatedAt) || 0);
 
         const restoredAcc = {
           ...acc,
           rateLimitRestricted: false,
           rateLimitReleasedAt: now,
           accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup,
-          accountGroupUpdatedAt: now
+          ...(releaseGroupTs > 0 ? { accountGroupUpdatedAt: releaseGroupTs } : {})
         };
         delete restoredAcc.rateLimitRestrictedUntil;
         delete restoredAcc.rateLimitRestrictedAt;
@@ -10544,6 +10573,8 @@ function clearReloginStateOnAccount(acc, now = Date.now()) {
     : '';
   if (!isAccountRateLimitActive(acc, now) && acc.accountGroup === RELOGIN_ACCOUNT_GROUP) {
     acc.accountGroup = prevGroup;
+    const restoredTs = Math.max(Number(acc.accountGroupUpdatedAt) || 0, Number(acc.reloginFlaggedAt) || 0);
+    if (restoredTs > 0) acc.accountGroupUpdatedAt = restoredTs;
   }
   acc.reloginRequired = false;
   acc.reloginResolvedAt = now;

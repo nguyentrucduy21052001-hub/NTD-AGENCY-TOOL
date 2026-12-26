@@ -1114,3 +1114,92 @@ test('deduplicateAccountList and mergeAccountLists heal double-acc clones withou
   assert.equal(distinctUuidCollision.length, 2, 'Distinct accounts colliding on UUID must both survive');
   assert.notEqual(distinctUuidCollision[0].id, distinctUuidCollision[1].id, 'Colliding UUIDs must be split into unique IDs');
 });
+
+test('mergeAccountLists & mergeIsolatedAccountsFromSource never revert manually assigned accountGroup back to old group the next day', async () => {
+  const { mergeAccountLists } = await import('../supabase.js');
+  const { mergeIsolatedAccountsFromSource } = await import('../core.js');
+  const tOld = Date.now() - 3 * 86400000;
+  const tIsolate = Date.now() - 2 * 86400000;
+  const tManualAssign = Date.now() - 86400000;
+  const tNextDay = Date.now();
+
+  // Case 1: Next-day auto-relogin sets newer reloginResolvedAt on stale device carrying "Nhóm Cũ"
+  // MUST NOT override user's newer manual assignment "Nhóm Mới"!
+  const res1 = mergeAccountLists(
+    [{
+      id: 'grp-keep-1',
+      fbId: '1000111222333',
+      name: 'Nick 1',
+      accountGroup: 'Nhóm Mới',
+      accountGroupUpdatedAt: tManualAssign
+    }],
+    [{
+      id: 'grp-keep-1',
+      fbId: '1000111222333',
+      name: 'Nick 1',
+      accountGroup: 'Nhóm Cũ',
+      accountGroupUpdatedAt: tOld,
+      reloginRequired: false,
+      reloginResolvedAt: tNextDay
+    }],
+    false
+  );
+  assert.equal(res1[0].accountGroup, 'Nhóm Mới', 'Newer reloginResolvedAt must NOT revert accountGroup back to Nhóm Cũ');
+
+  // Case 2: User moved account to "Nhóm Mới" at tManualAssign (> tIsolate); stale offline device expires 3-day Acc nuôi next day
+  // (rateLimitReleasedAt = tNextDay, accountGroup = "Nhóm Cũ", accountGroupUpdatedAt = tIsolate < tManualAssign)
+  const res2 = mergeAccountLists(
+    [{
+      id: 'grp-keep-2',
+      fbId: '1000111222444',
+      name: 'Nick 2',
+      accountGroup: 'Nhóm Mới',
+      accountGroupUpdatedAt: tManualAssign,
+      rateLimitReleasedAt: tManualAssign
+    }],
+    [{
+      id: 'grp-keep-2',
+      fbId: '1000111222444',
+      name: 'Nick 2',
+      accountGroup: 'Nhóm Cũ',
+      accountGroupUpdatedAt: tIsolate,
+      rateLimitRestricted: false,
+      rateLimitReleasedAt: tNextDay
+    }],
+    false
+  );
+  assert.equal(res2[0].accountGroup, 'Nhóm Mới', 'Next-day stale Acc nuôi expiry must NOT revert Nhóm Mới back to Nhóm Cũ');
+
+  // Case 3: User assigned "Nhóm Mới" at tManualAssign (> tIsolate) while stale device still has active Acc nuôi from tIsolate
+  const res3 = mergeAccountLists(
+    [{
+      id: 'grp-keep-3',
+      fbId: '1000111222555',
+      name: 'Nick 3',
+      accountGroup: 'Nhóm Mới',
+      accountGroupUpdatedAt: tManualAssign
+    }],
+    [{
+      id: 'grp-keep-3',
+      fbId: '1000111222555',
+      name: 'Nick 3',
+      accountGroup: 'Acc nuôi',
+      previousAccountGroup: 'Nhóm Cũ',
+      rateLimitRestricted: true,
+      rateLimitRestrictedAt: tIsolate,
+      rateLimitRestrictedUntil: tNextDay + 86400000
+    }],
+    false
+  );
+  assert.equal(res3[0].accountGroup, 'Nhóm Mới', 'Manual assignment newer than rateLimitRestrictedAt must win over stale Acc nuôi');
+  assert.equal(res3[0].rateLimitRestricted, false);
+
+  // Case 4: core.js mergeIsolatedAccountsFromSource respects accountGroupUpdatedAt > srcRestrictedAt
+  const isoRes = mergeIsolatedAccountsFromSource(
+    [{ id: 'grp-keep-3', fbId: '1000111222555', accountGroup: 'Nhóm Mới', accountGroupUpdatedAt: tManualAssign }],
+    [{ id: 'grp-keep-3', fbId: '1000111222555', accountGroup: 'Acc nuôi', previousAccountGroup: 'Nhóm Cũ', rateLimitRestricted: true, rateLimitRestrictedAt: tIsolate, rateLimitRestrictedUntil: tNextDay + 86400000 }],
+    tNextDay
+  );
+  assert.equal(isoRes.changed, false);
+  assert.equal(isoRes.accounts[0].accountGroup, 'Nhóm Mới');
+});

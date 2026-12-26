@@ -3175,18 +3175,24 @@ function resolveMergedRateLimitState(localAcc, remoteAcc, now = Date.now()) {
   const remoteRestrictedAt = Number(remoteAcc?.rateLimitRestrictedAt) || 0;
   const localReleasedAt = Number(localAcc?.rateLimitReleasedAt) || 0;
   const remoteReleasedAt = Number(remoteAcc?.rateLimitReleasedAt) || 0;
-  const latestReleasedAt = Math.max(localReleasedAt, remoteReleasedAt);
+  const localManualGroupAt = (localAcc?.accountGroup !== 'Acc nuôi' && localAcc?.accountGroup !== SUPABASE_RELOGIN_GROUP_NAME)
+    ? (Number(localAcc?.accountGroupUpdatedAt) || 0)
+    : 0;
+  const remoteManualGroupAt = (remoteAcc?.accountGroup !== 'Acc nuôi' && remoteAcc?.accountGroup !== SUPABASE_RELOGIN_GROUP_NAME)
+    ? (Number(remoteAcc?.accountGroupUpdatedAt) || 0)
+    : 0;
+  const latestReleasedAt = Math.max(localReleasedAt, remoteReleasedAt, localManualGroupAt, remoteManualGroupAt);
   const latestRestrictedAt = Math.max(localRestrictedAt, remoteRestrictedAt);
 
   if (latestReleasedAt > 0 && latestReleasedAt >= latestRestrictedAt) {
-    const releaseSource = localReleasedAt >= remoteReleasedAt ? localAcc : remoteAcc;
+    const releaseSource = Math.max(localReleasedAt, localManualGroupAt) >= Math.max(remoteReleasedAt, remoteManualGroupAt) ? localAcc : remoteAcc;
     return {
       isActive: false,
       isReleased: true,
-      accountGroup: (releaseSource?.accountGroup && releaseSource.accountGroup !== 'Acc nuôi')
-        ? releaseSource.accountGroup
+      accountGroup: (releaseSource?.accountGroup !== undefined && releaseSource?.accountGroup !== 'Acc nuôi')
+        ? (releaseSource.accountGroup || '')
         : (localAcc?.previousAccountGroup || remoteAcc?.previousAccountGroup || ''),
-      rateLimitReleasedAt: latestReleasedAt
+      rateLimitReleasedAt: Math.max(localReleasedAt, remoteReleasedAt) || latestReleasedAt
     };
   }
 
@@ -3235,18 +3241,24 @@ function resolveMergedReloginState(localAcc, remoteAcc) {
   const remoteFlaggedAt = Number(remoteAcc?.reloginFlaggedAt) || 0;
   const localResolvedAt = Number(localAcc?.reloginResolvedAt) || 0;
   const remoteResolvedAt = Number(remoteAcc?.reloginResolvedAt) || 0;
-  const latestResolvedAt = Math.max(localResolvedAt, remoteResolvedAt);
+  const localManualGroupAt = (localAcc?.accountGroup !== SUPABASE_RELOGIN_GROUP_NAME && localAcc?.accountGroup !== 'Acc nuôi')
+    ? (Number(localAcc?.accountGroupUpdatedAt) || 0)
+    : 0;
+  const remoteManualGroupAt = (remoteAcc?.accountGroup !== SUPABASE_RELOGIN_GROUP_NAME && remoteAcc?.accountGroup !== 'Acc nuôi')
+    ? (Number(remoteAcc?.accountGroupUpdatedAt) || 0)
+    : 0;
+  const latestResolvedAt = Math.max(localResolvedAt, remoteResolvedAt, localManualGroupAt, remoteManualGroupAt);
   const latestFlaggedAt = Math.max(localFlaggedAt, remoteFlaggedAt);
 
   if (latestResolvedAt > 0 && latestResolvedAt >= latestFlaggedAt) {
-    const resolveSource = localResolvedAt >= remoteResolvedAt ? localAcc : remoteAcc;
+    const resolveSource = Math.max(localResolvedAt, localManualGroupAt) >= Math.max(remoteResolvedAt, remoteManualGroupAt) ? localAcc : remoteAcc;
     return {
       isActive: false,
       isResolved: true,
-      accountGroup: (resolveSource?.accountGroup && resolveSource.accountGroup !== SUPABASE_RELOGIN_GROUP_NAME && resolveSource.accountGroup !== 'Acc nuôi')
-        ? resolveSource.accountGroup
+      accountGroup: (resolveSource?.accountGroup !== undefined && resolveSource?.accountGroup !== SUPABASE_RELOGIN_GROUP_NAME && resolveSource?.accountGroup !== 'Acc nuôi')
+        ? (resolveSource.accountGroup || '')
         : (localAcc?.previousReloginGroup || remoteAcc?.previousReloginGroup || ''),
-      reloginResolvedAt: latestResolvedAt
+      reloginResolvedAt: Math.max(localResolvedAt, remoteResolvedAt) || latestResolvedAt
     };
   }
 
@@ -3341,15 +3353,20 @@ function mergeAccountObjects(localAcc, remoteAcc) {
   const rlState = resolveMergedRateLimitState(localAcc, remoteAcc);
   const reloginState = resolveMergedReloginState(localAcc, remoteAcc);
   const resolvedAccountGroupField = resolveTimestampedOptionalField(localAcc, remoteAcc, 'accountGroup', 'accountGroupUpdatedAt');
+  const isResolvedFieldIsolationGroup = resolvedAccountGroupField.value === 'Acc nuôi' || resolvedAccountGroupField.value === SUPABASE_RELOGIN_GROUP_NAME;
+  // Khi tài khoản KHÔNG còn trong trạng thái cách ly (Acc nuôi / ACC ĐĂNG NHẬP LẠI),
+  // luôn ưu tiên nhóm phân chia mới nhất theo accountGroupUpdatedAt — tuyệt đối không để reloginResolvedAt / rateLimitReleasedAt cũ kéo giật về nhóm cũ!
   const resolvedAccountGroup = rlState.isActive
     ? 'Acc nuôi'
     : (reloginState.isActive
       ? SUPABASE_RELOGIN_GROUP_NAME
-      : (resolvedAccountGroupField.updatedAt > 0 && resolvedAccountGroupField.updatedAt >= Math.max(rlState.rateLimitReleasedAt || 0, reloginState.reloginResolvedAt || 0)
+      : (!isResolvedFieldIsolationGroup && (resolvedAccountGroupField.updatedAt > 0 || (!reloginState.isResolved && !rlState.isReleased))
         ? resolvedAccountGroupField.value
-        : (reloginState.isResolved
-          ? reloginState.accountGroup
-          : (rlState.isReleased ? rlState.accountGroup : resolvedAccountGroupField.value))));
+        : (!isResolvedFieldIsolationGroup && resolvedAccountGroupField.value && localAcc.accountGroup !== 'Acc nuôi' && localAcc.accountGroup !== SUPABASE_RELOGIN_GROUP_NAME
+          ? localAcc.accountGroup
+          : (reloginState.isResolved
+            ? reloginState.accountGroup
+            : (rlState.isReleased ? rlState.accountGroup : resolvedAccountGroupField.value)))));
 
   const resolvedProxy = resolveTimestampedOptionalField(localAcc, remoteAcc, 'proxy', 'proxyUpdatedAt');
   const resolvedTwoFactor = resolveTimestampedOptionalField(localAcc, remoteAcc, 'twoFactor', 'twoFactorUpdatedAt');

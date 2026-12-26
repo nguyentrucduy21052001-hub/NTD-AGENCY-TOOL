@@ -28,7 +28,7 @@ import {
   snapshotOpenEditBox,
   restoreOpenEditBox
 } from './core.js';
-import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones, deduplicateAccountList } from './supabase.js?v=20261226_0930';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones, deduplicateAccountList } from './supabase.js?v=20261226_1415';
 
 const $ = id => document.getElementById(id);
 
@@ -168,13 +168,16 @@ function checkAndReleaseRateLimitAccounts(accounts) {
         changed = true;
         const previousGrp = acc.previousAccountGroup || '';
         const oldGroup = acc.accountGroup;
+        const releaseGroupTs = (oldGroup === 'Acc nuôi')
+          ? Math.max(Number(acc.accountGroupUpdatedAt) || 0, Number(acc.rateLimitRestrictedAt) || 0)
+          : (Number(acc.accountGroupUpdatedAt) || 0);
 
         const restoredAcc = {
           ...acc,
           rateLimitRestricted: false,
           rateLimitReleasedAt: now,
           accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup,
-          accountGroupUpdatedAt: now
+          ...(releaseGroupTs > 0 ? { accountGroupUpdatedAt: releaseGroupTs } : {})
         };
         delete restoredAcc.rateLimitRestrictedUntil;
         delete restoredAcc.rateLimitRestrictedAt;
@@ -365,6 +368,49 @@ function escAttrVal(str) {
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+function applyManualAccountGroupChange(acc, targetGroup, nowTs = Date.now()) {
+  if (!acc || typeof acc !== 'object') return;
+  const cleanTarget = String(targetGroup || '').trim();
+  acc.accountGroup = cleanTarget;
+  acc.accountGroupUpdatedAt = nowTs;
+  if (cleanTarget !== 'Acc nuôi') {
+    acc.rateLimitRestricted = false;
+    acc.rateLimitReleasedAt = Math.max(Number(acc.rateLimitReleasedAt) || 0, nowTs);
+    delete acc.rateLimitRestrictedUntil;
+    delete acc.rateLimitRestrictedAt;
+    delete acc.rateLimitReason;
+    delete acc.previousAccountGroup;
+  }
+  if (cleanTarget !== RELOGIN_ACCOUNT_GROUP) {
+    acc.reloginRequired = false;
+    acc.reloginResolvedAt = Math.max(Number(acc.reloginResolvedAt) || 0, nowTs);
+    delete acc.reloginFlaggedAt;
+    delete acc.reloginReason;
+    delete acc.previousReloginGroup;
+  }
+}
+
+async function pushHydratedAccountsToExtension() {
+  const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
+  if (!isWebPlatform || !window.chrome?.runtime?.sendToExtension) return;
+  try {
+    const snap = await chrome.storage.local.get(['accounts', 'deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']);
+    const data = {};
+    if (Array.isArray(snap.accounts)) data.accounts = snap.accounts;
+    if (snap.deletedAccounts && typeof snap.deletedAccounts === 'object') data.deletedAccounts = snap.deletedAccounts;
+    if (Array.isArray(snap.accountGroupsList)) data.accountGroupsList = snap.accountGroupsList;
+    if (snap.deletedAccountGroups && typeof snap.deletedAccountGroups === 'object') data.deletedAccountGroups = snap.deletedAccountGroups;
+    if (snap.accountGroupsUpdatedAt && typeof snap.accountGroupsUpdatedAt === 'object') data.accountGroupsUpdatedAt = snap.accountGroupsUpdatedAt;
+    if (Object.keys(data).length > 0) {
+      await window.chrome.runtime.sendToExtension({
+        type: 'SYNC_DATA_TO_EXTENSION',
+        allowReduce: false,
+        data
+      });
+    }
+  } catch (_) {}
 }
 
 function releaseRateLimitOnAccountIfNeeded(acc, targetGroup, nowTs = Date.now()) {
@@ -1604,22 +1650,13 @@ function openManageAccountGroupsModal() {
         let changed = false;
         curAccs.forEach(a => {
           if (a.accountGroup === g) {
-            releaseRateLimitOnAccountIfNeeded(a, cleanNew, nowTs);
-            a.accountGroup = cleanNew;
-            a.accountGroupUpdatedAt = nowTs;
-            if (cleanNew !== RELOGIN_ACCOUNT_GROUP && isAccountReloginRequired(a)) {
-              a.reloginRequired = false;
-              a.reloginResolvedAt = nowTs;
-              delete a.reloginFlaggedAt;
-              delete a.reloginReason;
-              delete a.previousReloginGroup;
-            }
+            applyManualAccountGroupChange(a, cleanNew, nowTs);
             changed = true;
           }
         });
         if (changed) {
-          await saveAccounts(curAccs);
-          syncAccountsToCloudImmediately(curAccs).catch(() => {});
+          const savedList = await saveAccounts(curAccs);
+          syncAccountsToCloudImmediately(savedList).catch(() => {});
         }
         msg(`✏️ Đã đổi tên nhóm thành "${cleanNew}".`);
         await refreshList();
@@ -1639,22 +1676,13 @@ function openManageAccountGroupsModal() {
         let changed = false;
         curAccs.forEach(a => {
           if (a.accountGroup === g) {
-            releaseRateLimitOnAccountIfNeeded(a, '', nowTs);
-            a.accountGroup = '';
-            a.accountGroupUpdatedAt = nowTs;
-            if (isAccountReloginRequired(a)) {
-              a.reloginRequired = false;
-              a.reloginResolvedAt = nowTs;
-              delete a.reloginFlaggedAt;
-              delete a.reloginReason;
-              delete a.previousReloginGroup;
-            }
+            applyManualAccountGroupChange(a, '', nowTs);
             changed = true;
           }
         });
         if (changed) {
-          await saveAccounts(curAccs);
-          syncAccountsToCloudImmediately(curAccs).catch(() => {});
+          const savedList = await saveAccounts(curAccs);
+          syncAccountsToCloudImmediately(savedList).catch(() => {});
         }
         if (currentAccGroupFilter === g) currentAccGroupFilter = 'all';
         msg(`🗑 Đã xóa nhóm "${g}".`);
@@ -2238,15 +2266,10 @@ async function render(opts = {}) {
       acc.groups = newGroups;
       if (acc.groups !== prevGroupsVal || !newGroups) acc.groupsUpdatedAt = editNowTs;
       const newAccGroup = box.querySelector('.edit-acc-group')?.value || '';
-      releaseRateLimitOnAccountIfNeeded(acc, newAccGroup, editNowTs);
-      acc.accountGroup = newAccGroup;
-      if (acc.accountGroup !== prevAccGroupVal || !newAccGroup) acc.accountGroupUpdatedAt = editNowTs;
-      if (newAccGroup !== RELOGIN_ACCOUNT_GROUP && isAccountReloginRequired(acc)) {
-        acc.reloginRequired = false;
-        acc.reloginResolvedAt = editNowTs;
-        delete acc.reloginFlaggedAt;
-        delete acc.reloginReason;
-        delete acc.previousReloginGroup;
+      if (newAccGroup !== prevAccGroupVal || !newAccGroup) {
+        applyManualAccountGroupChange(acc, newAccGroup, editNowTs);
+      } else {
+        releaseRateLimitOnAccountIfNeeded(acc, newAccGroup, editNowTs);
       }
 
       for (const a of accs) {
@@ -2254,7 +2277,8 @@ async function render(opts = {}) {
           a.parentAccountName = newName;
         }
       }
-      await saveAccounts(accs);
+      const savedEditAccs = await saveAccounts(accs);
+      syncAccountsToCloudImmediately(savedEditAccs).catch(() => {});
 
       const { campaigns = {} } = await chrome.storage.local.get('campaigns');
       if (campaigns[id]) {
@@ -2522,21 +2546,12 @@ async function render(opts = {}) {
       let count = 0;
       accs.forEach(a => {
         if (selectedAccIdsForBulk.has(a.id)) {
-          releaseRateLimitOnAccountIfNeeded(a, targetGroup, nowTs);
-          a.accountGroup = targetGroup;
-          a.accountGroupUpdatedAt = nowTs;
-          if (targetGroup !== RELOGIN_ACCOUNT_GROUP && isAccountReloginRequired(a)) {
-            a.reloginRequired = false;
-            a.reloginResolvedAt = nowTs;
-            delete a.reloginFlaggedAt;
-            delete a.reloginReason;
-            delete a.previousReloginGroup;
-          }
+          applyManualAccountGroupChange(a, targetGroup, nowTs);
           count++;
         }
       });
-      await saveAccounts(accs);
-      syncAccountsToCloudImmediately(accs).catch(() => {});
+      const savedBulkAccs = await saveAccounts(accs);
+      syncAccountsToCloudImmediately(savedBulkAccs).catch(() => {});
       msg(`📁 Đã chuyển ${count} tài khoản vào nhóm "${targetGroup}"!`, 'ok');
       selectedAccIdsForBulk.clear();
       render();
@@ -2556,21 +2571,12 @@ async function render(opts = {}) {
       let count = 0;
       accs.forEach(a => {
         if (selectedAccIdsForBulk.has(a.id)) {
-          releaseRateLimitOnAccountIfNeeded(a, '', nowTs);
-          a.accountGroup = '';
-          a.accountGroupUpdatedAt = nowTs;
-          if (isAccountReloginRequired(a)) {
-            a.reloginRequired = false;
-            a.reloginResolvedAt = nowTs;
-            delete a.reloginFlaggedAt;
-            delete a.reloginReason;
-            delete a.previousReloginGroup;
-          }
+          applyManualAccountGroupChange(a, '', nowTs);
           count++;
         }
       });
-      await saveAccounts(accs);
-      syncAccountsToCloudImmediately(accs).catch(() => {});
+      const savedClearedAccs = await saveAccounts(accs);
+      syncAccountsToCloudImmediately(savedClearedAccs).catch(() => {});
       msg(`📁 Đã đưa ${count} tài khoản về trạng thái "Chưa phân nhóm"!`, 'ok');
       selectedAccIdsForBulk.clear();
       render();
@@ -2617,7 +2623,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261226_0930');
+    const sb = await import('./supabase.js?v=20261226_1415');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts, accountGroupsList, deletedAccountGroups, accountGroupsUpdatedAt } = await chrome.storage.local.get(['deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
       const keysToSync = ['accounts', 'deletedAccounts'];
@@ -2704,7 +2710,7 @@ async function syncExtensionRateLimitIntoLocal() {
       deletedAccounts
     );
     const { changed: rlChanged, accounts: mergedAccounts } = mergeIsolatedAccountsFromSource(mergedWithExt, extState.accounts);
-    const changed = rlChanged || mergedAccounts.length !== accounts.length;
+    const changed = rlChanged || mergedAccounts.length !== accounts.length || JSON.stringify(mergedAccounts) !== JSON.stringify(accounts);
     if (!changed) return false;
     const cleanGroups = Array.isArray(accountGroupsList) ? [...accountGroupsList] : [];
     if (mergedAccounts.some(a => a?.accountGroup === 'Acc nuôi') && !cleanGroups.includes('Acc nuôi')) cleanGroups.push('Acc nuôi');
@@ -2747,12 +2753,16 @@ chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
 (async () => {
   try {
     const extUpdated = await syncExtensionRateLimitIntoLocal();
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261226_0930');
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261226_1415');
     const username = await getActiveSyncUsername();
     let cloudChanged = false;
     if (username) {
       const hRes = await hydrateLocalFromSupabase(username, { force: false });
-      cloudChanged = Boolean(hRes?.changed);
+      const updKeys = Array.isArray(hRes?.updatedKeys) ? hRes.updatedKeys : [];
+      cloudChanged = updKeys.some(k => k === 'accounts' || k === 'accountGroupsList' || k === 'deletedAccounts' || k === 'deletedAccountGroups' || k === 'accountGroupsUpdatedAt');
+      if (cloudChanged) {
+        await pushHydratedAccountsToExtension();
+      }
     }
     if (extUpdated || cloudChanged) await render({ passive: true });
   } catch (_) {}
@@ -2772,10 +2782,11 @@ if (forceSyncBtn) {
       // 2. Kéo và gộp tài khoản từ Supabase Cloud về máy (force: true)
       let cloudRes = null;
       try {
-        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261226_0930');
+        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261226_1415');
         const username = await getActiveSyncUsername();
         if (username) {
           cloudRes = await hydrateLocalFromSupabase(username, { force: true });
+          await pushHydratedAccountsToExtension();
         }
       } catch (err) {
         console.warn('Lỗi đồng bộ Cloud:', err);
@@ -2879,9 +2890,13 @@ if (autoReloginAllBtn) {
             if (loginRes.cUser) target.fbId = loginRes.cUser;
             target.lastCookieSync = Date.now();
             if (isAccountReloginRequired(target)) {
-              target.accountGroup = (target.previousReloginGroup && target.previousReloginGroup !== RELOGIN_ACCOUNT_GROUP && target.previousReloginGroup !== 'Acc nuôi')
-                ? target.previousReloginGroup
-                : '';
+              if (target.accountGroup === RELOGIN_ACCOUNT_GROUP) {
+                target.accountGroup = (target.previousReloginGroup && target.previousReloginGroup !== RELOGIN_ACCOUNT_GROUP && target.previousReloginGroup !== 'Acc nuôi')
+                  ? target.previousReloginGroup
+                  : '';
+                const restoredTs = Math.max(Number(target.accountGroupUpdatedAt) || 0, Number(target.reloginFlaggedAt) || 0);
+                if (restoredTs > 0) target.accountGroupUpdatedAt = restoredTs;
+              }
               target.reloginRequired = false;
               target.reloginResolvedAt = target.lastCookieSync;
               delete target.reloginFlaggedAt;
