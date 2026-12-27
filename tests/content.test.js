@@ -701,3 +701,120 @@ test('content.js posts cleanly on foreign-language and structural-only Facebook 
     assert.equal(results[0]?.status, 'submitted', `Unexpected status for ${scenario.name}: ${JSON.stringify(results)}`);
   }
 });
+
+test('group URL check accepts numeric ID -> vanity slug redirects, host/subpath/query differences, and retries discover/joins redirects cleanly', async () => {
+  const runCase = async ({ locPath, locHref, jobUrl, resolvedGroupUrl = null, html = '' }) => {
+    const h = harness('', false, 'post published');
+    // Re-create a tiny custom sandbox reusing harness pattern with custom location & HTML
+    let opened = false;
+    let listener = null;
+    const results = [];
+    let clock = 1000;
+    const rect = () => ({ top: 100, left: 100, right: 280, bottom: 136, width: 180, height: 36 });
+    const makeEl = (extra = {}) => ({
+      isConnected: true, hidden: false, tagName: 'DIV', children: [], dataset: {},
+      innerText: '', textContent: '', innerHTML: '',
+      closest: () => null, getAttribute: () => null, setAttribute() {},
+      focus() {}, scrollIntoView() {}, compareDocumentPosition: () => 0, contains: () => false,
+      querySelector: () => null, querySelectorAll: () => [],
+      getClientRects: () => [rect()], getBoundingClientRect: () => rect(),
+      offsetWidth: 180, offsetHeight: 36, offsetParent: {}, dispatchEvent() {},
+      ...extra
+    });
+    const editor = makeEl({
+      dispatchEvent(e) {
+        if (e.type === 'paste') {
+          this.innerText += e.clipboardData.getData('text/plain');
+          this.textContent = this.innerText;
+        }
+      }
+    });
+    const dialog = makeEl({
+      innerText: 'Create post',
+      querySelector: s => s.includes('contenteditable') ? editor : null,
+      querySelectorAll: s => s.includes('contenteditable') ? [editor] : []
+    });
+    const opener = makeEl({ innerText: 'Write something...', click() { opened = true; } });
+    const docEl = makeEl({ innerHTML: html });
+    const doc = {
+      cookie: 'c_user=1000123456; xs=ok', title: 'Group', body: { innerText: '' },
+      head: docEl, documentElement: docEl, createElement: () => makeEl(),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }), hasFocus: () => true,
+      querySelector: () => (opened ? dialog : null),
+      querySelectorAll: s => {
+        if (s.includes('button')) return [opener];
+        if (s.includes('dialog')) return opened ? [dialog] : [];
+        return [];
+      },
+      execCommand: (_c, _u, t) => { editor.innerText += (t || ''); editor.textContent = editor.innerText; return true; }
+    };
+    class FakeEvent { constructor(t, a = {}) { this.type = t; Object.assign(this, a); } }
+    class FakeDate extends Date { static now() { return clock; } }
+    const ctx = {
+      document: doc,
+      location: { origin: 'https://www.facebook.com', pathname: locPath, href: locHref },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      Date: FakeDate, setTimeout: (f, ms = 0) => { clock += ms; return setTimeout(f, 0); }, clearTimeout,
+      atob, File, URL, crypto: globalThis.crypto, Node: { DOCUMENT_POSITION_PRECEDING: 2 },
+      Event: FakeEvent, MouseEvent: FakeEvent, PointerEvent: FakeEvent, KeyboardEvent: FakeEvent,
+      CustomEvent: FakeEvent, ClipboardEvent: FakeEvent, InputEvent: FakeEvent,
+      DataTransfer: class { constructor() { this.data = {}; this.files = []; } setData(k, v) { this.data[k] = v; } getData(k) { return this.data[k] || ''; } },
+      scrollTo() {}, scrollBy() {}, innerWidth: 1280, HTMLInputElement: class {},
+      addEventListener() {}, dispatchEvent() {}, hasFocus: () => true,
+      getSelection: () => ({ rangeCount: 0, removeAllRanges() {}, addRange() {} }),
+      chrome: { runtime: { onMessage: { addListener: f => { listener = f; } }, async sendMessage(m) { if (m.type === 'RESULT') results.push(m); return { ok: true }; } } }
+    };
+    ctx.window = ctx; ctx.globalThis = ctx;
+    vm.runInNewContext(source, ctx);
+    await new Promise(resolve => listener({
+      type: 'RUN',
+      job: { token: 'url-case', accountId: 'acc1', url: jobUrl, resolvedGroupUrl, text: 'Noi dung test URL', mode: 'preview', randomTag: false, humanBehavior: false }
+    }, {}, resolve));
+    for (let i = 0; i < 60 && !results.length; i++) await new Promise(r => setTimeout(r, 10));
+    return results[0];
+  };
+
+  // 1. Numeric ID redirected to vanity slug (worker passes resolvedGroupUrl) -> MUST succeed
+  const r1 = await runCase({
+    locPath: '/groups/chototdanang/',
+    locHref: 'https://www.facebook.com/groups/chototdanang/',
+    jobUrl: 'https://www.facebook.com/groups/487905509774865/',
+    resolvedGroupUrl: 'https://www.facebook.com/groups/chototdanang/'
+  });
+  assert.equal(r1?.status, 'preview', `Expected preview on vanity slug redirect, got ${JSON.stringify(r1)}`);
+
+  // 2. Numeric ID redirected to vanity slug verified via page HTML fb://group/<id> -> MUST succeed
+  const r2 = await runCase({
+    locPath: '/groups/raovatdanang/',
+    locHref: 'https://www.facebook.com/groups/raovatdanang/',
+    jobUrl: 'https://www.facebook.com/groups/487905509774865/',
+    html: '<meta property="al:android:url" content="fb://group/487905509774865">'
+  });
+  assert.equal(r2?.status, 'preview', `Expected preview via DOM group ID match, got ${JSON.stringify(r2)}`);
+
+  // 3. Bare facebook.com + ?ref=share vs www.facebook.com + /buy_sell_discussion -> MUST succeed
+  const r3 = await runCase({
+    locPath: '/groups/487905509774865/buy_sell_discussion',
+    locHref: 'https://www.facebook.com/groups/487905509774865/buy_sell_discussion',
+    jobUrl: 'https://facebook.com/groups/487905509774865/?ref=share'
+  });
+  assert.equal(r3?.status, 'preview', `Expected preview on host/subpath/query variation, got ${JSON.stringify(r3)}`);
+
+  // 4. Redirected to /groups/discover -> triggers needsNavUrl retry instead of raw mismatch error
+  const r4 = await runCase({
+    locPath: '/groups/discover/',
+    locHref: 'https://www.facebook.com/groups/discover/',
+    jobUrl: 'https://www.facebook.com/groups/487905509774865/'
+  });
+  assert.equal(r4?.status, 'queued');
+  assert.equal(r4?.needsNavUrl, 'https://www.facebook.com/groups/487905509774865/');
+
+  // 5. Genuine unrelated group mismatch (no resolvedGroupUrl, no DOM ref) -> still catches with pathname diagnostic
+  const r5 = await runCase({
+    locPath: '/groups/completely_other_group/',
+    locHref: 'https://www.facebook.com/groups/completely_other_group/',
+    jobUrl: 'https://www.facebook.com/groups/487905509774865/'
+  });
+  assert.equal(r5?.status, 'error');
+  assert.match(r5?.note || '', /Trang không còn đúng nhóm đã chọn.*completely_other_group/);
+});

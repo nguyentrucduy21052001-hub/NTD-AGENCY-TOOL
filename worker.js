@@ -2894,6 +2894,11 @@ async function dispatch(accountId, tabId) {
 
     const parsedAccCookies = acc?.cookies ? sanitizeFacebookCookieObj(parseUniversalCookies(acc.cookies)) : {};
     const resolvedAccountFbId = acc?.fbId || parsedAccCookies['c_user'] || null;
+    const nonGroupSlugs = new Set(['feed', 'discover', 'joins', 'create', 'search', 'notifications', 'marketplace', 'categories', 'your_groups', 'manage', 'browse']);
+    const tabGroupSlugMatch = String(currentTab.url || '').match(/\/groups\/([^/?#]+)/i);
+    const resolvedGroupUrl = (tabGroupSlugMatch && tabGroupSlugMatch[1] && !nonGroupSlugs.has(tabGroupSlugMatch[1].toLowerCase()))
+      ? currentTab.url
+      : null;
 
     const jobPayload = {
       type: 'RUN',
@@ -2909,6 +2914,7 @@ async function dispatch(accountId, tabId) {
         twoFactor: acc?.twoFactor || parentAcc?.twoFactor || null,
         token: c.active.token,
         url: c.jobs[c.index].url,
+        resolvedGroupUrl,
         text: c.text,
         picture: jobPicture,
         background: c.background || null,
@@ -14592,36 +14598,43 @@ function handleRuntimeMessage(m, sender, reply) {
           return { ok: true };
         }
 
-        // ── BƯỚC 0b: Điều hướng lại nhóm khi Facebook tự đẩy sang /groups/feed hoặc trang chủ ──
+        // ── BƯỚC 0b: Điều hướng lại nhóm khi Facebook tự đẩy sang /groups/feed hoặc trang chủ (tối đa 2 lần/nhóm) ──
         if (m.needsNavUrl && closeTabId) {
-          const refreshedToken = crypto.randomUUID();
-          c.active = { since: Date.now(), token: refreshedToken, tabId: closeTabId, dispatched: false };
-          if (c.jobs?.[c.index]) {
-            c.jobs[c.index].status = 'working';
-            c.jobs[c.index].note = '↪️ Facebook tự chuyển hướng sang bảng tin, đang quay lại nhóm...';
+          const curJobForNav = c.jobs?.[c.index];
+          const navRetries = Number(curJobForNav?.navRetries || 0);
+          if (navRetries < 2) {
+            const refreshedToken = crypto.randomUUID();
+            c.active = { since: Date.now(), token: refreshedToken, tabId: closeTabId, dispatched: false };
+            if (curJobForNav) {
+              curJobForNav.navRetries = navRetries + 1;
+              curJobForNav.status = 'working';
+              curJobForNav.note = `↪️ Facebook tự chuyển hướng sang bảng tin, đang quay lại nhóm (lần ${navRetries + 1}/2)...`;
+            }
+            c.breakNote = '↪️ Đang điều hướng lại vào đúng nhóm Facebook...';
+            await saveCampaigns(campaigns);
+            await chrome.tabs.update(closeTabId, { url: String(m.needsNavUrl) }).catch(() => {});
+            setTimeout(async () => {
+              try {
+                const cx = await readCampaigns();
+                const cv = cx[accountId];
+                if (!cv || cv.state !== 'running' || cv.active?.token !== refreshedToken || cv.active?.dispatched) return;
+                const delayedTab = await chrome.tabs.get(closeTabId).catch(() => null);
+                if (!delayedTab || !delayedTab.url) {
+                  await locked(accountId, () => failOrSkipTurnOnError(accountId, {
+                    status: 'unknown',
+                    note: 'Tab Facebook không phản hồi hoặc đã bị đóng khi quay lại nhóm.',
+                    expectedToken: refreshedToken,
+                    expectedTabId: closeTabId
+                  }));
+                  return;
+                }
+                locked(accountId, () => dispatch(accountId, closeTabId));
+              } catch (_) {}
+            }, 25000);
+            return { ok: true };
           }
-          c.breakNote = '↪️ Đang điều hướng lại vào đúng nhóm Facebook...';
-          await saveCampaigns(campaigns);
-          await chrome.tabs.update(closeTabId, { url: String(m.needsNavUrl) }).catch(() => {});
-          setTimeout(async () => {
-            try {
-              const cx = await readCampaigns();
-              const cv = cx[accountId];
-              if (!cv || cv.state !== 'running' || cv.active?.token !== refreshedToken || cv.active?.dispatched) return;
-              const delayedTab = await chrome.tabs.get(closeTabId).catch(() => null);
-              if (!delayedTab || !delayedTab.url) {
-                await locked(accountId, () => failOrSkipTurnOnError(accountId, {
-                  status: 'unknown',
-                  note: 'Tab Facebook không phản hồi hoặc đã bị đóng khi quay lại nhóm.',
-                  expectedToken: refreshedToken,
-                  expectedTabId: closeTabId
-                }));
-                return;
-              }
-              locked(accountId, () => dispatch(accountId, closeTabId));
-            } catch (_) {}
-          }, 25000);
-          return { ok: true };
+          m.status = 'skipped';
+          m.note = 'Bỏ qua: Facebook liên tục chuyển hướng ra khỏi nhóm sau 2 lần tải lại (có thể nhóm đã bị xóa, ẩn hoặc tài khoản không có quyền truy cập).';
         }
 
         // ── Fast-fail ngay khi phát hiện lệch tài khoản trên hộp thoại đăng bài (tránh treo 38s relogin) ──

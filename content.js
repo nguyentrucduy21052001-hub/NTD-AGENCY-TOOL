@@ -293,12 +293,22 @@
   }
  }
 
+ const NON_GROUP_ROUTE_SLUGS = new Set([
+  'feed', 'discover', 'joins', 'create', 'search', 'notifications',
+  'marketplace', 'categories', 'your_groups', 'manage', 'browse'
+ ]);
+
+ function isRealGroupSlug(slug) {
+  const s = String(slug || '').trim().toLowerCase();
+  return Boolean(s && !NON_GROUP_ROUTE_SLUGS.has(s));
+ }
+
  function extractGroupId(url) {
   if (!url || typeof url !== 'string') return '';
   try {
    const clean = url.trim();
    const m = clean.match(/\/groups\/([^/?#]+)/i);
-   if (m && m[1]) return m[1].toLowerCase();
+   if (m && m[1]) return decodeURIComponent(m[1]).toLowerCase();
    if (clean.includes('id=')) {
     const u = new URL(clean.startsWith('http') ? clean : 'https://www.facebook.com/' + clean);
     const gid = u.searchParams.get('id');
@@ -311,15 +321,83 @@
   return '';
  }
 
+ function doesPageDomReferenceGroupId(targetGid) {
+  const cleanTarget = String(targetGid || '').trim().toLowerCase();
+  if (!cleanTarget) return false;
+  try {
+   const metaNodes = document.querySelectorAll?.('meta[property="al:android:url"], meta[property="al:ios:url"], link[rel="canonical"]') || [];
+   for (const node of metaNodes) {
+    const val = String(node.getAttribute?.('content') || node.getAttribute?.('href') || '').toLowerCase();
+    if (val && (val.includes('fb://group/' + cleanTarget) || val.includes('/groups/' + cleanTarget))) {
+     return true;
+    }
+   }
+   const groupLinks = document.querySelectorAll?.(`a[href*="/groups/${cleanTarget}"]`) || [];
+   if (groupLinks.length > 0) return true;
+   const html = String(document.documentElement?.innerHTML || '');
+   if (html) {
+    const escaped = cleanTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:"(?:groupID|group_id|entity_id)"\\s*:\\s*"${escaped}"|fb:\\/\\/group\\/${escaped}|\\/groups\\/${escaped}(?:[/?#"']|$))`, 'i');
+    if (re.test(html)) return true;
+   }
+  } catch (_) {}
+  return false;
+ }
+
+ function isCurrentPageMatchingTargetGroup(job) {
+  const curHref = String(location.href || (location.origin + location.pathname) || '');
+  const curGid = extractGroupId(curHref);
+  const targetGid = extractGroupId(job?.url || '');
+  const resolvedGid = extractGroupId(job?.resolvedGroupUrl || '');
+
+  // 1. Khớp trực tiếp Group ID/Slug (bỏ qua khác biệt www./m./web./facebook.com, ?ref=..., /buy_sell_discussion, /about...)
+  if (targetGid && curGid && curGid === targetGid) {
+   return true;
+  }
+
+  // 2. Khớp với slug/ID nhóm mà Worker vừa nhận ngay sau khi Facebook tự redirect từ job.url (vd: /groups/487905509774865 -> /groups/tennhom/)
+  if (resolvedGid && isRealGroupSlug(resolvedGid) && curGid && curGid === resolvedGid) {
+   return true;
+  }
+
+  // 3. Khớp qua slug đã được xác nhận trong phiên chạy hoặc xác minh trực tiếp qua DOM/meta/HTML Facebook (ID số <-> vanity slug)
+  if (curGid && isRealGroupSlug(curGid) && targetGid && isRealGroupSlug(targetGid)) {
+   if (job?._acceptedGroupSlug && curGid === job._acceptedGroupSlug) {
+    return true;
+   }
+   if (doesPageDomReferenceGroupId(targetGid)) {
+    if (job && typeof job === 'object') job._acceptedGroupSlug = curGid;
+    return true;
+   }
+  }
+
+  // 4. Fallback chuẩn hóa URL bỏ subdomain facebook và query string
+  const normUrl = (u) => String(u || '')
+   .trim()
+   .replace(/[?#].*$/, '')
+   .replace(/^https?:\/\/(?:www\.|m\.|web\.|mbasic\.)?facebook\.com/i, 'https://www.facebook.com')
+   .replace(/\/+$/, '')
+   .toLowerCase();
+  const currentNorm = normUrl(location.origin + location.pathname);
+  const targetNorm = normUrl(job?.url || '');
+  return Boolean(currentNorm && targetNorm && (currentNorm === targetNorm || currentNorm.startsWith(targetNorm + '/') || targetNorm.startsWith(currentNorm + '/')));
+ }
+
  function isPostUrlMatchingGroup(postUrl, groupUrl) {
   if (!postUrl) return false;
   const targetGid = extractGroupId(groupUrl);
-  if (!targetGid) return true;
+  const currentGid = extractGroupId(location.href || (location.origin + location.pathname));
+  const acceptedGids = new Set([targetGid, isRealGroupSlug(currentGid) ? currentGid : ''].filter(Boolean));
+  if (acceptedGids.size === 0) return true;
   const postGid = extractGroupId(postUrl);
-  if (postGid && targetGid) {
-   return postGid === targetGid;
+  if (postGid && acceptedGids.has(postGid)) {
+   return true;
   }
-  return postUrl.toLowerCase().includes('/' + targetGid + '/');
+  const lowerPost = postUrl.toLowerCase();
+  for (const gid of acceptedGids) {
+   if (lowerPost.includes('/' + gid + '/')) return true;
+  }
+  return false;
  }
 
  async function wait(fn, ms = 30000, errorMsg = 'Giao diện Facebook chưa sẵn sàng hoặc đã thay đổi.') {
@@ -602,16 +680,24 @@
     }
   }
 
-  const normalize = u => (u || '').replace(/\/+$/, '').toLowerCase();
-  const currentUrl = normalize(location.origin + location.pathname);
-  const targetUrl = normalize(job.url);
-  if (currentUrl !== targetUrl && !currentUrl.includes(targetUrl) && !targetUrl.includes(currentUrl)) {
-    // Nếu tab bị Facebook tự động đẩy sang /groups/feed hoặc trang chủ, báo worker điều hướng lại và reset dispatched
-    if (location.pathname.includes('/groups/feed') || location.pathname === '/' || location.pathname.includes('/home')) {
-      console.log('[Content] Bị chuyển hướng sang feed, yêu cầu worker điều hướng lại về nhóm:', job.url);
+  // Kiểm tra sớm nếu Facebook đẩy sang trang đăng nhập / checkpoint trước khi kiểm tra URL nhóm
+  if (/\/(?:login|checkpoint|recover|two_step|two_factor|auth_platform)\b/i.test(location.pathname)) {
+    const twoFaEarly = await resolveTwoFactorCheckpointIfPresent(job);
+    if (twoFaEarly.isChallenge && twoFaEarly.resolved) {
+      throw Error('TWO_FACTOR_RESOLVED_NEED_RELOAD');
+    }
+    throw Error('Tài khoản Facebook chưa đăng nhập hoặc yêu cầu xác minh danh tính / checkpoint.');
+  }
+
+  if (!isCurrentPageMatchingTargetGroup(job)) {
+    const curPath = String(location.pathname || '').toLowerCase();
+    const curGid = extractGroupId(location.href || (location.origin + location.pathname));
+    const isFeedOrRedirectLanding = curPath === '/' || curPath === '/groups' || curPath === '/groups/' || curPath.includes('/home') || (curPath.includes('/groups/') && (!curGid || NON_GROUP_ROUTE_SLUGS.has(curGid)));
+    if (isFeedOrRedirectLanding) {
+      console.log('[Content] Bị chuyển hướng sang feed/trang chủ, yêu cầu worker điều hướng lại về nhóm:', job.url);
       throw Error('NEED_NAV_GROUP_URL:' + job.url);
     }
-    throw Error('Trang không còn đúng nhóm đã chọn.');
+    throw Error(`Trang không còn đúng nhóm đã chọn (đang ở: ${location.pathname || location.href}).`);
   }
   const netSpamPre = getNetworkCapturedRateLimitError();
   if (netSpamPre?.isBlocked) {
@@ -1298,8 +1384,10 @@
   let opener = null;
   const openerTimeout = Date.now() + 35000;
   while (Date.now() < openerTimeout) {
-   // Nếu Facebook bị chuyển hướng sang feed/home ngoài ý muốn, yêu cầu worker điều hướng lại về URL nhóm
-   if (location.pathname.includes('/groups/feed') || location.pathname === '/' || location.pathname.includes('/home')) {
+   // Nếu Facebook bị chuyển hướng sang feed/discover/joins/home ngoài ý muốn, yêu cầu worker điều hướng lại về URL nhóm
+   const waitPath = String(location.pathname || '').toLowerCase();
+   const waitGid = extractGroupId(location.href || (location.origin + location.pathname));
+   if (waitPath === '/' || waitPath === '/groups' || waitPath === '/groups/' || waitPath.includes('/home') || (waitPath.includes('/groups/') && (!waitGid || NON_GROUP_ROUTE_SLUGS.has(waitGid)))) {
      console.log('[Content] Bị đẩy sang feed/home trong lúc tìm ô đăng, yêu cầu worker điều hướng lại về nhóm:', job.url);
      return { status: 'queued', needsNavUrl: job.url };
    }
