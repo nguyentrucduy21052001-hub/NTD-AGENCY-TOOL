@@ -2889,3 +2889,84 @@ test('SYNC_DATA_TO_EXTENSION respects updatedAt timestamps when clearing 2FA, PI
   assert.match(accSrc, /bypassProxy: true/, 'accounts.js must support 1-click Direct IP bypass on dead proxy');
   assert.match(accSrc, /ntdOutdatedExtBanner/, 'accounts.js must warn when local Chrome Extension is outdated');
 });
+
+test('self-healing dispatch: re-injects content.js when tab reload wipes it, and never re-dispatches after JOB_POST_CLICKED', async () => {
+  resetMockState();
+  const origSendMessage = chrome.tabs.sendMessage;
+  const origGet = chrome.tabs.get;
+  const origExec = chrome.scripting.executeScript;
+
+  let pingAlive = false;
+  const runTokens = [];
+  let currentTabUrl = 'https://www.facebook.com/groups/487905509774865/';
+  let execCount = 0;
+
+  chrome.tabs.get = async (id) => ({ id, status: 'complete', url: currentTabUrl });
+  chrome.scripting.executeScript = async (opts) => {
+    if (Array.isArray(opts?.files) && opts.files.includes('content.js')) execCount++;
+    return [{ result: true }];
+  };
+  chrome.tabs.sendMessage = async (tabId, payload) => {
+    if (payload?.type === 'PING_JOB') {
+      if (!pingAlive) throw new Error('Receiving end does not exist');
+      return { ok: true, alive: true, running: true };
+    }
+    if (payload?.type === 'RUN') {
+      runTokens.push(payload.job.token);
+      return { ok: true, started: true };
+    }
+    return origSendMessage(tabId, payload);
+  };
+
+  try {
+    data.accounts = [{ id: 'acc-heal-1', name: 'Heal Nick', type: 'personal', fbId: '1000123456', cookies: 'c_user=1000123456; xs=ok' }];
+    data.campaigns = {
+      'acc-heal-1': {
+        id: 'camp-heal-1',
+        accountId: 'acc-heal-1',
+        accountName: 'Heal Nick',
+        state: 'running',
+        mode: 'auto',
+        text: 'Hello',
+        index: 0,
+        jobs: [{ url: 'https://www.facebook.com/groups/487905509774865/', status: 'working' }],
+        active: { since: Date.now() - 5000, token: 'tok-initial', tabId: 777, dispatched: true, dispatchedAt: Date.now() - 5000 }
+      }
+    };
+
+    // 1. Tab reloads (content.js wiped -> PING_JOB throws) -> onUpdated MUST re-dispatch with fresh token!
+    const onUpdatedListener = chrome.tabs.onUpdated.listeners[0];
+    assert.ok(onUpdatedListener, 'tabs.onUpdated listener must exist');
+    onUpdatedListener(777, { status: 'complete' }, { id: 777, url: currentTabUrl });
+    for (let i = 0; i < 40 && runTokens.length === 0; i++) await new Promise(r => setTimeout(r, 80));
+    assert.equal(runTokens.length, 1, 'Reloaded tab with wiped content.js must auto re-dispatch RUN');
+    assert.notEqual(runTokens[0], 'tok-initial', 'Re-dispatch must issue a fresh token');
+    assert.ok(execCount >= 1);
+
+    // 2. When content.js IS alive (PING_JOB returns running: true) -> onUpdated MUST NOT double-dispatch!
+    pingAlive = true;
+    onUpdatedListener(777, { status: 'complete' }, { id: 777, url: currentTabUrl });
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal(runTokens.length, 1, 'Live content.js must NOT be double-dispatched');
+
+    // 3. After JOB_POST_CLICKED, even if tab reloads & content.js dies -> MUST NEVER re-dispatch (zero double-post)!
+    const latestToken = data.campaigns['acc-heal-1'].active.token;
+    await send('JOB_POST_CLICKED', { accountId: 'acc-heal-1', token: latestToken });
+    assert.equal(data.campaigns['acc-heal-1'].active.postClicked, true);
+    pingAlive = false;
+    onUpdatedListener(777, { status: 'complete' }, { id: 777, url: currentTabUrl });
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal(runTokens.length, 1, 'Must NEVER re-dispatch after JOB_POST_CLICKED');
+
+    // 4. about:blank URL must NEVER burn dispatched=true
+    currentTabUrl = 'about:blank';
+    data.campaigns['acc-heal-1'].active = { since: Date.now(), token: 'tok-blank', tabId: 778, dispatched: false };
+    onUpdatedListener(778, { status: 'complete' }, { id: 778, url: 'about:blank' });
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(data.campaigns['acc-heal-1'].active.dispatched, false, 'about:blank must NOT set dispatched=true');
+  } finally {
+    chrome.tabs.sendMessage = origSendMessage;
+    chrome.tabs.get = origGet;
+    chrome.scripting.executeScript = origExec;
+  }
+});

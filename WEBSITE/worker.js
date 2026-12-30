@@ -2618,30 +2618,29 @@ async function tick(accountId) {
     c2.active.tabId = tab.id;
     await saveCampaigns({...campaigns2, [accountId]: c2});
 
-    // If already loaded, dispatch immediately; otherwise arm a 25s fallback timer if tab load stalls
+    // Xác minh tab đã thật sự điều hướng vào Facebook/nhóm trước khi dispatch;
+    // tránh dispatch sớm vào trang cũ (khi tái sử dụng tab đăng nhập) hoặc about:blank rồi bị reload xóa sạch content.js!
     const loaded = await chrome.tabs.get(tab.id).catch(() => null);
-    const isReusedStillOnOldUrl = Boolean(reusedExistingTab && loaded?.url && loaded.url.includes('?_r='));
-    if (loaded?.status === 'complete' && !isReusedStillOnOldUrl) {
+    const loadedUrl = String(loaded?.url || '');
+    const isFbUrl = /^https?:\/\/(?:[^/]*\.)?(?:facebook|fb)\.com\//i.test(loadedUrl);
+    const isReusedStillOnOldUrl = Boolean(
+      reusedExistingTab && (
+        !isFbUrl ||
+        loadedUrl.includes('?_r=') ||
+        !loadedUrl.includes('/groups/') ||
+        /\/groups\/(?:feed|discover|joins)\b/i.test(loadedUrl)
+      )
+    );
+    if (loaded?.status === 'complete' && isFbUrl && !isReusedStillOnOldUrl) {
       await dispatch(accountId, tab.id);
     } else {
+      // Đặt cả alarm bền vững (chống MV3 sleep) lẫn timer 15s để đảm bảo tab không bao giờ bị bỏ quên chưa điền bài
+      try { chrome.alarms.create('dispatch_guard_' + accountId, { when: Date.now() + 15000 }); } catch (_) {}
       setTimeout(async () => {
         try {
-          const cx = await readCampaigns();
-          const cv = cx[accountId];
-          if (!cv || cv.state !== 'running' || cv.active?.token !== activeToken || cv.active?.dispatched) return;
-          const delayedTab = await chrome.tabs.get(tab.id).catch(() => null);
-          if (!delayedTab || !delayedTab.url) {
-            await failOrSkipTurnOnError(accountId, {
-              status: 'unknown',
-              note: 'Tab Facebook không phản hồi hoặc đã bị đóng khi đang tải.',
-              expectedToken: activeToken,
-              expectedTabId: tab.id
-            });
-            return;
-          }
-          locked(accountId, () => dispatch(accountId, tab.id));
+          await locked(accountId, () => ensureActiveTabDispatched(accountId, tab.id, { trigger: 'fallback_timer', expectedToken: activeToken }));
         } catch (_) {}
-      }, 25000);
+      }, 15000);
     }
   } catch (e) {
     const errMsg = e?.message || 'Lỗi mở tab Facebook.';
@@ -2664,13 +2663,88 @@ async function tick(accountId) {
   }
 }
 
+// ── Self-healing guard: đảm bảo tab Facebook đã mở luôn có content.js sống và chạy ──
+async function ensureActiveTabDispatched(accountId, tabId, opts = {}) {
+  const campaigns = await readCampaigns();
+  const c = campaigns[accountId];
+  if (!c || c.state !== 'running' || !c.active || c.active.tabId !== tabId) return false;
+  if (opts.expectedToken && c.active.token !== opts.expectedToken) return false;
+
+  const liveTab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!liveTab || !liveTab.url) {
+    if (opts.trigger === 'fallback_timer' || opts.trigger === 'dispatch_guard') {
+      await failOrSkipTurnOnError(accountId, {
+        status: 'unknown',
+        note: 'Tab Facebook không phản hồi hoặc đã bị đóng khi đang tải.',
+        expectedToken: c.active.token,
+        expectedTabId: tabId
+      });
+    }
+    return false;
+  }
+
+  const isFbTab = /^https?:\/\/(?:[^/]*\.)?(?:facebook|fb)\.com\//i.test(String(liveTab.url || ''));
+  if (!isFbTab) {
+    // Tab vẫn đang ở about:blank hoặc trang trung gian trước khi vào Facebook -> chờ thêm rồi kiểm tra lại
+    if (opts.trigger === 'fallback_timer' || opts.trigger === 'dispatch_guard') {
+      const targetGroupUrl = c.jobs?.[c.index]?.url;
+      if (targetGroupUrl && (c.active.redispatchCount || 0) < 2) {
+        c.active.redispatchCount = (c.active.redispatchCount || 0) + 1;
+        c.active.dispatched = false;
+        await saveCampaigns({ ...campaigns, [accountId]: c });
+        await chrome.tabs.update(tabId, { url: targetGroupUrl }).catch(() => {});
+        try { chrome.alarms.create('dispatch_guard_' + accountId, { when: Date.now() + 15000 }); } catch (_) {}
+      }
+    }
+    return false;
+  }
+
+  if (!c.active.dispatched) {
+    await dispatch(accountId, tabId);
+    return true;
+  }
+
+  // Nếu đã từng dispatch nhưng CHƯA bấm nút Đăng, kiểm tra xem content.js có bị Facebook reload/redirect xóa mất không
+  if (c.active.postClicked) return false;
+  if ((c.active.redispatchCount || 0) >= 3) return false;
+  // Tránh probe trùng ngay trong lúc dispatch() đầu tiên đang ngủ 1.2s đợi SPA ổn định
+  if (c.active.dispatchedAt && (Date.now() - c.active.dispatchedAt) < 4000 && opts.trigger !== 'onUpdated') {
+    return false;
+  }
+
+  const probe = await chrome.tabs.sendMessage(tabId, {
+    type: 'PING_JOB',
+    token: c.active.token
+  }).catch(() => null);
+  if (probe && probe.ok && probe.running) {
+    return false;
+  }
+
+  // content.js không còn sống trên tab (bị redirect/reload sau khi nạp) -> cấp token mới và nạp lại ngay!
+  const freshToken = crypto.randomUUID();
+  c.active.token = freshToken;
+  c.active.dispatched = false;
+  c.active.redispatchCount = (c.active.redispatchCount || 0) + 1;
+  await saveCampaigns({ ...campaigns, [accountId]: c });
+  await dispatch(accountId, tabId);
+  return true;
+}
+
 // ── Dispatch content script to a tab ─────────────────────────────────────────
 async function dispatch(accountId, tabId) {
   const campaigns = await readCampaigns();
   const c = campaigns[accountId];
   if (!c || c.state !== 'running' || c.active?.tabId !== tabId || c.active?.dispatched) return;
 
+  const preTab = await chrome.tabs.get(tabId).catch(() => null);
+  const preUrl = String(preTab?.url || '');
+  if (!preTab || !/^https?:\/\/(?:[^/]*\.)?(?:facebook|fb)\.com\//i.test(preUrl)) {
+    // Tuyệt đối không đốt cờ dispatched=true trên about:blank hoặc trang chưa vào Facebook
+    return;
+  }
+
   c.active.dispatched = true;
+  c.active.dispatchedAt = Date.now();
   await saveCampaigns({...campaigns, [accountId]: c});
 
   try {
@@ -10918,6 +10992,16 @@ chrome.alarms.onAlarm.addListener(async a => {
     return;
   }
 
+  if (a.name.startsWith('dispatch_guard_')) {
+    const accountId = a.name.replace('dispatch_guard_', '');
+    const campaigns = await readCampaigns();
+    const tabId = campaigns?.[accountId]?.active?.tabId;
+    if (tabId) {
+      locked(accountId, () => ensureActiveTabDispatched(accountId, tabId, { trigger: 'dispatch_guard' }));
+    }
+    return;
+  }
+
   if (a.name.startsWith('tick_')) {
     const accountId = a.name.replace('tick_', '');
     locked(accountId, () => tick(accountId));
@@ -10935,6 +11019,8 @@ chrome.alarms.onAlarm.addListener(async a => {
           if (await recoverStaleActiveCampaign(accountId, c.active.token)) {
             recoveredAny = true;
           }
+        } else if (c.active.tabId && !c.active.postClicked && (now - (c.active.since || 0)) > 15000) {
+          locked(accountId, () => ensureActiveTabDispatched(accountId, c.active.tabId, { trigger: 'queue_watchdog' })).catch(() => {});
         }
       }
     }
@@ -11039,8 +11125,8 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (change.status !== 'complete') return;
   readCampaigns().then(campaigns => {
     for (const [accountId, c] of Object.entries(campaigns)) {
-      if (c?.active?.tabId === id) {
-        locked(accountId, () => dispatch(accountId, id));
+      if (c?.state === 'running' && c?.active?.tabId === id) {
+        locked(accountId, () => ensureActiveTabDispatched(accountId, id, { trigger: 'onUpdated' }));
       }
     }
   });
@@ -14566,6 +14652,20 @@ function handleRuntimeMessage(m, sender, reply) {
       await advanceCampaign(accountId, { isSkipped: true });
       await chrome.alarms.create('queue', {periodInMinutes: 0.5});
       return {ok: true};
+    }
+
+    // ── JOB_POST_CLICKED: ghi nhận đã bấm nút Đăng để watchdog không nạp lại tránh đăng trùng ──
+    if (m.type === 'JOB_POST_CLICKED') {
+      const { accountId, token } = m;
+      return await locked(accountId || '__unknown__', async () => {
+        const campaigns = await readCampaigns();
+        const c = campaigns[accountId];
+        if (c && c.state === 'running' && c.active && (!token || c.active.token === token)) {
+          c.active.postClicked = true;
+          await saveCampaigns(campaigns);
+        }
+        return { ok: true };
+      });
     }
 
     // ── RESULT: result from content script ───────────────────────────────────

@@ -171,7 +171,7 @@ export async function supabaseRequest(endpoint, options = {}) {
       typeof data[0] === 'object'
     ) {
       const hasAccNuoiCol = Object.prototype.hasOwnProperty.call(data[0], 'acc_nuoi_count');
-      setAccNuoiSchemaSupport(hasAccNuoiCol).catch(() => {});
+      setAccNuoiSchemaSupport(hasAccNuoiCol).catch(() => { });
     }
 
     return data;
@@ -343,7 +343,7 @@ export async function supabaseLogin(username, password, machineId, options = {})
           body: JSON.stringify(loginPatch)
         });
         updatedMachine = currentMid;
-      } catch (_) {}
+      } catch (_) { }
     } else if (allowedMids.length > 0 && currentMid && !allowedMids.includes(currentMid)) {
       // Máy tính hiện tại KHÔNG nằm trong danh sách mã máy được cấp phép
       return {
@@ -365,7 +365,7 @@ export async function supabaseLogin(username, password, machineId, options = {})
       supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(canonicalUsername)}`, {
         method: 'PATCH',
         body: JSON.stringify(loginPatch)
-      }).catch(() => {});
+      }).catch(() => { });
     }
   } else {
     // Phiên điều khiển từ xa (iPhone / Mobile Web / Remote Controller): ghi nhận last_login, không ép mã máy
@@ -378,7 +378,7 @@ export async function supabaseLogin(username, password, machineId, options = {})
     supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(canonicalUsername)}`, {
       method: 'PATCH',
       body: JSON.stringify(loginPatch)
-    }).catch(() => {});
+    }).catch(() => { });
   }
 
   const role = normalizeSupabaseRole(user.role, user.note);
@@ -437,7 +437,7 @@ export async function supabaseCheckLicense(username, currentMachineId = null) {
     supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(canonicalUsername)}`, {
       method: 'PATCH',
       body: JSON.stringify(licensePatch)
-    }).catch(() => {});
+    }).catch(() => { });
 
     return {
       username: user.username,
@@ -490,14 +490,14 @@ export async function withTelemetryMutex(fn) {
   const runInQueue = () => {
     const prev = globalThis.__ntdTelemetryQueue || Promise.resolve();
     const next = prev.then(() => fn(), () => fn());
-    globalThis.__ntdTelemetryQueue = next.catch(() => {});
+    globalThis.__ntdTelemetryQueue = next.catch(() => { });
     return next;
   };
   try {
     if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
       return await navigator.locks.request('ntd_telemetry_ledger_lock_v1', () => runInQueue());
     }
-  } catch (_) {}
+  } catch (_) { }
   return await runInQueue();
 }
 
@@ -529,12 +529,12 @@ async function setAccNuoiSchemaSupport(supported) {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(ACC_NUOI_SCHEMA_CACHE_KEY, JSON.stringify(payload));
     }
-  } catch (_) {}
+  } catch (_) { }
   try {
     if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
       await chrome.storage.local.set({ [ACC_NUOI_SCHEMA_CACHE_KEY]: payload });
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 async function getAccNuoiSchemaSupport() {
@@ -552,7 +552,7 @@ async function getAccNuoiSchemaSupport() {
         return _ntdUsersSupportsAccNuoiCol;
       }
     }
-  } catch (_) {}
+  } catch (_) { }
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem(ACC_NUOI_SCHEMA_CACHE_KEY);
@@ -563,7 +563,7 @@ async function getAccNuoiSchemaSupport() {
         return _ntdUsersSupportsAccNuoiCol;
       }
     }
-  } catch (_) {}
+  } catch (_) { }
   return null;
 }
 
@@ -803,7 +803,7 @@ export async function supabaseListUsers() {
         }
       }
     }
-  } catch (_) {}
+  } catch (_) { }
 
   const result = (users || []).map(u => {
     const exp = new Date(u.expiry_date || u.expiry);
@@ -893,7 +893,7 @@ export async function supabaseListUsers() {
 
   // Tự động dọn sạch các số liệu ngày cũ trên Supabase trong nền
   if (staleUsernames.length > 0) {
-    autoResetStaleDailyStats(staleUsernames).catch(() => {});
+    autoResetStaleDailyStats(staleUsernames).catch(() => { });
   }
 
   // Tự động sửa lỗi sai lệch fb_count trên Supabase trong nền
@@ -907,7 +907,7 @@ export async function supabaseListUsers() {
           fanpage_count: h.fanpage_count
         })
       })
-    )).catch(() => {});
+    )).catch(() => { });
   }
 
   return result;
@@ -918,13 +918,13 @@ async function readTelemetryStorage(keys) {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       return await chrome.storage.local.get(keys);
     }
-  } catch (_) {}
+  } catch (_) { }
   const out = {};
   for (const k of (Array.isArray(keys) ? keys : [keys])) {
     try {
       const raw = typeof localStorage !== 'undefined' ? (localStorage.getItem(`ntd_store_${k}`) ?? localStorage.getItem(k)) : null;
       if (raw !== null && raw !== undefined) out[k] = JSON.parse(raw);
-    } catch (_) {}
+    } catch (_) { }
   }
   return out;
 }
@@ -935,10 +935,10 @@ async function writeTelemetryStorage(obj) {
       await chrome.storage.local.set(obj);
       return;
     }
-  } catch (_) {}
+  } catch (_) { }
   if (typeof localStorage !== 'undefined') {
     for (const [k, v] of Object.entries(obj)) {
-      try { localStorage.setItem(`ntd_store_${k}`, JSON.stringify(v)); } catch (_) {}
+      try { localStorage.setItem(`ntd_store_${k}`, JSON.stringify(v)); } catch (_) { }
     }
   }
 }
@@ -1119,7 +1119,7 @@ export async function supabaseAddUserDailyTelemetry(username, {
             `ntd_users?username=eq.${encodeURIComponent(u)}`,
             payload,
             { 'Prefer': 'return=minimal' }
-          ).catch(() => {});
+          ).catch(() => { });
         }
         return { ok: true, row, applied: { posts: 0, groupScans: 0, mapsScans: 0 } };
       }
@@ -1180,7 +1180,7 @@ export async function supabaseAddUserDailyTelemetry(username, {
       `ntd_users?username=eq.${encodeURIComponent(u)}`,
       fallbackPayload,
       { 'Prefer': 'return=minimal' }
-    ).catch(() => {});
+    ).catch(() => { });
     return { ok: true, applied: { posts: dPosts, groupScans: dGroups, mapsScans: dMaps } };
   } catch (err) {
     console.warn('Không thể gửi telemetry cộng dồn Supabase:', err.message);
@@ -1195,7 +1195,7 @@ async function getTelemetryDeviceKey() {
     const st = await readTelemetryStorage(['machineId', 'license']);
     const mid = (st?.machineId || st?.license?.machineId || (typeof localStorage !== 'undefined' ? localStorage.getItem('dg_machine_id') : '') || '').trim().toLowerCase();
     if (mid) return prefix + mid;
-  } catch (_) {}
+  } catch (_) { }
   return prefix + 'default';
 }
 
@@ -1329,7 +1329,7 @@ export async function syncLocalTelemetryToSupabase(username, { isWebExtensionBri
             item_count: Object.keys(telPayload.devices).length,
             updated_at: new Date().toISOString()
           }])
-        }).catch(() => {});
+        }).catch(() => { });
 
         const resolved = resolveDailyTelemetryTotals(telPayload, todayVn, {
           dailyPostStatsSum: dpsFloorPosts
@@ -1339,7 +1339,7 @@ export async function syncLocalTelemetryToSupabase(username, { isWebExtensionBri
           exactGroupScans: resolved.groupScans,
           exactMapsScans: resolved.mapsScans
         };
-      } catch (_) {}
+      } catch (_) { }
     }
 
     const statsArgs = {
@@ -1389,7 +1389,7 @@ export async function supabaseUpdateUserStats(username, stats = {}) {
         `ntd_users?username=eq.${encodeURIComponent(u)}`,
         payload,
         { 'Prefer': 'return=minimal' }
-      ).catch(() => {});
+      ).catch(() => { });
       return { ok: true };
     } catch (err) {
       console.warn('Không thể gửi telemetry Supabase:', err.message);
@@ -1418,7 +1418,7 @@ export async function supabaseUpdateUserStats(username, stats = {}) {
 export async function supabaseResetUserAccountCounts(username, fbCount = 0, fanpageCount = 0, clearWorkspace = false, extraStats = {}) {
   const u = (username || '').trim().toLowerCase();
   if (!u) throw new Error('Tài khoản không hợp lệ.');
-  
+
   const payload = {
     fb_count: Math.max(0, Number(fbCount) || 0),
     fanpage_count: Math.max(0, Number(fanpageCount) || 0)
@@ -1444,7 +1444,7 @@ export async function supabaseResetUserAccountCounts(username, fbCount = 0, fanp
     `ntd_users?username=eq.${encodeURIComponent(u)}`,
     payload,
     { 'Prefer': 'return=minimal' }
-  ).catch(() => {});
+  ).catch(() => { });
 
   if (clearWorkspace && payload.fb_count === 0 && payload.fanpage_count === 0) {
     // Dọn dẹp cả bản sao workspace trên đám mây để không bị kéo về lại
@@ -1456,7 +1456,7 @@ export async function supabaseResetUserAccountCounts(username, fbCount = 0, fanp
         item_count: 0,
         updated_at: new Date().toISOString()
       })
-    }).catch(() => {});
+    }).catch(() => { });
   }
 
   // Chỉ ghi adminOverride khi Admin thực sự điều chỉnh số liệu trong ngày, vẫn giữ lại devices & baseline để không khóa bài mới phát sinh sau đó
@@ -1504,8 +1504,8 @@ export async function supabaseResetUserAccountCounts(username, fbCount = 0, fanp
           item_count: Math.max(1, Object.keys(telPayload.devices || {}).length),
           updated_at: new Date().toISOString()
         }])
-      }).catch(() => {});
-    } catch (_) {}
+      }).catch(() => { });
+    } catch (_) { }
   }
 
   return { ok: true, fb_count: payload.fb_count, fanpage_count: payload.fanpage_count, acc_nuoi_count: payload.acc_nuoi_count || 0 };
@@ -1656,7 +1656,7 @@ export async function supabaseUpdateRole(username, newRole) {
         try {
           const rows = await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}&select=note`);
           existingNote = Array.isArray(rows) && rows[0] ? (rows[0].note || '') : '';
-        } catch (_) {}
+        } catch (_) { }
         await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
           method: 'PATCH',
           body: JSON.stringify({
@@ -1682,7 +1682,7 @@ export async function supabaseUpdateRole(username, newRole) {
       ROLE_NOTE_TAG_REGEX.lastIndex = 0;
       patchBody.note = stripRoleNoteTag(existingNote);
     }
-  } catch (_) {}
+  } catch (_) { }
 
   await supabaseRequest(`ntd_users?username=eq.${encodeURIComponent(u)}`, {
     method: 'PATCH',
@@ -1960,7 +1960,7 @@ export async function supabaseRenameUser(oldUsername, newUsername) {
         localStorage.setItem('license', JSON.stringify(lic));
       }
     }
-  } catch (_) {}
+  } catch (_) { }
 
   return { ok: true, oldUsername: oldU, newUsername: newU };
 }
@@ -2220,7 +2220,7 @@ export async function recordAccountDiffTombstones(prevAccounts, nextAccounts) {
         currentMap = { ...res[DELETED_ACCOUNTS_KEY] };
       }
     }
-  } catch (_) {}
+  } catch (_) { }
 
   const nextIds = new Set(nextList.map(a => a?.id).filter(Boolean));
   const nextMatchKeys = new Set();
@@ -2264,7 +2264,7 @@ export async function recordAccountDiffTombstones(prevAccounts, nextAccounts) {
 
   const normalized = mergeDeletedAccountsMap(currentMap, null, now);
   if (changed && chrome?.storage?.local?.set) {
-    await chrome.storage.local.set({ [DELETED_ACCOUNTS_KEY]: normalized }).catch(() => {});
+    await chrome.storage.local.set({ [DELETED_ACCOUNTS_KEY]: normalized }).catch(() => { });
   }
   return { deletedAccounts: normalized, changed };
 }
@@ -2333,7 +2333,7 @@ export async function resolveActiveSyncUsername(explicitUsername = '') {
       const stored = String(res?.license?.username || '').trim().toLowerCase();
       if (stored) return stored;
     }
-  } catch (_) {}
+  } catch (_) { }
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem('ntd_store_license');
@@ -2341,7 +2341,7 @@ export async function resolveActiveSyncUsername(explicitUsername = '') {
       const fromLs = String(parsed?.username || '').trim().toLowerCase();
       if (fromLs) return fromLs;
     }
-  } catch (_) {}
+  } catch (_) { }
   return '';
 }
 
@@ -2354,14 +2354,14 @@ export async function readCloudClearLedger() {
       const ledger = data?.[CLOUD_CLEAR_LEDGER_KEY];
       return (ledger && typeof ledger === 'object' && !Array.isArray(ledger)) ? { ...ledger } : {};
     }
-  } catch (_) {}
+  } catch (_) { }
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem(`ntd_store_${CLOUD_CLEAR_LEDGER_KEY}`);
       const parsed = raw ? JSON.parse(raw) : null;
       return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
     }
-  } catch (_) {}
+  } catch (_) { }
   return {};
 }
 
@@ -2372,12 +2372,12 @@ async function writeCloudClearLedger(ledger) {
       await chrome.storage.local.set({ [CLOUD_CLEAR_LEDGER_KEY]: safe });
       return;
     }
-  } catch (_) {}
+  } catch (_) { }
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(`ntd_store_${CLOUD_CLEAR_LEDGER_KEY}`, JSON.stringify(safe));
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function getLedgerSeq(ledger, scope) {
@@ -2798,13 +2798,13 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
 
   const keysToRead = changedKeys && Array.isArray(changedKeys) && changedKeys.length > 0
     ? Array.from(new Set([
-        ...changedKeys,
-        ...(changedKeys.includes('accounts') ? [DELETED_ACCOUNTS_KEY] : []),
-        ...(changedKeys.includes('groupCategories') || changedKeys.includes(DELETED_GROUP_CATEGORIES_KEY) ? ['groupCategories', DELETED_GROUP_CATEGORIES_KEY] : []),
-        ...(changedKeys.includes('accountGroupsList') || changedKeys.includes(DELETED_ACCOUNT_GROUPS_KEY) || changedKeys.includes(ACCOUNT_GROUPS_UPDATED_AT_KEY)
-          ? ['accountGroupsList', DELETED_ACCOUNT_GROUPS_KEY, ACCOUNT_GROUPS_UPDATED_AT_KEY]
-          : [])
-      ]))
+      ...changedKeys,
+      ...(changedKeys.includes('accounts') ? [DELETED_ACCOUNTS_KEY] : []),
+      ...(changedKeys.includes('groupCategories') || changedKeys.includes(DELETED_GROUP_CATEGORIES_KEY) ? ['groupCategories', DELETED_GROUP_CATEGORIES_KEY] : []),
+      ...(changedKeys.includes('accountGroupsList') || changedKeys.includes(DELETED_ACCOUNT_GROUPS_KEY) || changedKeys.includes(ACCOUNT_GROUPS_UPDATED_AT_KEY)
+        ? ['accountGroupsList', DELETED_ACCOUNT_GROUPS_KEY, ACCOUNT_GROUPS_UPDATED_AT_KEY]
+        : [])
+    ]))
     : [...SYNC_WORKSPACE_KEYS, 'rinMaps', 'rinFbGroup'];
 
   const local = await chrome.storage.local.get(keysToRead);
@@ -2863,7 +2863,7 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
       if (Object.keys(mergedTombstones).length > 0 || Object.keys(remoteTombstones || {}).length > 0) {
         wsMap.deletedAccounts = mergedTombstones;
         if (JSON.stringify(mergedTombstones) !== JSON.stringify(local[DELETED_ACCOUNTS_KEY] || {})) {
-          await chrome.storage.local.set({ [DELETED_ACCOUNTS_KEY]: mergedTombstones }).catch(() => {});
+          await chrome.storage.local.set({ [DELETED_ACCOUNTS_KEY]: mergedTombstones }).catch(() => { });
         }
       }
 
@@ -2872,7 +2872,7 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
       );
       if (filteredLocalAccs.length !== wsMap.accounts.length || JSON.stringify(filteredLocalAccs) !== JSON.stringify(wsMap.accounts)) {
         wsMap.accounts = filteredLocalAccs;
-        await chrome.storage.local.set({ accounts: filteredLocalAccs }).catch(() => {});
+        await chrome.storage.local.set({ accounts: filteredLocalAccs }).catch(() => { });
       }
 
       if (!options?.allowReduce) {
@@ -2883,10 +2883,10 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
             mergedTombstones
           );
           wsMap.accounts = mergedAccs;
-          await chrome.storage.local.set({ accounts: mergedAccs }).catch(() => {});
+          await chrome.storage.local.set({ accounts: mergedAccs }).catch(() => { });
         }
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   // BẢO VỆ TOMBSTONE DANH MỤC NHÓM ĐA THIẾT BỊ (gộp tombstone Cloud trước khi đẩy để máy B không xóa mất tombstone máy A)
@@ -2907,13 +2907,13 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
       if (Object.keys(mergedDeletedCats).length > 0 || Object.keys(remoteDeletedCats).length > 0) {
         wsMap[DELETED_GROUP_CATEGORIES_KEY] = mergedDeletedCats;
         if (JSON.stringify(mergedDeletedCats) !== JSON.stringify(local[DELETED_GROUP_CATEGORIES_KEY] || {})) {
-          await chrome.storage.local.set({ [DELETED_GROUP_CATEGORIES_KEY]: mergedDeletedCats }).catch(() => {});
+          await chrome.storage.local.set({ [DELETED_GROUP_CATEGORIES_KEY]: mergedDeletedCats }).catch(() => { });
         }
       }
       if (Array.isArray(wsMap.groupCategories)) {
         wsMap.groupCategories = mergeGroupCategoryLists(wsMap.groupCategories, [], mergedDeletedCats, false);
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   // BẢO VỆ TOMBSTONE & TẠO LẠI NHÓM TÀI KHOẢN ĐA THIẾT BỊ
@@ -2942,20 +2942,20 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
       if (Object.keys(mergedUpdatedGrps).length > 0 || Object.keys(remoteUpdatedGrps).length > 0) {
         wsMap[ACCOUNT_GROUPS_UPDATED_AT_KEY] = mergedUpdatedGrps;
         if (JSON.stringify(mergedUpdatedGrps) !== JSON.stringify(local[ACCOUNT_GROUPS_UPDATED_AT_KEY] || {})) {
-          await chrome.storage.local.set({ [ACCOUNT_GROUPS_UPDATED_AT_KEY]: mergedUpdatedGrps }).catch(() => {});
+          await chrome.storage.local.set({ [ACCOUNT_GROUPS_UPDATED_AT_KEY]: mergedUpdatedGrps }).catch(() => { });
         }
       }
       if (Object.keys(mergedDeletedGrps).length > 0 || Object.keys(remoteDeletedGrps).length > 0) {
         wsMap[DELETED_ACCOUNT_GROUPS_KEY] = mergedDeletedGrps;
         if (JSON.stringify(mergedDeletedGrps) !== JSON.stringify(local[DELETED_ACCOUNT_GROUPS_KEY] || {})) {
-          await chrome.storage.local.set({ [DELETED_ACCOUNT_GROUPS_KEY]: mergedDeletedGrps }).catch(() => {});
+          await chrome.storage.local.set({ [DELETED_ACCOUNT_GROUPS_KEY]: mergedDeletedGrps }).catch(() => { });
         }
       }
       if (Array.isArray(wsMap.accountGroupsList)) {
         const activeAccs = Array.isArray(wsMap.accounts) ? wsMap.accounts : (Array.isArray(local.accounts) ? local.accounts : []);
         wsMap.accountGroupsList = mergeAccountGroupsLists(wsMap.accountGroupsList, [], mergedDeletedGrps, activeAccs, mergedUpdatedGrps);
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   let totalRecords = 0;
@@ -2995,7 +2995,7 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
             `ntd_users?username=eq.${encodeURIComponent(u)}`,
             patchBody,
             { 'Prefer': 'return=minimal' }
-          ).catch(() => {});
+          ).catch(() => { });
         }
       }
     }
@@ -3009,7 +3009,7 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
       totalRecords += r.count || 0;
       const afterLedger = await readCloudClearLedger();
       if (didScopeClearAdvance(startLedger, afterLedger, 'maps')) {
-        await deleteScopeFromSupabase(u, 'maps').catch(() => {});
+        await deleteScopeFromSupabase(u, 'maps').catch(() => { });
       }
     }
   }
@@ -3022,7 +3022,7 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
       totalRecords += r.count || 0;
       const afterLedger = await readCloudClearLedger();
       if (didScopeClearAdvance(startLedger, afterLedger, 'fb_group')) {
-        await deleteScopeFromSupabase(u, 'fb_group').catch(() => {});
+        await deleteScopeFromSupabase(u, 'fb_group').catch(() => { });
       }
     }
   }
@@ -3036,7 +3036,7 @@ export async function pushLocalChangesToSupabase(username, changedKeys = null, o
       totalRecords += r.count || 0;
       const afterLedger = await readCloudClearLedger();
       if (didScopeClearAdvance(startLedger, afterLedger, 'scanned_groups')) {
-        await deleteScopeFromSupabase(u, 'scanned_groups').catch(() => {});
+        await deleteScopeFromSupabase(u, 'scanned_groups').catch(() => { });
       }
     }
   }
@@ -3710,8 +3710,8 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
   const remoteFbNotifsRaw = wsMap.get('fbNotifications');
   const taggedRemoteFbNotifs = Array.isArray(remoteFbNotifsRaw)
     ? remoteFbNotifsRaw
-        .filter(x => x && typeof x === 'object')
-        .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || u }))
+      .filter(x => x && typeof x === 'object')
+      .map(x => ({ ...x, ownerUsername: normalizeNotificationOwner(x.ownerUsername) || u }))
     : [];
 
   const { merged: mergedNotifsRaw } = mergeFacebookNotifications(scopedLocalFbNotifs, taggedRemoteFbNotifs);
@@ -3730,7 +3730,7 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
       toSet.fbNotificationsOwner = u;
     }
     if (expiredNotifCount > 0) {
-      supabaseUpsertWorkspaceKeys(u, { fbNotifications: cleanedNotifs }).catch(() => {});
+      supabaseUpsertWorkspaceKeys(u, { fbNotifications: cleanedNotifs }).catch(() => { });
     }
   }
 
@@ -3853,7 +3853,7 @@ export async function hydrateLocalFromSupabase(username, options = {}) {
   // Bảo vệ telemetry: neo sổ cái cục bộ theo dữ liệu TRƯỚC KHI gộp từ Cloud để không đếm trùng số liệu từ máy khác kéo về
   const todayVn = getVietnamDateStr();
   if ((!local[TELEMETRY_LEDGER_KEY] || local[TELEMETRY_LEDGER_KEY].date !== todayVn) &&
-      (toSet.dailyPostStats !== undefined || toSet.rinMaps !== undefined || toSet.rinFbGroup !== undefined)) {
+    (toSet.dailyPostStats !== undefined || toSet.rinMaps !== undefined || toSet.rinFbGroup !== undefined)) {
     const prePosts = sumTodayPostsFromMap(local.dailyPostStats, todayVn);
     const ds = local.dailyScanStats;
     const preGroups = Math.max(
@@ -3934,7 +3934,7 @@ export async function fetchSharedContentLibrary(options = {}) {
       if (resLocal[META_KEY] && typeof resLocal[META_KEY] === 'object') {
         localMeta = resLocal[META_KEY];
       }
-    } catch (_) {}
+    } catch (_) { }
 
     // 1. Kiểm tra metadata nhẹ (updated_at, item_count) trước để tránh kéo payload ~3MB lặp lại
     try {
@@ -4250,20 +4250,20 @@ export async function supabaseDeleteContactRecord({ contactKey, deletedBy, phone
   });
 
   // Dọn khóa nhận data cũ nếu có
-  await supabaseReleaseContactClaim(contactKey).catch(() => {});
+  await supabaseReleaseContactClaim(contactKey).catch(() => { });
   const editKey = buildContactEditDataKey(contactKey);
   if (editKey) {
     await supabaseRequest(
       `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_EDIT_OWNER)}&data_key=eq.${encodeURIComponent(editKey)}`,
       { method: 'DELETE' }
-    ).catch(() => {});
+    ).catch(() => { });
   }
   const shareKey = buildContactShareDataKey(contactKey);
   if (shareKey) {
     await supabaseRequest(
       `ntd_workspaces?owner_username=eq.${encodeURIComponent(CONTACT_SHARE_OWNER)}&data_key=eq.${encodeURIComponent(shareKey)}`,
       { method: 'DELETE' }
-    ).catch(() => {});
+    ).catch(() => { });
   }
   return { ok: true, deleted: payload };
 }

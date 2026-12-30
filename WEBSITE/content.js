@@ -1382,7 +1382,9 @@
 
   // Chờ tìm ô tạo bài và tự động kiểm tra tính hợp lệ của nhóm
   let opener = null;
-  const openerTimeout = Date.now() + 35000;
+  let bgWakeScrollTried = false;
+  const openerStartTs = Date.now();
+  const openerTimeout = openerStartTs + 35000;
   while (Date.now() < openerTimeout) {
    // Nếu Facebook bị chuyển hướng sang feed/discover/joins/home ngoài ý muốn, yêu cầu worker điều hướng lại về URL nhóm
    const waitPath = String(location.pathname || '').toLowerCase();
@@ -1394,6 +1396,16 @@
 
    opener = findOpener();
    if (opener) break;
+
+   // Kích hoạt lại layout/hydration nếu tab chạy nền chưa render khung soạn bài sau 6 giây
+   if (!bgWakeScrollTried && (Date.now() - openerStartTs) > 6000 && typeof globalThis.scrollBy === 'function') {
+    bgWakeScrollTried = true;
+    try {
+     globalThis.scrollBy(0, 140);
+     await delay(220);
+     if (typeof globalThis.scrollTo === 'function') globalThis.scrollTo({ top: 0, behavior: 'instant' });
+    } catch (_) {}
+   }
 
    const spamBeforeOpener = detectFacebookSpamRateLimit(null);
    if (spamBeforeOpener.isBlocked) {
@@ -2388,6 +2400,11 @@
 
   await check(job);
   clicked = true;
+  chrome.runtime.sendMessage({
+   type: 'JOB_POST_CLICKED',
+   token: job.token,
+   accountId: job.accountId
+  }).catch(() => {});
   try {
    post.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
    post.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
@@ -2630,6 +2647,10 @@
  }
 
   chrome.runtime.onMessage.addListener((m, s, r) => {
+    if (m?.type === 'PING_JOB') {
+      r({ ok: true, alive: true, running: Boolean(m.token && seenJobs.has(m.token)) });
+      return;
+    }
     if (m.type !== 'RUN') return;
     if (!m.job?.token) { r({ error: 'Missing job token' }); return; }
     if (seenJobs.has(m.job.token)) { r({ ignored: true }); return; }
