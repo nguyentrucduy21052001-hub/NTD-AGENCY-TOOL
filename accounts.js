@@ -1,5 +1,5 @@
 // accounts.js – Quản lý nhiều tài khoản Facebook
-import { enforceLicenseGate } from './license.js?v=20261223_1100';
+import { enforceLicenseGate } from './license.js?v=20261230_0910';
 await enforceLicenseGate();
 import { initSyncModal, exportJsonBackup, parseJsonFile, applyRestoredData } from './sync_helper.js';
 import {
@@ -28,7 +28,7 @@ import {
   snapshotOpenEditBox,
   restoreOpenEditBox
 } from './core.js';
-import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones, deduplicateAccountList } from './supabase.js?v=20261226_1415';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones, deduplicateAccountList } from './supabase.js?v=20261230_0910';
 
 const $ = id => document.getElementById(id);
 
@@ -2754,7 +2754,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     let username = '';
     try {
-      const { checkCurrentLicense } = await import('./license.js?v=20261223_1100');
+      const { checkCurrentLicense } = await import('./license.js?v=20261230_0910');
       const lic = await checkCurrentLicense(false);
       username = (lic?.username || '').trim().toLowerCase();
     } catch (_) {}
@@ -2766,7 +2766,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261226_1415');
+    const sb = await import('./supabase.js?v=20261230_0910');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts, accountGroupsList, deletedAccountGroups, accountGroupsUpdatedAt } = await chrome.storage.local.get(['deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
       const keysToSync = ['accounts', 'deletedAccounts'];
@@ -2919,7 +2919,7 @@ chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
       }).catch(() => {});
     }
     const extUpdated = await syncExtensionRateLimitIntoLocal();
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261226_1415');
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261230_0910');
     const username = await getActiveSyncUsername();
     let cloudChanged = false;
     if (username) {
@@ -2948,7 +2948,7 @@ if (forceSyncBtn) {
       // 2. Kéo và gộp tài khoản từ Supabase Cloud về máy (force: true)
       let cloudRes = null;
       try {
-        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261226_1415');
+        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261230_0910');
         const username = await getActiveSyncUsername();
         if (username) {
           cloudRes = await hydrateLocalFromSupabase(username, { force: true });

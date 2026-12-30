@@ -3,7 +3,7 @@
  * Tổng hợp tin nhắn Messenger & bình luận bài viết theo từng nick Facebook,
  * đồng bộ Zalo Bot và mở đúng phiên nick để trả lời chỉ bằng 1 bấm.
  */
-import { enforceLicenseGate } from './license.js?v=20261223_1100';
+import { enforceLicenseGate } from './license.js?v=20261230_0910';
 const activeLicenseInfo = await enforceLicenseGate();
 
 import {
@@ -151,7 +151,7 @@ async function persistOwnNotifications(nextOwnList) {
     }).catch(() => {});
   }
   try {
-    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261226_1415');
+    const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261230_0910');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       await pushLocalChangesToSupabase(username, ['fbNotifications'], { allowReduce: true, fbNotifications: cleanOwn }).catch(() => {});
@@ -160,7 +160,7 @@ async function persistOwnNotifications(nextOwnList) {
 }
 
 async function applyOwnerUpdatesMap(ownerUpdates) {
-  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261226_1415');
+  const { supabasePushUserNotifications } = await import('./supabase.js?v=20261230_0910');
   const tasks = [];
   for (const [owner, nextList] of ownerUpdates.entries()) {
     const normOwner = normalizeNotificationOwner(owner);
@@ -791,7 +791,7 @@ async function loadStateAndRender() {
           }
         }
         if (Array.isArray(extState.accounts) && extState.accounts.length > 0) {
-          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261226_1415');
+          const { mergeAccountLists, applyAccountDeletionTombstones } = await import('./supabase.js?v=20261230_0910');
           const { deletedAccounts = {} } = await chrome.storage.local.get('deletedAccounts').catch(() => ({}));
           const mergedAccs = applyAccountDeletionTombstones(
             mergeAccountLists(accounts, extState.accounts, false),
@@ -815,7 +815,7 @@ async function loadStateAndRender() {
       getActiveSyncUsername,
       hydrateLocalFromSupabase,
       supabaseFetchAllUserNotifications
-    } = await import('./supabase.js?v=20261226_1415');
+    } = await import('./supabase.js?v=20261230_0910');
     const username = viewerActor.username || (await getActiveSyncUsername());
     if (username) {
       const hRes = await hydrateLocalFromSupabase(username, { force: false });

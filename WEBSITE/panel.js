@@ -1,5 +1,5 @@
 import {validate, groups, spinText, getTodayDateStr, findBannedWords, highlightBannedWordsHtml, removeBannedWords, getGroupKey, getAllPostedGroupKeys, getAccountDailyLimit, normalizeAccountDailyLimits, FACEBOOK_RATE_LIMIT_NOTE_RE, RELOGIN_ACCOUNT_GROUP, isAuthExpiredFailureNote, isAccountReloginRequired, normalizeAutoJoinGroupRate, mergeIsolatedAccountsFromSource} from './core.js';
-import {validateKey, getMachineId, checkCurrentLicense, enforceLicenseGate} from './license.js?v=20261223_1100';
+import {validateKey, getMachineId, checkCurrentLicense, enforceLicenseGate} from './license.js?v=20261230_0910';
 import {initSyncModal, parseJsonFile, applyRestoredData, exportJsonBackup} from './sync_helper.js';
 import {
   parseTimeSlotsInput,
@@ -15,7 +15,7 @@ import {
   resolvePicturesIntoPayload,
   pruneUnreferencedScheduledPictures
 } from './post_schedule_helper.js?v=20261112_1000';
-import { pushLocalChangesToSupabase, supabaseClearReportScope } from './supabase.js?v=20261226_1415';
+import { pushLocalChangesToSupabase, supabaseClearReportScope } from './supabase.js?v=20261230_0910';
 import { remoteController } from './remote_controller.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -3659,7 +3659,7 @@ async function _renderImpl() {
               await safeStorageSet({ accountGroupsList: cleanGrps });
             }
             try {
-              const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261226_1415');
+              const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261230_0910');
               const username = await getActiveSyncUsername();
               if (username) {
                 await pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], { allowReduce: false, accounts: mergedWebAccs, accountGroupsList: cleanGrps });
@@ -3797,7 +3797,7 @@ async function _renderImpl() {
       } catch (_) {}
     }
     try {
-      const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261226_1415');
+      const { getActiveSyncUsername, pushLocalChangesToSupabase } = await import('./supabase.js?v=20261230_0910');
       const username = await getActiveSyncUsername();
       if (username) {
         await pushLocalChangesToSupabase(username, ['accounts', 'accountGroupsList'], { allowReduce: false, accounts: accs, accountGroupsList: cleanGrps });
@@ -5455,7 +5455,7 @@ chrome.runtime?.onMessage?.addListener(async (msg) => {
     let finalAccounts = null;
     let finalGroups = null;
     try {
-      const sb = await import('./supabase.js?v=20261226_1415');
+      const sb = await import('./supabase.js?v=20261230_0910');
       const localSnap = await chrome.storage.local.get(['accounts', 'deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
       if (Array.isArray(msg.accounts)) {
         const localAccs = Array.isArray(localSnap.accounts) ? localSnap.accounts : [];

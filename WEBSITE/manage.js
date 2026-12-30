@@ -3,7 +3,7 @@
  * Quản lý tài khoản, phân quyền Admin/Member và cấu hình cơ sở dữ liệu Supabase.
  */
 
-import { checkCurrentLicense, enforceLicenseGate, getGoogleScriptUrl, setGoogleScriptUrl } from './license.js?v=20261223_1100';
+import { checkCurrentLicense, enforceLicenseGate, getGoogleScriptUrl, setGoogleScriptUrl } from './license.js?v=20261230_0910';
 import {
   getSupabaseConfig,
   setSupabaseConfig,
@@ -29,7 +29,7 @@ import {
   pushLocalChangesToSupabase,
   hydrateLocalFromSupabase,
   SUPABASE_SETUP_SQL
-} from './supabase.js?v=20261226_1415';
+} from './supabase.js?v=20261230_0910';
 
 const $ = id => document.getElementById(id);
 const DEFAULT_PASS = 'DuyAdmin@2025';

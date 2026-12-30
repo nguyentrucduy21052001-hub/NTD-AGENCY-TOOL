@@ -1203,3 +1203,29 @@ test('mergeAccountLists & mergeIsolatedAccountsFromSource never revert manually 
   assert.equal(isoRes.changed, false);
   assert.equal(isoRes.accounts[0].accountGroup, 'Nhóm Mới');
 });
+
+test('supabaseLogin flags wrongPassword & userFound so license.js never falls back to Google Sheets "account does not exist"', async () => {
+  const { supabaseLogin } = await import('../supabase.js');
+  store = {
+    ntd_supabase_url: 'https://example.supabase.co',
+    ntd_supabase_key: 'sb_publishable_r6WLubmJTN-dRmSvAMQZ3Q_RW02M_WE'
+  };
+  mockHandler = async (url) => {
+    if (String(url).includes('ntd_users')) {
+      return new Response(JSON.stringify([{
+        username: 'dng_tulva4',
+        password: 'RealPassword1',
+        role: 'admin',
+        status: 'active',
+        expiry_date: '2027-02-08',
+        machine_id: 'mid1'
+      }]), { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+  const badPw = await supabaseLogin('dng_tulva4', 'WrongPass', 'mid1');
+  assert.equal(badPw.ok, false);
+  assert.equal(badPw.wrongPassword, true);
+  assert.equal(badPw.userFound, true);
+  assert.match(badPw.error, /Mật khẩu không chính xác/i);
+});

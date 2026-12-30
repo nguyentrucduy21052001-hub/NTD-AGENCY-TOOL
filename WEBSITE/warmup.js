@@ -1,6 +1,6 @@
 // warmup.js – Quản lý giao diện và điều phối tiến trình nuôi tài khoản Facebook
 import { getTodayDateStr, mergeIsolatedAccountsFromSource } from './core.js';
-import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261223_1100';
+import { checkCurrentLicense, enforceLicenseGate } from './license.js?v=20261230_0910';
 await enforceLicenseGate();
 import { remoteController } from './remote_controller.js';
 import {
@@ -11,7 +11,7 @@ import {
   supabaseUpsertWorkspaceKeys,
   supabaseFetchWorkspace,
   DEFAULT_SHARED_CONTENT_LIBRARY
-} from './supabase.js?v=20261226_1415';
+} from './supabase.js?v=20261230_0910';
 
 const $ = id => document.getElementById(id);
 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -3560,7 +3560,7 @@ chrome.runtime.onMessage.addListener(async m => {
 
   if (m.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED' || m.type === 'ACCOUNT_RELOGIN_REQUIRED') {
     try {
-      const sb = await import('./supabase.js?v=20261226_1415');
+      const sb = await import('./supabase.js?v=20261230_0910');
       const localSnap = await chrome.storage.local.get(['accounts', 'deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
       let finalAccounts = Array.isArray(localSnap.accounts) ? localSnap.accounts : [];
       if (Array.isArray(m.accounts)) {

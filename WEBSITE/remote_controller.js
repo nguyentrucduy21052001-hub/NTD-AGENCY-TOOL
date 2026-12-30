@@ -18,7 +18,7 @@ import {
   supabaseGetTaskLogs,
   supabaseUpdateDevice,
   isSupabaseConfigured
-} from './supabase.js?v=20261226_1415';
+} from './supabase.js?v=20261230_0910';
 
 class RemoteController {
   constructor() {

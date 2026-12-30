@@ -1,5 +1,5 @@
 // sync_helper.js – Hệ thống đồng bộ 1-chạm & Cập nhật dữ liệu trực tiếp cho NTD Agency
-import { SECRET } from './license.js?v=20261223_1100';
+import { SECRET } from './license.js?v=20261230_0910';
 
 // ── Base64 & Binary Helpers (An toàn cho dữ liệu lớn) ──────────────────────────
 export function uint8ArrayToBase64(bytes) {
@@ -167,7 +167,7 @@ export async function applyRestoredData(data) {
   // Tự động đẩy ngay lên Supabase nếu có tài khoản hoặc danh mục vừa được khôi phục
   if ((toSet.accounts && Array.isArray(toSet.accounts) && toSet.accounts.length > 0) || (toSet.groupCategories && toSet.groupCategories.length > 0)) {
     try {
-      const { resolveActiveSyncUsername, pushLocalChangesToSupabase, supabaseUpdateUserStats } = await import('./supabase.js?v=20261226_1415');
+      const { resolveActiveSyncUsername, pushLocalChangesToSupabase, supabaseUpdateUserStats } = await import('./supabase.js?v=20261230_0910');
       const u = await resolveActiveSyncUsername();
       if (u) {
         const pushKeys = [];

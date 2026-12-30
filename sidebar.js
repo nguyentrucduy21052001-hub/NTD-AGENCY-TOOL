@@ -6,7 +6,7 @@
  * 3. Quản lý Fanpage (fanpages.html)
  * 4. Quản lý danh sách nhóm (groups.html)
  */
-import { logoutAccount, checkCurrentLicense } from './license.js?v=20261223_1100';
+import { logoutAccount, checkCurrentLicense } from './license.js?v=20261230_0910';
 import { applyTheme, mountThemeToggle, getCurrentTheme } from './theme_toggle.js';
 import { initSyncModal } from './sync_helper.js';
 import { filterNotificationsByViewerAccess, normalizeNotificationOwner, isNotificationRelevantToOwnPosts, isNotificationWithinLast24Hours } from './fb_notifications_helper.js?v=20261223_1100';
@@ -1177,7 +1177,7 @@ if (!activeLicense) {
 
       // 2. Đồng bộ an toàn theo cơ chế sổ cái cộng dồn CAS trên Supabase
       try {
-        const sb = await import('./supabase.js?v=20261226_1415');
+        const sb = await import('./supabase.js?v=20261230_0910');
         if (typeof sb.syncLocalTelemetryToSupabase === 'function') {
           await sb.syncLocalTelemetryToSupabase(username, {
             isWebExtensionBridged: extBridged,
@@ -1214,7 +1214,7 @@ if (!activeLicense) {
     _pendingCloudSyncKeys.clear();
     _pendingAllowReduceAccounts = false;
     try {
-      const sb = await import('./supabase.js?v=20261226_1415');
+      const sb = await import('./supabase.js?v=20261230_0910');
       if (typeof sb.pushLocalChangesToSupabase === 'function') {
         await sb.pushLocalChangesToSupabase(username, keys, { allowReduce });
       }
@@ -1236,7 +1236,7 @@ if (!activeLicense) {
     } catch (_) { }
 
     try {
-      const sb = await import('./supabase.js?v=20261226_1415');
+      const sb = await import('./supabase.js?v=20261230_0910');
       if (typeof sb.hydrateLocalFromSupabase !== 'function') return;
 
       _applyingRemoteSupabaseSync = true;

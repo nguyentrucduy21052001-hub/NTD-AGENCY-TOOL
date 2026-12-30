@@ -1,6 +1,6 @@
 // ─── license.js - NTD Agency Account & License Management ────────────────────
 // Quản lý xác thực tài khoản (Username + Password) và thời hạn bản quyền qua Supabase & Google Sheets
-import { isSupabaseConfigured, supabaseLogin, supabaseCheckLicense } from './supabase.js?v=20261226_1415';
+import { isSupabaseConfigured, supabaseLogin, supabaseCheckLicense } from './supabase.js?v=20261230_0910';
 import { normalizeUserRole, canRoleAccessPage, resolveActivePageKey } from './workspace_nav.js?v=20261221_1135';
 
 // SECRET giữ nguyên để tương thích giải mã sync_helper.js
@@ -247,6 +247,7 @@ export async function loginWithAccount(username, password, options = {}) {
   const isRemote = Boolean(options.isRemoteController || options.skipMachineLock || isMobile);
 
   // 1. Thử đăng nhập qua cơ sở dữ liệu Supabase trước (nếu đã cấu hình)
+  let supabaseFallbackErr = null;
   if (await isSupabaseConfigured()) {
     try {
       const sbRes = await supabaseLogin(u, p, machineId, { isRemoteController: isRemote });
@@ -272,11 +273,12 @@ export async function loginWithAccount(username, password, options = {}) {
           }
         } catch (_) {}
         return { ok: true, data: licenseData };
-      } else if (sbRes.locked || sbRes.expired || sbRes.lockedToOtherMachine) {
+      } else if (sbRes.locked || sbRes.expired || sbRes.lockedToOtherMachine || sbRes.wrongPassword || sbRes.userFound) {
         return sbRes;
       }
     } catch (sbErr) {
-      console.warn('Đăng nhập Supabase không khớp, chuyển kiểm tra Google Sheets:', sbErr.message);
+      supabaseFallbackErr = sbErr;
+      console.warn('Đăng nhập Supabase gặp lỗi kết nối, chuyển kiểm tra Google Sheets:', sbErr.message);
     }
   }
 
@@ -314,6 +316,12 @@ export async function loginWithAccount(username, password, options = {}) {
 
     const data = await res.json();
     if (!data || !data.ok) {
+      if (supabaseFallbackErr && /không tồn tại/i.test(String(data?.error || ''))) {
+        return {
+          ok: false,
+          error: `Không thể kết nối tới máy chủ xác thực chính (Supabase: ${supabaseFallbackErr.message || 'Lỗi mạng/Proxy'}). Hãy kiểm tra mạng Internet hoặc tắt Proxy đang lỗi trên Chrome rồi thử đăng nhập lại.`
+        };
+      }
       return {
         ok: false,
         error: data?.error || 'Đăng nhập không thành công. Vui lòng kiểm tra lại.',

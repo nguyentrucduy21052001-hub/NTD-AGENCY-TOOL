@@ -1,8 +1,8 @@
 // groups.js – Quản lý kho nhóm và phân loại danh mục nhóm
-import { enforceLicenseGate } from './license.js?v=20261223_1100';
+import { enforceLicenseGate } from './license.js?v=20261230_0910';
 import { remoteController } from './remote_controller.js';
 import { getGroupKey, getAllPostedGroupKeys } from './core.js';
-import { supabaseClearReportScope, pushLocalChangesToSupabase, resolveActiveSyncUsername } from './supabase.js?v=20261226_1415';
+import { supabaseClearReportScope, pushLocalChangesToSupabase, resolveActiveSyncUsername } from './supabase.js?v=20261230_0910';
 import {
   extractCanonicalGroupKey,
   normalizeGroupName,

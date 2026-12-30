@@ -2,11 +2,11 @@
  * NTD Agency - Google Maps Scraper Controller (maps.js)
  * Điều khiển toàn bộ quy trình quét số, hiển thị tiến trình, quản lý dữ liệu và thông báo Zalo.
  */
-import { enforceLicenseGate } from './license.js?v=20261223_1100';
+import { enforceLicenseGate } from './license.js?v=20261230_0910';
 await enforceLicenseGate();
 
 import { remoteController } from './remote_controller.js';
-import { supabaseClearReportScope, recordLocalTelemetryIncrement, getVietnamDateStr } from './supabase.js?v=20261226_1415';
+import { supabaseClearReportScope, recordLocalTelemetryIncrement, getVietnamDateStr } from './supabase.js?v=20261230_0910';
 
 const savedLicense = (await chrome.storage.local.get('license'))?.license;
 if (savedLicense?.username) {

@@ -3,7 +3,7 @@
  * Quản lý các danh mục cài đặt tối giản (Accordion), chạy nền, Zalo Bot,
  * an toàn đăng bài và sao lưu / khôi phục dữ liệu toàn hệ thống.
  */
-import { enforceLicenseGate } from './license.js?v=20261223_1100';
+import { enforceLicenseGate } from './license.js?v=20261230_0910';
 await enforceLicenseGate();
 
 import {
@@ -404,7 +404,7 @@ function initBackupAndRestore() {
       }
 
       try {
-        const sb = await import('./supabase.js?v=20261226_1415');
+        const sb = await import('./supabase.js?v=20261230_0910');
         const u = await sb.resolveActiveSyncUsername?.();
         if (u && typeof sb.pushLocalChangesToSupabase === 'function') {
           const syncKeys = [];

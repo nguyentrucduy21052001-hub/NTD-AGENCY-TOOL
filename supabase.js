@@ -297,7 +297,12 @@ export async function supabaseLogin(username, password, machineId, options = {})
 
   // Kiểm tra mật khẩu
   if (user.password !== p) {
-    return { ok: false, error: 'Mật khẩu không chính xác.' };
+    return {
+      ok: false,
+      wrongPassword: true,
+      userFound: true,
+      error: 'Mật khẩu không chính xác. Vui lòng bấm "Ẩn/Hiện" để kiểm tra lại (lưu ý chữ hoa/thường và dấu cách).'
+    };
   }
 
   // Kiểm tra trạng thái khóa

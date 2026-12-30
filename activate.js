@@ -7,7 +7,7 @@ import {
   setGoogleScriptUrl,
   setCustomMachineId,
   resetMachineIdForAccount
-} from './license.js?v=20261223_1100';
+} from './license.js?v=20261230_0910';
 import { initSyncModal } from './sync_helper.js';
 import { mountThemeToggle } from './theme_toggle.js';
 
