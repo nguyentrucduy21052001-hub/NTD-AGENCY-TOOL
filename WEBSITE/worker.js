@@ -13331,7 +13331,7 @@ function handleRuntimeMessage(m, sender, reply) {
           const parentAcc = (acc?.type === 'fanpage' && acc.parentAccountId)
             ? accounts.find(a => a.id === acc.parentAccountId)
             : null;
-          const proxyToUse = acc.proxy || parentAcc?.proxy || null;
+          const proxyToUse = m.bypassProxy ? null : (acc.proxy || parentAcc?.proxy || null);
           await ensureAccountProxyReady(proxyToUse, acc.name);
 
           const rawCookies = (acc.cookies && acc.cookies.trim()) ? acc.cookies : '';
@@ -13360,6 +13360,7 @@ function handleRuntimeMessage(m, sender, reply) {
               email: acc.email || acc.fbId,
               password: acc.password,
               twoFactor: acc.twoFactor || null,
+              proxy: m.bypassProxy ? '' : proxyToUse,
               existingAccountId: acc.id,
               accountName: acc.name,
               targetTabId: reuseTabId,
@@ -13534,6 +13535,7 @@ function handleRuntimeMessage(m, sender, reply) {
                   email: acc.email || acc.fbId,
                   password: acc.password,
                   twoFactor: acc.twoFactor || null,
+                  proxy: m.bypassProxy ? '' : proxyToUse,
                   existingAccountId: acc.id,
                   accountName: acc.name,
                   targetTabId: mainTab.id,
@@ -13862,7 +13864,7 @@ function handleRuntimeMessage(m, sender, reply) {
       const parentAcc = (acc?.type === 'fanpage' && acc.parentAccountId)
         ? accounts.find(a => a.id === acc.parentAccountId)
         : null;
-      const proxyToUse = acc?.proxy || parentAcc?.proxy || null;
+      const proxyToUse = m.bypassProxy ? null : (acc?.proxy || parentAcc?.proxy || null);
       await ensureAccountProxyReady(proxyToUse, acc?.name || '');
       const res = await activateAccountSessionDirectly(m.accountId, m.openFacebookTab);
       const pageId = (acc?.type === 'fanpage') ? String(acc.pageId || acc.fbId || '') : null;

@@ -71,13 +71,16 @@ function checkAndReleaseRateLimitAccounts(accounts) {
         changed = true;
         const previousGrp = acc.previousAccountGroup || '';
         const oldGroup = acc.accountGroup;
+        const releaseGroupTs = (oldGroup === 'Acc nuôi')
+          ? Math.max(Number(acc.accountGroupUpdatedAt) || 0, Number(acc.rateLimitRestrictedAt) || 0)
+          : (Number(acc.accountGroupUpdatedAt) || 0);
 
         const restoredAcc = {
           ...acc,
           rateLimitRestricted: false,
           rateLimitReleasedAt: now,
           accountGroup: (oldGroup === 'Acc nuôi') ? previousGrp : oldGroup,
-          accountGroupUpdatedAt: now
+          ...(releaseGroupTs > 0 ? { accountGroupUpdatedAt: releaseGroupTs } : {})
         };
         delete restoredAcc.rateLimitRestrictedUntil;
         delete restoredAcc.rateLimitRestrictedAt;

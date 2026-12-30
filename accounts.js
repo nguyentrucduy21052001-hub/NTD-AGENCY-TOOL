@@ -39,12 +39,45 @@ function normalizeMessengerPin(val) {
 
 if ($('backBtn')) $('backBtn').href = chrome.runtime.getURL('panel.html');
 
-// ── Msg helper ────────────────────────────────────────────────────────────────
+// ── Msg helper (luôn hiển thị thêm Floating Toast để lỗi không bị khuất khi cuộn trang) ──
+let _toastHideTimer = null;
 const msg = (text, type = 'ok') => {
   const el = $('msg');
-  el.textContent = text;
-  el.className = type === 'ok' ? 'msg-ok' : 'msg-err';
-  if (type === 'ok') setTimeout(() => { if (el.textContent === text) el.textContent = ''; }, 4000);
+  if (el) {
+    el.textContent = text;
+    el.className = type === 'ok' ? 'msg-ok' : 'msg-err';
+    if (type === 'ok') setTimeout(() => { if (el.textContent === text) el.textContent = ''; }, 4000);
+  }
+  if (typeof document !== 'undefined' && text) {
+    let toast = document.getElementById('ntdAccountsFloatingToast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = 'ntdAccountsFloatingToast';
+      toast.style.cssText = 'position:fixed;top:18px;right:20px;z-index:999999;max-width:460px;padding:12px 16px;border-radius:12px;font-size:13px;font-weight:600;line-height:1.45;box-shadow:0 12px 32px rgba(15,23,42,0.28);display:flex;align-items:flex-start;gap:10px;transition:opacity 0.2s ease';
+      document.body.appendChild(toast);
+    }
+    const isErr = type !== 'ok';
+    toast.style.background = isErr ? '#fef2f2' : '#ecfdf5';
+    toast.style.color = isErr ? '#991b1b' : '#065f46';
+    toast.style.border = isErr ? '1.5px solid #fca5a5' : '1.5px solid #6ee7b7';
+    toast.style.opacity = '1';
+    toast.style.display = 'flex';
+    toast.innerHTML = '';
+    const txtSpan = document.createElement('span');
+    txtSpan.style.flex = '1';
+    txtSpan.textContent = text;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '✕';
+    closeBtn.style.cssText = 'background:transparent;border:none;color:inherit;font-size:14px;cursor:pointer;padding:0 2px;line-height:1;opacity:0.75;flex-shrink:0';
+    closeBtn.onclick = () => { toast.style.display = 'none'; };
+    toast.appendChild(txtSpan);
+    toast.appendChild(closeBtn);
+    if (_toastHideTimer) clearTimeout(_toastHideTimer);
+    _toastHideTimer = setTimeout(() => {
+      if (toast) toast.style.display = 'none';
+    }, isErr ? 9000 : 4500);
+  }
 };
 
 // ── Proxy tester helper ───────────────────────────────────────────────────────
@@ -488,7 +521,8 @@ async function sendExtensionCommand(message) {
 }
 
 // ── Kích hoạt session đăng nhập Facebook (có fallback trực tiếp) ─────────────
-async function activateSessionWithFallback(accountId, openFacebookTab = true) {
+async function activateSessionWithFallback(accountId, openFacebookTab = true, opts = {}) {
+  const bypassProxy = Boolean(opts?.bypassProxy);
   const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
   const accounts = await loadAccounts();
   const acc = accounts.find(a => a.id === accountId);
@@ -504,14 +538,23 @@ async function activateSessionWithFallback(accountId, openFacebookTab = true) {
         type: 'ACTIVATE_ACCOUNT_SESSION',
         accountId,
         accountData: acc || null,
-        openFacebookTab
+        openFacebookTab,
+        bypassProxy
       });
       if (res && res.ok) return res;
       if (res && res.proxyError) {
-        throw new Error(res.error || 'Proxy của tài khoản bị lỗi.');
+        const pErr = new Error(res.error || 'Proxy của tài khoản bị lỗi.');
+        pErr.isProxyError = true;
+        throw pErr;
+      }
+      if (res && res.extensionUnavailable) {
+        throw new Error('Chưa kết nối được Extension NTD Agency trên Chrome. Hãy mở chrome://extensions, bật/tải lại tiện ích NTD Agency rồi F5 trang này.');
+      }
+      if (res && res.ok === false && res.error) {
+        return res;
       }
     } catch (err) {
-      if (/proxy|407|err_too_many_retries/i.test(err?.message || '')) throw err;
+      if (err?.isProxyError || /proxy|407|err_too_many_retries|extension ntd agency/i.test(err?.message || '')) throw err;
       console.warn('sendToExtension ACTIVATE_ACCOUNT_SESSION failed:', err);
     }
   }
@@ -522,17 +565,26 @@ async function activateSessionWithFallback(accountId, openFacebookTab = true) {
       type: 'ACTIVATE_ACCOUNT_SESSION',
       accountId,
       accountData: acc || null,
-      openFacebookTab
+      openFacebookTab,
+      bypassProxy
     });
     if (res && res.ok) return res;
     if (res && res.proxyError) {
-      throw new Error(res.error || 'Proxy của tài khoản bị lỗi.');
+      const pErr = new Error(res.error || 'Proxy của tài khoản bị lỗi.');
+      pErr.isProxyError = true;
+      throw pErr;
     }
-    // Nếu worker chưa reload hoặc lỗi bất kỳ, fallback nạp trực tiếp từ tab
+    // Nếu worker chưa reload hoặc lỗi bất kỳ, fallback nạp trực tiếp từ tab (chỉ khi chạy trong Extension context thực)
+    if (isWebPlatform) {
+      return res || { ok: false, error: 'Chưa nhận được phản hồi từ Extension NTD Agency. Hãy kiểm tra Extension trong chrome://extensions rồi F5 lại trang.' };
+    }
     console.warn('Worker trả về không thành công, chạy trực tiếp fallback:', res);
     return await activateAccountSessionDirectly(accountId, openFacebookTab);
   } catch (err) {
-    if (/proxy|407|err_too_many_retries/i.test(err?.message || '')) throw err;
+    if (err?.isProxyError || /proxy|407|err_too_many_retries|extension ntd agency/i.test(err?.message || '')) throw err;
+    if (isWebPlatform) {
+      throw new Error(err?.message || 'Không thể kết nối tới Extension NTD Agency trên Chrome.');
+    }
     console.warn('Không thể gửi tin nhắn tới worker, chạy trực tiếp fallback:', err);
     return await activateAccountSessionDirectly(accountId, openFacebookTab);
   }
@@ -2292,12 +2344,94 @@ async function render(opts = {}) {
     };
   });
 
+  // Helper hiển thị lỗi đăng nhập trực tiếp ngay trên thẻ tài khoản (kèm nút mở bằng IP máy / xóa Proxy lỗi)
+  function clearInlineLoginError(accountId) {
+    const card = $(`card_${accountId}`);
+    card?.querySelector('.inline-login-err-box')?.remove();
+  }
+
+  function showInlineLoginError(accountId, accountName, errText, { isProxyErr = false } = {}) {
+    const card = $(`card_${accountId}`);
+    if (!card) return;
+    card.querySelector('.inline-login-err-box')?.remove();
+    const box = document.createElement('div');
+    box.className = 'inline-login-err-box';
+    box.style.cssText = 'margin-top:8px;padding:10px 12px;border-radius:10px;background:#fef2f2;border:1px solid #fca5a5;color:#991b1b;font-size:12px;line-height:1.5;display:flex;flex-direction:column;gap:8px';
+    const textDiv = document.createElement('div');
+    textDiv.textContent = `❌ ${errText}`;
+    box.appendChild(textDiv);
+
+    if (isProxyErr) {
+      const btnRow = document.createElement('div');
+      btnRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center';
+
+      const bypassBtn = document.createElement('button');
+      bypassBtn.type = 'button';
+      bypassBtn.className = 'btn btn-primary';
+      bypassBtn.style.cssText = 'font-size:11.5px;padding:5px 10px;font-weight:700';
+      bypassBtn.textContent = '🌐 Tạm mở bằng IP máy';
+      bypassBtn.onclick = async () => {
+        bypassBtn.disabled = true;
+        bypassBtn.textContent = '⏳ Đang mở...';
+        try {
+          const r = await activateSessionWithFallback(accountId, true, { bypassProxy: true });
+          if (r?.ok) {
+            clearInlineLoginError(accountId);
+            msg(`✅ Đã mở Facebook cho "${accountName}" bằng IP máy (tạm bỏ qua Proxy lỗi)!`, 'ok');
+          } else {
+            msg(`❌ Không thể mở bằng IP máy: ${r?.error || 'Lỗi không xác định'}`, 'err');
+          }
+        } catch (e2) {
+          msg(`❌ Lỗi: ${e2.message}`, 'err');
+        } finally {
+          bypassBtn.disabled = false;
+          bypassBtn.textContent = '🌐 Tạm mở bằng IP máy';
+        }
+      };
+
+      const clearAndLoginBtn = document.createElement('button');
+      clearAndLoginBtn.type = 'button';
+      clearAndLoginBtn.className = 'btn btn-light';
+      clearAndLoginBtn.style.cssText = 'font-size:11.5px;padding:5px 10px;font-weight:700;border:1px solid #fca5a5;color:#b91c1c;background:#fff';
+      clearAndLoginBtn.textContent = '🗑️ Xóa Proxy lỗi & Đăng nhập';
+      clearAndLoginBtn.onclick = async () => {
+        clearAndLoginBtn.disabled = true;
+        clearAndLoginBtn.textContent = '⏳ Đang xóa Proxy...';
+        try {
+          const curAccs = await loadAccounts();
+          const target = curAccs.find(a => a.id === accountId);
+          if (target) {
+            target.proxy = null;
+            target.proxyUpdatedAt = Date.now();
+            const saved = await saveAccounts(curAccs);
+            syncAccountsToCloudImmediately(saved).catch(() => {});
+          }
+          const r = await activateSessionWithFallback(accountId, true, { bypassProxy: true });
+          if (r?.ok) {
+            msg(`✅ Đã xóa Proxy lỗi và đăng nhập Facebook cho "${accountName}" bằng IP máy!`, 'ok');
+          } else {
+            msg(`⚠️ Đã xóa Proxy lỗi, nhưng mở Facebook báo: ${r?.error || 'Chưa thành công'}`, 'err');
+          }
+          render();
+        } catch (e2) {
+          msg(`❌ Lỗi: ${e2.message}`, 'err');
+        }
+      };
+
+      btnRow.appendChild(bypassBtn);
+      btnRow.appendChild(clearAndLoginBtn);
+      box.appendChild(btnRow);
+    }
+    card.appendChild(box);
+  }
+
   // Handle Login / Activate Facebook Session for Account
   list.querySelectorAll('.login-fb-btn').forEach(btn => {
     btn.onclick = async () => {
       const id = btn.dataset.id;
       const name = btn.dataset.name;
       const origText = btn.textContent;
+      clearInlineLoginError(id);
       btn.disabled = true;
       btn.textContent = '⏳ Đang vào...';
       try {
@@ -2347,13 +2481,22 @@ async function render(opts = {}) {
             msg(`✅ Đã tự động đăng nhập Facebook thành công cho "${name}"!`);
             render();
           } else {
-            msg(`❌ Lỗi đăng nhập lại: ${loginRes?.error || 'Không xác định'}`, 'err');
+            const errTxt = loginRes?.error || 'Không xác định';
+            const isProxyErr = Boolean(loginRes?.proxyError || /proxy|407|err_too_many_retries|kết nối qua proxy/i.test(errTxt));
+            msg(`❌ Lỗi đăng nhập lại: ${errTxt}`, 'err');
+            showInlineLoginError(id, name, errTxt, { isProxyErr });
           }
         } else {
-          msg(`❌ Lỗi đăng nhập: ${res?.error || 'Không xác định'}`, 'err');
+          const errTxt = res?.error || 'Không xác định';
+          const isProxyErr = Boolean(res?.proxyError || /proxy|407|err_too_many_retries|kết nối qua proxy/i.test(errTxt));
+          msg(`❌ Lỗi đăng nhập: ${errTxt}`, 'err');
+          showInlineLoginError(id, name, errTxt, { isProxyErr });
         }
       } catch (e) {
-        msg('Lỗi: ' + e.message, 'err');
+        const errTxt = e?.message || String(e || 'Lỗi không xác định');
+        const isProxyErr = Boolean(e?.isProxyError || /proxy|407|err_too_many_retries|kết nối qua proxy/i.test(errTxt));
+        msg('❌ ' + errTxt, 'err');
+        showInlineLoginError(id, name, errTxt, { isProxyErr });
       } finally {
         btn.disabled = false;
         btn.textContent = origText;
@@ -2752,6 +2895,29 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
 (async () => {
   try {
+    // Kiểm tra phiên bản Extension trên Chrome: nếu đang chạy bản cũ (< 0.6.9) dễ gây nhảy nhóm acc khi đồng bộ
+    const isWebPlatform = typeof window !== 'undefined' && (!window.chrome?.runtime?.id || window.chrome.runtime.id === 'ntd-agency-webapp');
+    if (isWebPlatform && window.chrome?.runtime?.sendToExtension) {
+      window.chrome.runtime.sendToExtension({ type: 'PING', timeoutMs: 2500 }).then((pingRes) => {
+        const ver = String(pingRes?.version || '').trim();
+        const parts = ver.split('.').map(n => parseInt(n, 10) || 0);
+        const isOutdated = Boolean(ver && (parts[0] === 0 && (parts[1] < 6 || (parts[1] === 6 && parts[2] < 11))));
+        if (isOutdated && typeof document !== 'undefined' && !document.getElementById('ntdOutdatedExtBanner')) {
+          const banner = document.createElement('div');
+          banner.id = 'ntdOutdatedExtBanner';
+          banner.style.cssText = 'margin:10px 0 14px 0;padding:10px 14px;border-radius:10px;background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;font-size:12.5px;line-height:1.5;display:flex;align-items:center;justify-content:space-between;gap:10px';
+          banner.innerHTML = `<span>⚠️ <b>Extension NTD Agency trên Chrome của bạn đang ở bản cũ (v${ver})</b>. Hãy cập nhật &amp; bấm <b>Tải lại (↻)</b> trong <code>chrome://extensions</code> lên bản <b>0.6.11</b> để tránh bị nhảy nhóm acc và hiện đầy đủ thông báo lỗi Proxy khi bấm Đăng nhập FB.</span>`;
+          const dismiss = document.createElement('button');
+          dismiss.type = 'button';
+          dismiss.textContent = 'Đóng';
+          dismiss.style.cssText = 'background:#fef3c7;border:1px solid #f59e0b;color:#92400e;border-radius:6px;padding:4px 10px;font-size:11.5px;font-weight:700;cursor:pointer;flex-shrink:0';
+          dismiss.onclick = () => banner.remove();
+          banner.appendChild(dismiss);
+          const msgEl = $('msg');
+          if (msgEl && msgEl.parentNode) msgEl.parentNode.insertBefore(banner, msgEl);
+        }
+      }).catch(() => {});
+    }
     const extUpdated = await syncExtensionRateLimitIntoLocal();
     const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261226_1415');
     const username = await getActiveSyncUsername();
