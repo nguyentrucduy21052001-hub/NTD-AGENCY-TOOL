@@ -364,11 +364,12 @@
           ({ emailInput, passInput } = findLoginFields());
           if (emailInput && passInput) break;
         } else if (!attemptedContinue && continueBtn && !switchBtn && !passInput && !emailInput) {
+          // Tuyệt đối KHÔNG bấm nút "Tiếp tục" nếu màn hình đang hiển thị nick khác (tránh đăng nhập nhầm nick cũ!)
           attemptedContinue = true;
-          continueBtn.click();
-          await delay(1200);
-          ({ emailInput, passInput } = findLoginFields());
-          if (passInput) break;
+          if (!location.search.includes('login_attempt=1')) {
+            location.href = 'https://www.facebook.com/login.php?login_attempt=1';
+            await delay(1500);
+          }
         }
 
         if (emailInput && passInput) break;

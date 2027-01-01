@@ -2800,4 +2800,347 @@ test('SYNC_DATA_TO_EXTENSION respects updatedAt timestamps when clearing 2FA, PI
   // Regression: accounts.js getCurrentFacebookSession must define cookieStr before parseUniversalCookies(cookieStr)
   const accSrc = fs.readFileSync(new URL('../accounts.js', import.meta.url), 'utf8');
   assert.match(accSrc, /const cookieStr = extCookieStr \|\| \[\.\.\.cookieMap\.values\(\)\]/, 'getCurrentFacebookSession must define cookieStr');
+
+  // Regression (double-acc): SYNC_DATA_TO_EXTENSION must merge same account whose fbId changed
+  // and collapse pre-existing multi-UUID clones (same email + same name) instead of creating duplicate cards
+  const rlUntil = Date.now() + 2 * 86400000;
+  await chrome.storage.local.set({
+    accounts: [
+      {
+        id: 'a0e01b17-ht',
+        type: 'personal',
+        name: 'Hoàng Thái',
+        email: '0782779647',
+        fbId: '61597133915009',
+        cookies: 'c_user=61597133915009; xs=old',
+        accountGroup: 'Acc nuôi',
+        rateLimitRestricted: true,
+        rateLimitRestrictedAt: Date.now() - 10000,
+        rateLimitRestrictedUntil: rlUntil,
+        lastCookieSync: Date.now() - 10000
+      }
+    ],
+    deletedAccounts: {}
+  });
+  await send('SYNC_DATA_TO_EXTENSION', {
+    allowReduce: false,
+    data: {
+      accounts: [
+        {
+          id: 'fb546eb6-ht-clone',
+          type: 'personal',
+          name: 'Hoàng Thái',
+          email: '0782779647',
+          fbId: '61596741342742',
+          cookies: 'c_user=61596741342742; xs=new',
+          accountGroup: 'nhóm nuôi',
+          lastCookieSync: Date.now()
+        }
+      ]
+    }
+  });
+  const afterDoubleSync = await chrome.storage.local.get('accounts');
+  assert.equal(afterDoubleSync.accounts.length, 1, 'SYNC_DATA_TO_EXTENSION must NOT double-clone Hoàng Thái when fbId differs');
+  assert.equal(afterDoubleSync.accounts[0].fbId, '61596741342742');
+  assert.equal(afterDoubleSync.accounts[0].accountGroup, 'Acc nuôi', 'Active Acc nuôi rate limit must still be preserved across fbId update');
+
+  // Regression: manual accountGroup assignment newer than Extension's stale Acc nuôi/previousAccountGroup
+  // MUST update Extension storage to the new group and clear previousAccountGroup so it never jumps back next day!
+  const tIso = Date.now() - 3600000;
+  const tManual = Date.now();
+  await chrome.storage.local.set({
+    accounts: [{
+      id: 'acc-grp-sticky-1',
+      type: 'personal',
+      name: 'Sticky Group Nick',
+      fbId: '1000555666777',
+      accountGroup: 'Acc nuôi',
+      previousAccountGroup: 'Nhóm Cũ',
+      rateLimitRestricted: true,
+      rateLimitRestrictedAt: tIso,
+      rateLimitRestrictedUntil: Date.now() + 2 * 86400000
+    }],
+    deletedAccounts: {}
+  });
+  await send('SYNC_DATA_TO_EXTENSION', {
+    allowReduce: false,
+    data: {
+      accounts: [{
+        id: 'acc-grp-sticky-1',
+        type: 'personal',
+        name: 'Sticky Group Nick',
+        fbId: '1000555666777',
+        accountGroup: 'Nhóm Mới',
+        accountGroupUpdatedAt: tManual
+      }]
+    }
+  });
+  const afterManualGrp = await chrome.storage.local.get('accounts');
+  assert.equal(afterManualGrp.accounts[0].accountGroup, 'Nhóm Mới', 'Extension must accept newer manual group assignment');
+  assert.equal(afterManualGrp.accounts[0].previousAccountGroup, undefined, 'Stale previousAccountGroup must be cleared');
+  assert.equal(afterManualGrp.accounts[0].rateLimitRestricted, false, 'Older Acc nuôi isolation must be released');
+
+  // Regression (v0.6.11): panel.js checkAndReleaseRateLimitAccounts must not stamp accountGroupUpdatedAt: now,
+  // and accounts.js must surface visible floating toast + inline proxy bypass UI when Đăng nhập FB fails
+  const panelSrc = fs.readFileSync(new URL('../panel.js', import.meta.url), 'utf8');
+  assert.match(panelSrc, /releaseGroupTs = \(oldGroup === 'Acc nuôi'\)/, 'panel.js must preserve releaseGroupTs instead of stamping now');
+  assert.match(accSrc, /ntdAccountsFloatingToast/, 'accounts.js must render floating toast visible when scrolled');
+  assert.match(accSrc, /showInlineLoginError/, 'accounts.js must render inline error box inside account card');
+  assert.match(accSrc, /bypassProxy: true/, 'accounts.js must support 1-click Direct IP bypass on dead proxy');
+  assert.match(accSrc, /ntdOutdatedExtBanner/, 'accounts.js must warn when local Chrome Extension is outdated');
+});
+
+test('self-healing dispatch: re-injects content.js when tab reload wipes it, and never re-dispatches after JOB_POST_CLICKED', async () => {
+  resetMockState();
+  const origSendMessage = chrome.tabs.sendMessage;
+  const origGet = chrome.tabs.get;
+  const origExec = chrome.scripting.executeScript;
+
+  let pingAlive = false;
+  const runTokens = [];
+  let currentTabUrl = 'https://www.facebook.com/groups/487905509774865/';
+  let execCount = 0;
+
+  chrome.tabs.get = async (id) => ({ id, status: 'complete', url: currentTabUrl });
+  chrome.scripting.executeScript = async (opts) => {
+    if (Array.isArray(opts?.files) && opts.files.includes('content.js')) execCount++;
+    return [{ result: true }];
+  };
+  chrome.tabs.sendMessage = async (tabId, payload) => {
+    if (payload?.type === 'PING_JOB') {
+      if (!pingAlive) throw new Error('Receiving end does not exist');
+      return { ok: true, alive: true, running: true };
+    }
+    if (payload?.type === 'RUN') {
+      runTokens.push(payload.job.token);
+      return { ok: true, started: true };
+    }
+    return origSendMessage(tabId, payload);
+  };
+
+  try {
+    data.accounts = [{ id: 'acc-heal-1', name: 'Heal Nick', type: 'personal', fbId: '1000123456', cookies: 'c_user=1000123456; xs=ok' }];
+    data.campaigns = {
+      'acc-heal-1': {
+        id: 'camp-heal-1',
+        accountId: 'acc-heal-1',
+        accountName: 'Heal Nick',
+        state: 'running',
+        mode: 'auto',
+        text: 'Hello',
+        index: 0,
+        jobs: [{ url: 'https://www.facebook.com/groups/487905509774865/', status: 'working' }],
+        active: { since: Date.now() - 5000, token: 'tok-initial', tabId: 777, dispatched: true, dispatchedAt: Date.now() - 5000 }
+      }
+    };
+
+    // 1. Tab reloads (content.js wiped -> PING_JOB throws) -> onUpdated MUST re-dispatch with fresh token!
+    const onUpdatedListener = chrome.tabs.onUpdated.listeners[0];
+    assert.ok(onUpdatedListener, 'tabs.onUpdated listener must exist');
+    onUpdatedListener(777, { status: 'complete' }, { id: 777, url: currentTabUrl });
+    for (let i = 0; i < 40 && runTokens.length === 0; i++) await new Promise(r => setTimeout(r, 80));
+    assert.equal(runTokens.length, 1, 'Reloaded tab with wiped content.js must auto re-dispatch RUN');
+    assert.notEqual(runTokens[0], 'tok-initial', 'Re-dispatch must issue a fresh token');
+    assert.ok(execCount >= 1);
+
+    // 2. When content.js IS alive (PING_JOB returns running: true) -> onUpdated MUST NOT double-dispatch!
+    pingAlive = true;
+    onUpdatedListener(777, { status: 'complete' }, { id: 777, url: currentTabUrl });
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal(runTokens.length, 1, 'Live content.js must NOT be double-dispatched');
+
+    // 3. After JOB_POST_CLICKED, even if tab reloads & content.js dies -> MUST NEVER re-dispatch (zero double-post)!
+    const latestToken = data.campaigns['acc-heal-1'].active.token;
+    await send('JOB_POST_CLICKED', { accountId: 'acc-heal-1', token: latestToken });
+    assert.equal(data.campaigns['acc-heal-1'].active.postClicked, true);
+    pingAlive = false;
+    onUpdatedListener(777, { status: 'complete' }, { id: 777, url: currentTabUrl });
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal(runTokens.length, 1, 'Must NEVER re-dispatch after JOB_POST_CLICKED');
+
+    // 4. about:blank URL must NEVER burn dispatched=true
+    currentTabUrl = 'about:blank';
+    data.campaigns['acc-heal-1'].active = { since: Date.now(), token: 'tok-blank', tabId: 778, dispatched: false };
+    onUpdatedListener(778, { status: 'complete' }, { id: 778, url: 'about:blank' });
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(data.campaigns['acc-heal-1'].active.dispatched, false, 'about:blank must NOT set dispatched=true');
+  } finally {
+    chrome.tabs.sendMessage = origSendMessage;
+    chrome.tabs.get = origGet;
+    chrome.scripting.executeScript = origExec;
+  }
+});
+
+test('auto-relogin enforces 60-minute per-account cooldown on repeated mid-posting logout to prevent 956/282', async () => {
+  resetMockState();
+  data.accounts = [
+    {
+      id: 'acc-cool-1',
+      name: 'Quân Minh',
+      type: 'personal',
+      fbId: '61595870703703',
+      email: '0364681111',
+      password: 'secret-password',
+      twoFactor: 'JBSWY3DPEHPK3PXP',
+      accountGroup: 'Spam 1',
+      cookies: 'c_user=61595870703703; xs=valid_xs_abc; datr=abc; sb=def',
+      groups: 'https://www.facebook.com/groups/111111/'
+    }
+  ];
+  // Nick vừa mới auto-relogin cách đây 5 phút -> phải bị chặn bởi cooldown 60 phút
+  data.accountAutoReloginAt = { 'acc-cool-1': Date.now() - 5 * 60 * 1000 };
+  data.campaigns = {
+    'acc-cool-1': {
+      id: 'camp-cool-1',
+      accountId: 'acc-cool-1',
+      accountName: 'Quân Minh',
+      state: 'running',
+      mode: 'auto',
+      index: 0,
+      postedCount: 0,
+      jobs: [{ url: 'https://www.facebook.com/groups/111111/', status: 'working' }],
+      active: { since: Date.now(), token: 'tok-cool-1', tabId: 881, dispatched: true }
+    }
+  };
+  tabCreateCalls = [];
+
+  await send(
+    'RESULT',
+    {
+      accountId: 'acc-cool-1',
+      token: 'tok-cool-1',
+      status: 'error',
+      authExpired: true,
+      note: 'Tài khoản Facebook chưa đăng nhập hoặc Cookie đã hết hạn (bị đăng xuất).'
+    },
+    { id: 'test', tab: { id: 881 } }
+  );
+
+  assert.equal(tabCreateCalls.length, 0, 'Must NOT open a login tab while account is within 60-minute relogin cooldown');
+  assert.equal(data.campaigns['acc-cool-1'].state, 'paused', 'Campaign must pause cleanly on cooldown hit');
+  const updatedAcc = data.accounts.find(a => a.id === 'acc-cool-1');
+  assert.equal(updatedAcc.reloginRequired, true);
+  assert.equal(updatedAcc.accountGroup, 'ACC ĐĂNG NHẬP LẠI');
+  assert.match(updatedAcc.reloginReason, /khóa an toàn chống Checkpoint 956\/282/i);
+});
+
+test('concurrent ticks across two accounts are atomically serialized so only one account claims active session', async () => {
+  resetMockState();
+  data.accounts = [
+    {
+      id: 'acc-race-a',
+      name: 'Nick Race A',
+      type: 'personal',
+      fbId: '10001111111',
+      cookies: 'c_user=10001111111; xs=xs_a_123456; datr=d1; sb=s1',
+      groups: 'https://www.facebook.com/groups/101/'
+    },
+    {
+      id: 'acc-race-b',
+      name: 'Nick Race B',
+      type: 'personal',
+      fbId: '10002222222',
+      cookies: 'c_user=10002222222; xs=xs_b_123456; datr=d2; sb=s2',
+      groups: 'https://www.facebook.com/groups/102/'
+    }
+  ];
+  data.campaigns = {
+    'acc-race-a': {
+      id: 'c-race-a',
+      accountId: 'acc-race-a',
+      accountName: 'Nick Race A',
+      state: 'running',
+      mode: 'auto',
+      nextAt: Date.now() - 1000,
+      index: 0,
+      jobs: [{ url: 'https://www.facebook.com/groups/101/', status: 'queued' }],
+      active: null
+    },
+    'acc-race-b': {
+      id: 'c-race-b',
+      accountId: 'acc-race-b',
+      accountName: 'Nick Race B',
+      state: 'running',
+      mode: 'auto',
+      nextAt: Date.now() - 1000,
+      index: 0,
+      jobs: [{ url: 'https://www.facebook.com/groups/102/', status: 'queued' }],
+      active: null
+    }
+  };
+  const origGetAllCookies = chrome.cookies.getAll;
+  const liveCookies = new Map();
+  const origSetCookie = chrome.cookies.set;
+  chrome.cookies.set = async (details) => {
+    liveCookies.set(details.name, { name: details.name, value: details.value, domain: details.domain || '.facebook.com' });
+    return details;
+  };
+  chrome.cookies.getAll = async () => [...liveCookies.values()];
+
+  try {
+    await Promise.all([
+      chrome.alarms.onAlarm.fn({ name: 'tick_acc-race-a' }),
+      chrome.alarms.onAlarm.fn({ name: 'tick_acc-race-b' })
+    ]);
+    for (let i = 0; i < 120; i++) {
+      const aTab = data.campaigns['acc-race-a']?.active?.tabId;
+      const bTab = data.campaigns['acc-race-b']?.active?.tabId;
+      if (aTab || bTab) break;
+      await new Promise(r => setTimeout(r, 20));
+    }
+    const activeCount = [data.campaigns['acc-race-a']?.active, data.campaigns['acc-race-b']?.active].filter(Boolean).length;
+    assert.equal(activeCount, 1, 'Exactly one account must hold active Facebook session when two ticks race');
+  } finally {
+    chrome.cookies.getAll = origGetAllCookies;
+    chrome.cookies.set = origSetCookie;
+    await send('STOP_ALL');
+    await new Promise(r => setTimeout(r, 50));
+  }
+});
+
+test('preempted FB_NOTIFY_SCAN does not clear proxy or restore old cookies in finally block', async () => {
+  resetMockState();
+  data.accounts = [
+    {
+      id: 'acc-preempt-1',
+      name: 'Nick Scan 1',
+      type: 'personal',
+      fbId: '10003333333',
+      cookies: 'c_user=10003333333; xs=xs_scan_123456; datr=d3; sb=s3'
+    }
+  ];
+  let proxyClearCount = 0;
+  const origProxyClear = chrome.proxy.settings.clear;
+  chrome.proxy.settings.clear = async (...args) => {
+    proxyClearCount++;
+    return origProxyClear ? origProxyClear.apply(chrome.proxy.settings, args) : undefined;
+  };
+
+  try {
+    const startRes = await send('FB_NOTIFY_SCAN_START', { targetAccountIds: ['acc-preempt-1'] });
+    assert.equal(startRes.ok, true);
+    // Hủy ngang ngay lập tức (mô phỏng bị ngắt khi đăng bài/đăng nhập chen vào)
+    const stopRes = await send('FB_NOTIFY_SCAN_STOP');
+    assert.equal(stopRes.ok, true);
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(proxyClearCount, 0, 'Cancelled/preempted notification scan finally block must NOT clear active proxy');
+  } finally {
+    chrome.proxy.settings.clear = origProxyClear;
+  }
+});
+
+test('login_helper never blindly clicks Continue on mismatched profile & worker enforces expectedTargetFbId and fanpage parent matching', async () => {
+  const fs = await import('node:fs');
+  const loginHelperSrc = fs.readFileSync(new URL('../login_helper.js', import.meta.url), 'utf8');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+
+  // Verify login_helper does NOT click continueBtn in the mismatched-user fallback branch
+  const fallbackMatch = loginHelperSrc.match(/else if \(!attemptedContinue && continueBtn && !switchBtn && !passInput && !emailInput\)\s*\{[\s\S]*?\n        \}/);
+  assert.ok(fallbackMatch, 'Expected fallback branch in login_helper.js');
+  assert.equal(/continueBtn\.click\(\)/.test(fallbackMatch[0]), false, 'login_helper must NOT blindly click continueBtn for mismatched saved profile');
+  assert.match(fallbackMatch[0], /login\.php\?login_attempt=1/, 'login_helper should redirect to clean login form instead');
+
+  // Verify worker checks expectedTargetFbId inside login polling loop and resolves fanpage parent by cookie UID
+  assert.match(workerSrc, /const isWrongTargetFbId = Boolean\(expectedTargetFbId && cleanLiveCUser !== expectedTargetFbId\)/);
+  assert.match(workerSrc, /function resolveFanpageParentAccount\(/);
 });

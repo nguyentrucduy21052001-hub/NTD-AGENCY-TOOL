@@ -157,6 +157,87 @@ const locked = (accountId, fn) => {
   return p;
 };
 
+// Khóa toàn cục chống 2 tài khoản cùng tranh phiên Chrome / cookie / proxy đồng thời
+let globalTickClaimChain = Promise.resolve();
+const withGlobalTickClaim = (fn) => {
+  const p = globalTickClaimChain.then(fn, fn);
+  globalTickClaimChain = p.catch(() => {});
+  return p;
+};
+
+let fbSessionLockChain = Promise.resolve();
+let activeSessionSwitchCount = 0;
+const withFacebookSessionLock = (fn) => {
+  const p = fbSessionLockChain.then(fn, fn);
+  fbSessionLockChain = p.catch(() => {});
+  return p;
+};
+
+// Giới hạn an toàn tự đăng nhập lại khi bị out giữa lúc đăng bài: tối đa 1 lần / 60 phút / nick để tránh Checkpoint 956/282
+const AUTO_RELOGIN_COOLDOWN_MS = 60 * 60 * 1000;
+const AUTO_RELOGIN_STORAGE_KEY = 'accountAutoReloginAt';
+
+async function getAccountAutoReloginRemainingMs(accountId, now = Date.now()) {
+  if (!accountId) return 0;
+  try {
+    const res = await chrome.storage.local.get(AUTO_RELOGIN_STORAGE_KEY);
+    const map = (res && typeof res[AUTO_RELOGIN_STORAGE_KEY] === 'object' && res[AUTO_RELOGIN_STORAGE_KEY]) || {};
+    const lastAt = Number(map[accountId] || 0);
+    if (!lastAt) return 0;
+    const remain = (lastAt + AUTO_RELOGIN_COOLDOWN_MS) - now;
+    return remain > 0 ? remain : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+async function markAccountAutoReloginAttempt(accountId, now = Date.now()) {
+  if (!accountId) return;
+  try {
+    const res = await chrome.storage.local.get(AUTO_RELOGIN_STORAGE_KEY);
+    const map = { ...((res && typeof res[AUTO_RELOGIN_STORAGE_KEY] === 'object' && res[AUTO_RELOGIN_STORAGE_KEY]) || {}) };
+    map[accountId] = now;
+    await chrome.storage.local.set({ [AUTO_RELOGIN_STORAGE_KEY]: map });
+  } catch (_) {}
+}
+
+async function clearAccountAutoReloginCooldown(accountId) {
+  if (!accountId) return;
+  try {
+    const res = await chrome.storage.local.get(AUTO_RELOGIN_STORAGE_KEY);
+    const map = (res && typeof res[AUTO_RELOGIN_STORAGE_KEY] === 'object' && res[AUTO_RELOGIN_STORAGE_KEY]) || null;
+    if (!map || !map[accountId]) return;
+    const next = { ...map };
+    delete next[accountId];
+    await chrome.storage.local.set({ [AUTO_RELOGIN_STORAGE_KEY]: next });
+  } catch (_) {}
+}
+
+function resolveFanpageParentAccount(acc, accountsList = []) {
+  if (!acc || acc.type !== 'fanpage' || !Array.isArray(accountsList)) return null;
+  if (acc.parentAccountId) {
+    const byId = accountsList.find(a => a && a.id === acc.parentAccountId);
+    if (byId) return byId;
+  }
+  const accCookieCUser = typeof acc.cookies === 'string'
+    ? ((acc.cookies.match(/(?:^|;\s*)c_user=(\d+)/) || [])[1] || '')
+    : '';
+  if (accCookieCUser) {
+    const byCookieUid = accountsList.find(a => {
+      if (!a || a.type === 'fanpage') return false;
+      const aFbId = String(a.fbId || '').trim() || ((typeof a.cookies === 'string' && (a.cookies.match(/(?:^|;\s*)c_user=(\d+)/) || [])[1]) || '');
+      return aFbId === accCookieCUser;
+    });
+    if (byCookieUid) return byCookieUid;
+  }
+  const accEmail = String(acc.email || '').trim().toLowerCase();
+  if (accEmail) {
+    const byEmail = accountsList.find(a => a && a.type !== 'fanpage' && String(a.email || '').trim().toLowerCase() === accEmail);
+    if (byEmail) return byEmail;
+  }
+  return accountsList.find(a => a && a.type !== 'fanpage' && (a.cookies || a.password)) || null;
+}
+
 // ── Storage helpers ───────────────────────────────────────────────────────────
 const readCampaigns = async () => (await chrome.storage.local.get('campaigns')).campaigns || {};
 const readAccounts  = async () => (await chrome.storage.local.get('accounts')).accounts || [];
@@ -1962,6 +2043,10 @@ async function parkOpenFacebookTabs({ excludeTabIds = [], park = true } = {}) {
 }
 
 async function prepareAccountSession(accountId, opts = {}) {
+  return await withFacebookSessionLock(() => prepareAccountSessionInner(accountId, opts));
+}
+
+async function prepareAccountSessionInner(accountId, opts = {}) {
   const accounts = await readAccounts();
   let acc = accounts.find(a => a.id === accountId);
   if (!acc) throw new Error('Không tìm thấy thông tin tài khoản: ' + accountId);
@@ -1973,16 +2058,9 @@ async function prepareAccountSession(accountId, opts = {}) {
   }
 
   const switchSeq = beginSessionSwitch();
+  activeSessionSwitchCount++;
   try {
-    let parentAcc = null;
-    if (acc.type === 'fanpage') {
-      if (acc.parentAccountId) {
-        parentAcc = accounts.find(a => a.id === acc.parentAccountId);
-      }
-      if (!parentAcc) {
-        parentAcc = accounts.find(a => a.type !== 'fanpage' && (a.cookies || a.password));
-      }
-    }
+    const parentAcc = acc.type === 'fanpage' ? resolveFanpageParentAccount(acc, accounts) : null;
 
     let rawCookies = (acc.cookies && acc.cookies.trim()) ? acc.cookies : (parentAcc?.cookies || '');
     let cookieObj = sanitizeFacebookCookieObj(parseUniversalCookies(rawCookies));
@@ -2052,6 +2130,7 @@ async function prepareAccountSession(accountId, opts = {}) {
         keepSession: true,
         isBackground: true,
         failFastOnChallenge: true,
+        _holdsSessionLock: true,
         proxy: proxyToUse
       });
       if (!loginRes?.ok) {
@@ -2173,6 +2252,7 @@ async function prepareAccountSession(accountId, opts = {}) {
 
     return acc;
   } finally {
+    activeSessionSwitchCount = Math.max(0, activeSessionSwitchCount - 1);
     endSessionSwitch(switchSeq, 2200);
   }
 }
@@ -2540,35 +2620,51 @@ async function tick(accountId) {
     return;
   }
 
-  // ── Đảm bảo an toàn đa tài khoản: Không mở nhiều tab Facebook xung đột phiên cùng lúc ─
-  const activeOthers = Object.entries(campaigns).filter(([otherId, otherCamp]) =>
-    otherId !== accountId && otherCamp.active && otherCamp.state === 'running'
-  );
-  if (activeOthers.length > 0) {
-    let recoveredStaleOther = false;
-    for (const [otherId, otherCamp] of activeOthers) {
-      if (Date.now() - (otherCamp.active?.since || 0) > ACTIVE_JOB_TIMEOUT_MS) {
-        if (await recoverStaleActiveCampaign(otherId, otherCamp.active?.token)) {
-          recoveredStaleOther = true;
+  // ── Đảm bảo an toàn đa tài khoản (atomic): Không mở nhiều tab Facebook xung đột phiên cùng lúc ─
+  const activeToken = crypto.randomUUID();
+  const claimResult = await withGlobalTickClaim(async () => {
+    const freshCampaigns = await readCampaigns();
+    const freshC = freshCampaigns[accountId];
+    if (!freshC || freshC.state !== 'running') return { status: 'abort' };
+    if (freshC.active) return { status: 'abort' };
+    if (freshC.nextAt > Date.now()) return { status: 'abort' };
+    if (freshC.index >= freshC.jobs.length) return { status: 'abort' };
+
+    if (fbLoginInProgressCount > 0 || activeSessionSwitchCount > 0 || fbNotifyScanRunning || fbNotifyScanStarting || warmupRunning) {
+      return { status: 'defer', delayMs: 3000 };
+    }
+
+    const activeOthers = Object.entries(freshCampaigns).filter(([otherId, otherCamp]) =>
+      otherId !== accountId && otherCamp.active && otherCamp.state === 'running'
+    );
+    if (activeOthers.length > 0) {
+      let recoveredStaleOther = false;
+      for (const [otherId, otherCamp] of activeOthers) {
+        if (Date.now() - (otherCamp.active?.since || 0) > ACTIVE_JOB_TIMEOUT_MS) {
+          if (await recoverStaleActiveCampaign(otherId, otherCamp.active?.token)) {
+            recoveredStaleOther = true;
+          }
         }
       }
+      return { status: 'defer', delayMs: recoveredStaleOther ? 1500 : 3000 };
     }
-    if (recoveredStaleOther) {
-      await scheduleAccountTick(accountId, Date.now() + 1500);
-      return;
-    }
-    // Tài khoản khác đang đăng bài trên tab Facebook -> Đợi 3s để tài khoản đó hoàn tất trước
-    await scheduleAccountTick(accountId, Date.now() + 3000);
+
+    const job = freshC.jobs[freshC.index];
+    job.status = 'working';
+    job.startedAt = job.startedAt || Date.now();
+    freshC.breakNote = null;
+    freshC.active = { since: Date.now(), token: activeToken };
+    await saveCampaigns({ ...freshCampaigns, [accountId]: freshC });
+    return { status: 'claimed', job };
+  });
+
+  if (claimResult.status === 'abort') return;
+  if (claimResult.status === 'defer') {
+    await scheduleAccountTick(accountId, Date.now() + claimResult.delayMs);
     return;
   }
 
-  const j = c.jobs[c.index];
-  j.status = 'working';
-  j.startedAt = j.startedAt || Date.now();
-  c.breakNote = null;
-  const activeToken = crypto.randomUUID();
-  c.active = {since: Date.now(), token: activeToken};
-  await saveCampaigns({...campaigns, [accountId]: c});
+  const j = claimResult.job;
   try { chrome.alarms.create('tick_' + accountId, { when: Date.now() + ACTIVE_JOB_TIMEOUT_MS + 5000 }); } catch (_) {}
 
   try {
@@ -3258,6 +3354,8 @@ let fbNotifyScanStop = false;
 let fbNotifyScanTabId = null;
 let fbNotifyScanIsAuto = false;
 let fbNotifyScanRunId = 0;
+let fbNotifyScanActiveRunPromise = null;
+let fbNotifyScanAbortedForPreemption = false;
 let fbNotifyScanKeepAliveTimer = null;
 const fbNotifyScanActiveTabIds = new Set();
 let fbNotifyAutoScanPrevLastRunAt = null;
@@ -5018,6 +5116,7 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
     runId = ++fbNotifyScanRunId;
     fbNotifyScanRunning = true;
     fbNotifyScanStop = false;
+    fbNotifyScanAbortedForPreemption = false;
     fbNotifyScanIsAuto = isAutoScan;
     fbNotifyScanStatus = {
       running: true,
@@ -5038,9 +5137,9 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
     fbNotifyScanStarting = false;
   }
 
-  const isCancelled = () => fbNotifyScanStop || fbNotifyScanRunId !== runId;
+  const isCancelled = () => fbNotifyScanStop || fbNotifyScanRunId !== runId || fbNotifyScanAbortedForPreemption;
 
-  (async () => {
+  const runPromise = (async () => {
     let totalFound = 0;
     let totalSkipped = 0;
     let preScanTabIds = null;
@@ -5089,13 +5188,18 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
           }
 
           const proxyToUse = acc.proxy || parentAcc?.proxy || null;
+          if (isCancelled() || fbLoginInProgressCount > 0 || activeSessionSwitchCount > 0) break;
           await ensureAccountProxyReady(proxyToUse, acc.name);
+          if (isCancelled() || fbLoginInProgressCount > 0 || activeSessionSwitchCount > 0) break;
 
           await clearFacebookCookiesOnly(false);
+          if (isCancelled() || fbLoginInProgressCount > 0 || activeSessionSwitchCount > 0) break;
           await clearFacebookStorageForSwitch();
           await sleepMs(globalThis.__NTD_TEST_ENV__ ? 20 : 200);
+          if (isCancelled() || fbLoginInProgressCount > 0 || activeSessionSwitchCount > 0) break;
           await injectCookies(cookieObj);
           await sleepMs(globalThis.__NTD_TEST_ENV__ ? 20 : 250);
+          if (isCancelled() || fbLoginInProgressCount > 0 || activeSessionSwitchCount > 0) break;
 
           const pageId = acc.type === 'fanpage' ? String(acc.pageId || acc.fbId || '') : null;
           if (acc.type === 'fanpage' && pageId) {
@@ -5161,24 +5265,44 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
     } finally {
       stopFbNotifyKeepAlive();
       await closeFbNotifyScanTabs(null, { preScanTabIds });
-      if (preScanFbCookies.some(c => c.name === 'c_user')) {
-        try {
-          await clearFacebookCookiesOnly(false);
-          const restoreMap = {};
-          for (const ck of preScanFbCookies) {
-            if (!restoreMap[ck.name] || ck.domain.startsWith('.')) restoreMap[ck.name] = ck.value;
-          }
-          await injectCookies(sanitizeFacebookCookieObj(restoreMap));
-          if (restoreMap.i_user) {
-            await chrome.cookies.set({ url: 'https://www.facebook.com/', domain: '.facebook.com', name: 'i_user', value: restoreMap.i_user, path: '/', secure: true, sameSite: 'no_restriction' }).catch(() => {});
-          }
-        } catch (_) {}
+      const wasPreemptedOrCancelled = Boolean(
+        fbNotifyScanAbortedForPreemption ||
+        fbNotifyScanStop ||
+        fbNotifyScanRunId !== runId
+      );
+      const otherFbBusyNow = wasPreemptedOrCancelled
+        ? { busy: true }
+        : await getActiveFacebookProcessStatus({ ignoreNotifyScan: true }).catch(() => ({ busy: false }));
+      const safeToRestorePreScanSession = Boolean(
+        !wasPreemptedOrCancelled &&
+        !otherFbBusyNow.busy &&
+        fbLoginInProgressCount === 0 &&
+        activeSessionSwitchCount === 0
+      );
+      if (safeToRestorePreScanSession) {
+        if (preScanFbCookies.some(c => c.name === 'c_user')) {
+          try {
+            await clearFacebookCookiesOnly(false);
+            const restoreMap = {};
+            for (const ck of preScanFbCookies) {
+              if (!restoreMap[ck.name] || ck.domain.startsWith('.')) restoreMap[ck.name] = ck.value;
+            }
+            await injectCookies(sanitizeFacebookCookieObj(restoreMap));
+            if (restoreMap.i_user) {
+              await chrome.cookies.set({ url: 'https://www.facebook.com/', domain: '.facebook.com', name: 'i_user', value: restoreMap.i_user, path: '/', secure: true, sameSite: 'no_restriction' }).catch(() => {});
+            }
+          } catch (_) {}
+        }
+        await clearExtensionProxy().catch(() => {});
       }
-      await clearExtensionProxy().catch(() => {});
+      if (fbNotifyScanActiveRunPromise === runPromise) {
+        fbNotifyScanActiveRunPromise = null;
+      }
       if (fbNotifyScanRunId === runId) {
         fbNotifyScanRunning = false;
         fbNotifyScanStop = false;
         fbNotifyScanIsAuto = false;
+        fbNotifyScanAbortedForPreemption = false;
         fbNotifyScanStatus = {
           ...fbNotifyScanStatus,
           running: false,
@@ -5190,6 +5314,7 @@ async function startFbNotificationScan(targetAccountIds = [], directAccounts = [
       }
     }
   })();
+  fbNotifyScanActiveRunPromise = runPromise;
 
   return { ok: true, started: true, isAuto: isAutoScan, totalAccounts: targets.length };
 }
@@ -5302,7 +5427,7 @@ export async function getActiveFacebookProcessStatus(options = {}) {
   if (fbLoginInProgressCount > 0) {
     return { busy: true, reason: 'Đang đăng nhập tài khoản Facebook' };
   }
-  if (isSwitchingSession) {
+  if (activeSessionSwitchCount > 0) {
     return { busy: true, reason: 'Đang chuyển phiên đăng nhập Facebook' };
   }
   try {
@@ -7766,8 +7891,15 @@ async function deferAutoFbNotifyScan(reason = 'Có tiến trình Facebook đang 
 
 async function abortAutoFbNotifyScanIfRunning(reason = 'Có tiến trình Facebook mới được khởi động') {
   if (!fbNotifyScanRunning || !fbNotifyScanIsAuto) return false;
+  fbNotifyScanAbortedForPreemption = true;
   await deferAutoFbNotifyScan(reason);
   await stopFbNotificationScan().catch(() => {});
+  if (fbNotifyScanActiveRunPromise) {
+    await Promise.race([
+      fbNotifyScanActiveRunPromise.catch(() => {}),
+      sleepMs(globalThis.__NTD_TEST_ENV__ ? 50 : 1500)
+    ]);
+  }
   return true;
 }
 
@@ -11665,6 +11797,13 @@ function broadcastLoginStep(step, message = null) {
 }
 
 async function performFacebookLogin(m) {
+  if (m?._holdsSessionLock) {
+    return await performFacebookLoginInner(m);
+  }
+  return await withFacebookSessionLock(() => performFacebookLoginInner(m));
+}
+
+async function performFacebookLoginInner(m) {
   let tabId = null;
   let createdFreshTab = false;
   await abortAutoFbNotifyScanIfRunning('Đang đăng nhập tài khoản Facebook');
@@ -11679,7 +11818,7 @@ async function performFacebookLogin(m) {
 
     broadcastLoginStep('step1');
 
-    // Ghi nhận c_user hiện đang mở trên Chrome TRƯỚC khi xóa phiên để chặn tuyệt đối việc bắt nhầm cookie nick cũ khi thêm nick mới!
+    // Ghi nhận c_user hiện đang mở trên Chrome TRƯỚC khi xóa phiên VÀ xác định expectedTargetFbId (kể cả khi Chrome đang trống cookie)
     let preLoginCUser = String(m.preLoginCUser || '').trim();
     if (!preLoginCUser) {
       try {
@@ -11689,15 +11828,23 @@ async function performFacebookLogin(m) {
     }
     let staleOtherAccountName = '';
     let staleOtherPreLoginCUser = '';
+    let expectedTargetFbId = '';
+    let storedAccsForLogin = [];
+    try {
+      storedAccsForLogin = await readAccounts().catch(() => []);
+      if (m.existingAccountId) {
+        const targetExistingAcc = storedAccsForLogin.find(a => a && a.id === m.existingAccountId);
+        expectedTargetFbId = targetExistingAcc
+          ? (String(targetExistingAcc.fbId || '').trim() || ((targetExistingAcc.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || ''))
+          : '';
+      }
+    } catch (_) {}
     if (preLoginCUser) {
       try {
-        const storedAccs = await readAccounts().catch(() => []);
+        const storedAccs = storedAccsForLogin;
         const cleanReqEmail = String(m.email || '').trim().toLowerCase();
         if (m.existingAccountId) {
           const targetExistingAcc = storedAccs.find(a => a && a.id === m.existingAccountId);
-          const expectedTargetFbId = targetExistingAcc
-            ? (String(targetExistingAcc.fbId || '').trim() || ((targetExistingAcc.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || ''))
-            : '';
           if (expectedTargetFbId && preLoginCUser !== expectedTargetFbId) {
             const ownerOfPre = storedAccs.find(a => {
               if (!a || a.type === 'fanpage' || a.id === m.existingAccountId) return false;
@@ -11855,6 +12002,7 @@ async function performFacebookLogin(m) {
     let twoFaAttempts = 0;
     let last2FaAttemptAt = 0;
     let lastLoginRetryAt = Date.now();
+    let wrongCUserRetryCount = 0;
     let loopTick = 0;
 
     while (Date.now() < endWait) {
@@ -11879,13 +12027,17 @@ async function performFacebookLogin(m) {
       cUser = cookieMap.get('c_user');
       const xsCookie = cookieMap.get('xs');
       if (cUser && cUser.value && xsCookie && xsCookie.value) {
-        // CHỐNG GHI ĐÈ NICK CŨ: Nếu đây là luồng thêm nick mới (email khác) mà Chrome vẫn trả lại đúng c_user của nick cũ
-        // chưa đăng xuất sạch -> xóa lại session, ép về trang login.php và KHÔNG chấp nhận cookie cũ này!
-        if (staleOtherPreLoginCUser && String(cUser.value).trim() === staleOtherPreLoginCUser) {
+        const cleanLiveCUser = String(cUser.value).trim();
+        const isWrongPreLoginCUser = Boolean(staleOtherPreLoginCUser && cleanLiveCUser === staleOtherPreLoginCUser);
+        const isWrongTargetFbId = Boolean(expectedTargetFbId && cleanLiveCUser !== expectedTargetFbId);
+        // CHỐNG GHI ĐÈ NICK CŨ / LỆCH UID MỤC TIÊU: Nếu Chrome vẫn trả lại c_user của nick khác
+        // -> xóa lại session, ép về trang login.php và đăng nhập lại đúng nick mục tiêu!
+        if (isWrongPreLoginCUser || isWrongTargetFbId) {
           cUser = null;
-          if (loopTick <= 3 || (Date.now() - lastLoginRetryAt >= 4500)) {
+          if (wrongCUserRetryCount < 3 && (loopTick <= 3 || (Date.now() - lastLoginRetryAt >= 4500))) {
+            wrongCUserRetryCount++;
             lastLoginRetryAt = Date.now();
-            console.warn(`[LoginGuard] Phát hiện Chrome còn giữ cookie cũ của "${staleOtherAccountName}" (${staleOtherPreLoginCUser}), xóa phiên và ép đăng nhập lại...`);
+            console.warn(`[LoginGuard] Phát hiện c_user lệch (${cleanLiveCUser}, mong đợi ${expectedTargetFbId || ('khác ' + staleOtherPreLoginCUser)}), xóa phiên và ép đăng nhập lại (lần ${wrongCUserRetryCount}/3)...`);
             await chrome.tabs.update(tabId, { url: 'about:blank' }).catch(() => {});
             await clearAllFacebookSession();
             await new Promise(r => setTimeout(r, 600));
@@ -11896,7 +12048,7 @@ async function performFacebookLogin(m) {
           }
           continue;
         }
-        // Phiên đăng nhập thực tế đã thành công mỹ mãn! Đã có c_user và xs của nick mới!
+        // Phiên đăng nhập thực tế đã thành công mỹ mãn! Đã có c_user và xs của đúng nick mục tiêu!
         break;
       }
 
@@ -12187,6 +12339,10 @@ async function performFacebookLogin(m) {
     } else if (tabId) {
       await chrome.tabs.remove(tabId).catch(() => {});
       tabId = null;
+    }
+
+    if (!m.isBackground && savedAccountId) {
+      await clearAccountAutoReloginCooldown(savedAccountId).catch(() => {});
     }
 
     return { ok: true, cookies: cookieStr, cUser: cUser.value, token: activeToken, tabId, accountId: savedAccountId };
@@ -13412,11 +13568,11 @@ function handleRuntimeMessage(m, sender, reply) {
         }
         if (!acc) throw new Error('Không tìm thấy tài khoản: ' + m.accountId);
 
+        await withFacebookSessionLock(async () => {
         const activateSwitchSeq = beginSessionSwitch();
+        activeSessionSwitchCount++;
         try {
-          const parentAcc = (acc?.type === 'fanpage' && acc.parentAccountId)
-            ? accounts.find(a => a.id === acc.parentAccountId)
-            : null;
+          const parentAcc = acc?.type === 'fanpage' ? resolveFanpageParentAccount(acc, accounts) : null;
           const proxyToUse = m.bypassProxy ? null : (acc.proxy || parentAcc?.proxy || null);
           await ensureAccountProxyReady(proxyToUse, acc.name);
 
@@ -13452,10 +13608,12 @@ function handleRuntimeMessage(m, sender, reply) {
               targetTabId: reuseTabId,
               openFacebookTab: true,
               keepSession: true,
+              _holdsSessionLock: true,
               isBackground: !!m.background || m.activeTab === false
             });
             if (loginRes?.ok) {
               currentSessionAccountId = acc.id;
+              if (!m.background) await clearAccountAutoReloginCooldown(acc.id).catch(() => {});
               reply({
                 ok: true,
                 accountId: acc.id,
@@ -13627,10 +13785,12 @@ function handleRuntimeMessage(m, sender, reply) {
                   targetTabId: mainTab.id,
                   openFacebookTab: true,
                   keepSession: true,
+                  _holdsSessionLock: true,
                   isBackground: !!m.background || m.activeTab === false
                 });
                 if (loginRes?.ok) {
                   currentSessionAccountId = acc.id;
+                  if (!m.background) await clearAccountAutoReloginCooldown(acc.id).catch(() => {});
                   reply({
                     ok: true,
                     accountId: acc.id,
@@ -13653,6 +13813,7 @@ function handleRuntimeMessage(m, sender, reply) {
             }
           }
 
+          if (!m.background) await clearAccountAutoReloginCooldown(acc.id).catch(() => {});
           reply({
             ok: true,
             accountId: acc.id,
@@ -13663,8 +13824,10 @@ function handleRuntimeMessage(m, sender, reply) {
             hasCookies
           });
         } finally {
+          activeSessionSwitchCount = Math.max(0, activeSessionSwitchCount - 1);
           endSessionSwitch(activateSwitchSeq, 2500);
         }
+        });
       } catch (err) {
         reply({ ok: false, error: err.message, proxyError: Boolean(err?.isProxyError) });
       }
@@ -14785,11 +14948,7 @@ function handleRuntimeMessage(m, sender, reply) {
           const currentJob = c.jobs[c.index];
           const accountsList = await readAccounts();
           const acc = accountsList.find(a => a.id === accountId);
-          let parentAcc = null;
-          if (acc?.type === 'fanpage') {
-            parentAcc = (acc.parentAccountId ? accountsList.find(a => a.id === acc.parentAccountId) : null)
-              || accountsList.find(a => a.type !== 'fanpage' && (a.password || a.cookies));
-          }
+          const parentAcc = acc?.type === 'fanpage' ? resolveFanpageParentAccount(acc, accountsList) : null;
           const credAcc = (acc?.type === 'fanpage' && parentAcc) ? parentAcc : acc;
           const hasCredentials = Boolean(credAcc?.password && (credAcc?.email || credAcc?.fbId));
           const accRawCookies = (acc?.cookies && acc.cookies.trim()) ? acc.cookies : (parentAcc?.cookies || '');
@@ -14824,57 +14983,66 @@ function handleRuntimeMessage(m, sender, reply) {
             }
           }
 
+          let cooldownBlockedNote = '';
           if (hasCredentials && currentJob && !currentJob._reloginRetried) {
-            currentJob._reloginRetried = true;
-            currentJob.status = 'queued';
-            currentJob.note = '🔑 Phiên cookie đã hết hạn, đang tự động đăng nhập lại Facebook...';
-            c.breakNote = `🔑 Phiên "${c.accountName || accountId}" hết hạn — đang tự động đăng nhập lại...`;
-            c.active = { since: Date.now(), token: crypto.randomUUID(), tabId: null, dispatched: true };
-            await saveCampaigns(campaigns);
-            if (closeTabId) {
-              await safeRemoveFbTab(closeTabId);
-            }
+            const cooldownRemainMs = await getAccountAutoReloginRemainingMs(accountId);
+            if (cooldownRemainMs > 0) {
+              const remainMin = Math.max(1, Math.ceil(cooldownRemainMs / 60000));
+              cooldownBlockedNote = `🛡️ Nick vừa tự đăng nhập lại nhưng tiếp tục bị đăng xuất (còn ${remainMin} phút khóa an toàn chống Checkpoint 956/282). Đã tạm dừng và chuyển vào "${RELOGIN_ACCOUNT_GROUP}".`;
+            } else {
+              currentJob._reloginRetried = true;
+              currentJob.status = 'queued';
+              currentJob.note = '🔑 Phiên cookie đã hết hạn, đang tự động đăng nhập lại Facebook...';
+              c.breakNote = `🔑 Phiên "${c.accountName || accountId}" hết hạn — đang tự động đăng nhập lại...`;
+              c.active = { since: Date.now(), token: crypto.randomUUID(), tabId: null, dispatched: true };
+              await saveCampaigns(campaigns);
+              if (closeTabId) {
+                await safeRemoveFbTab(closeTabId);
+              }
 
-            try {
-              let reloginTabId = null;
-              await prepareAccountSession(accountId, {
-                forceRelogin: true,
-                onLoginTab: (tid) => { reloginTabId = tid; }
-              });
-              if (reloginTabId) {
-                await safeRemoveFbTab(reloginTabId);
+              await markAccountAutoReloginAttempt(accountId);
+
+              try {
+                let reloginTabId = null;
+                await prepareAccountSession(accountId, {
+                  forceRelogin: true,
+                  onLoginTab: (tid) => { reloginTabId = tid; }
+                });
+                if (reloginTabId) {
+                  await safeRemoveFbTab(reloginTabId);
+                }
+                const refreshedCampaigns = await readCampaigns();
+                const rc = refreshedCampaigns[accountId];
+                if (rc && rc.state === 'running') {
+                  rc.active = null;
+                  rc.breakNote = '✅ Đã đăng nhập lại thành công, chuẩn bị thử lại nhóm...';
+                  await saveCampaigns(refreshedCampaigns);
+                  await scheduleAccountTick(accountId, Date.now() + 1500);
+                }
+                return { ok: true };
+              } catch (reloginErr) {
+                const errCampaigns = await readCampaigns();
+                const ec = errCampaigns[accountId] || c;
+                const errMsg = reloginErr?.message || m.note || 'Tài khoản Facebook hết phiên đăng nhập.';
+                if (ec.jobs?.[ec.index]) {
+                  ec.jobs[ec.index].status = 'error';
+                  ec.jobs[ec.index].note = errMsg;
+                  ec.jobs[ec.index].doneAt = Date.now();
+                }
+                await flagAccountNeedsRelogin(accountId, errMsg).catch(() => {});
+                await pauseCampaignAndWakeNext(accountId, { ...errCampaigns, [accountId]: ec }, {
+                  breakNote: '🔑 ' + errMsg,
+                  zaloKind: 'stopped',
+                  groupUrl: ec.jobs?.[ec.index]?.url,
+                  postedCount: ec.postedCount || 0,
+                  totalJobs: ec.jobs?.length || 0
+                });
+                return { ok: true };
               }
-              const refreshedCampaigns = await readCampaigns();
-              const rc = refreshedCampaigns[accountId];
-              if (rc && rc.state === 'running') {
-                rc.active = null;
-                rc.breakNote = '✅ Đã đăng nhập lại thành công, chuẩn bị thử lại nhóm...';
-                await saveCampaigns(refreshedCampaigns);
-                await scheduleAccountTick(accountId, Date.now() + 1500);
-              }
-              return { ok: true };
-            } catch (reloginErr) {
-              const errCampaigns = await readCampaigns();
-              const ec = errCampaigns[accountId] || c;
-              const errMsg = reloginErr?.message || m.note || 'Tài khoản Facebook hết phiên đăng nhập.';
-              if (ec.jobs?.[ec.index]) {
-                ec.jobs[ec.index].status = 'error';
-                ec.jobs[ec.index].note = errMsg;
-                ec.jobs[ec.index].doneAt = Date.now();
-              }
-              await flagAccountNeedsRelogin(accountId, errMsg).catch(() => {});
-              await pauseCampaignAndWakeNext(accountId, { ...errCampaigns, [accountId]: ec }, {
-                breakNote: '🔑 ' + errMsg,
-                zaloKind: 'stopped',
-                groupUrl: ec.jobs?.[ec.index]?.url,
-                postedCount: ec.postedCount || 0,
-                totalJobs: ec.jobs?.length || 0
-              });
-              return { ok: true };
             }
           }
 
-          const finalExpiredNote = String(m.note || 'Tài khoản Facebook chưa đăng nhập hoặc Cookie đã hết hạn.').slice(0, 500);
+          const finalExpiredNote = String(cooldownBlockedNote || m.note || 'Tài khoản Facebook chưa đăng nhập hoặc Cookie đã hết hạn.').slice(0, 500);
           if (currentJob) {
             currentJob.status = 'error';
             currentJob.note = finalExpiredNote;
