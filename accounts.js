@@ -24,10 +24,12 @@ import {
   normalizeProxyString,
   RELOGIN_ACCOUNT_GROUP,
   isAccountReloginRequired,
+  selectExpiredAccountsForBatchRelogin,
+  restoreAccountAfterBatchRelogin,
   mergeIsolatedAccountsFromSource,
   snapshotOpenEditBox,
   restoreOpenEditBox
-} from './core.js';
+} from './core.js?v=20270101_1710';
 import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones, deduplicateAccountList } from './supabase.js?v=20261230_0910';
 
 const $ = id => document.getElementById(id);
@@ -1977,6 +1979,9 @@ async function render(opts = {}) {
     }
   };
   updateGroupDropdowns();
+  if (typeof updateExpiredReloginButton === 'function') {
+    updateExpiredReloginButton(accounts);
+  }
 
   // Tính số lượng tài khoản theo nhóm
   const totalCount = personalAccounts.length;
@@ -3002,95 +3007,213 @@ document.querySelectorAll('.logout-fb-quick-btn').forEach(btn => {
   btn.onclick = logoutFacebookOnChrome;
 });
 
-// ── Nút Tự động đăng nhập lại tất cả tài khoản (Batch Auto-Relogin) ───────
+// ── Nút 1-click Tự cứu các nick bị out (ACC ĐĂNG NHẬP LẠI) & Tự động đăng nhập lại tất cả ──
+const autoReloginExpiredBtn = $('autoReloginExpiredBtn');
 const autoReloginAllBtn = $('autoReloginAllBtn');
-if (autoReloginAllBtn) {
-  autoReloginAllBtn.onclick = async () => {
-    const accs = await loadAccounts();
+const stopAutoReloginBtn = $('stopAutoReloginBtn');
+let _batchReloginRunning = false;
+let _batchReloginStopRequested = false;
+
+function updateExpiredReloginButton(accounts = []) {
+  if (!autoReloginExpiredBtn) return;
+  if (_batchReloginRunning) return;
+  const { totalExpired, eligible } = selectExpiredAccountsForBatchRelogin(accounts);
+  const countSpan = $('autoReloginExpiredCount');
+  if (countSpan) countSpan.textContent = String(totalExpired);
+  if (totalExpired > 0) {
+    autoReloginExpiredBtn.style.display = '';
+    autoReloginExpiredBtn.title = `Chỉ tự động đăng nhập lại ${eligible.length}/${totalExpired} nick đang bị out (ACC ĐĂNG NHẬP LẠI) có lưu Mật khẩu, bỏ qua nhanh nick Checkpoint/Proxy lỗi và tự trả về nhóm cũ`;
+  } else {
+    autoReloginExpiredBtn.style.display = 'none';
+  }
+}
+
+if (stopAutoReloginBtn) {
+  stopAutoReloginBtn.onclick = () => {
+    if (!_batchReloginRunning) return;
+    _batchReloginStopRequested = true;
+    stopAutoReloginBtn.disabled = true;
+    stopAutoReloginBtn.textContent = '⏳ Đang dừng...';
+    msg('⏹️ Đang dừng sau khi hoàn tất tài khoản hiện tại...', 'warn');
+  };
+}
+
+async function waitInterruptibleGap(totalMs) {
+  const stepMs = 400;
+  let elapsed = 0;
+  while (elapsed < totalMs && !_batchReloginStopRequested) {
+    const chunk = Math.min(stepMs, totalMs - elapsed);
+    await new Promise(r => setTimeout(r, chunk));
+    elapsed += chunk;
+  }
+}
+
+async function runBatchAutoRelogin({ mode = 'expired', triggerBtn = null } = {}) {
+  if (_batchReloginRunning) {
+    msg('⏳ Quá trình tự động đăng nhập lại đang chạy, vui lòng chờ hoặc bấm Dừng.', 'warn');
+    return;
+  }
+
+  const accs = await loadAccounts();
+  let eligible = [];
+  let missingCredentials = [];
+
+  if (mode === 'expired') {
+    const sel = selectExpiredAccountsForBatchRelogin(accs);
+    if (sel.totalExpired === 0) {
+      msg('✅ Hiện không có tài khoản nào trong nhóm ACC ĐĂNG NHẬP LẠI.', 'ok');
+      updateExpiredReloginButton(accs);
+      return;
+    }
+    eligible = sel.eligible;
+    missingCredentials = sel.missingCredentials;
+    if (eligible.length === 0) {
+      const names = missingCredentials.map(a => a.name || a.fbId || a.id).join(', ');
+      alert(`Có ${sel.totalExpired} tài khoản đang bị out nhưng chưa lưu Mật khẩu (${names}).\n\nHãy bấm ⚙️ (Cài đặt) bổ sung Mật khẩu & Mã 2FA Secret Key hoặc dán Cookie mới.`);
+      return;
+    }
+    const missNote = missingCredentials.length > 0
+      ? `\n• Bỏ qua ${missingCredentials.length} nick thiếu Mật khẩu: ${missingCredentials.map(a => a.name).join(', ')}`
+      : '';
+    const ok = confirm(
+      `🔑 Tự cứu ${eligible.length} nick đang bị out (ACC ĐĂNG NHẬP LẠI):\n` +
+      `• Chạy ngầm lần lượt từng nick (giãn cách 5-8 giây/nick để an toàn chống 956/282).\n` +
+      `• Tự giải mã 2FA, gặp Checkpoint/sai Pass/Proxy lỗi sẽ bỏ qua nhanh sang nick kế tiếp.\n` +
+      `• Nick đăng nhập thành công sẽ tự trả về đúng nhóm cũ.${missNote}\n\n` +
+      `Bắt đầu ngay?`
+    );
+    if (!ok) return;
+  } else {
     const personal = accs.filter(a => a.type !== 'fanpage');
     if (personal.length === 0) {
       msg('Chưa có tài khoản Facebook nào trong danh sách.');
       return;
     }
-
-    const eligible = personal.filter(a => a.password && (a.email || a.fbId));
+    eligible = personal.filter(a => a.password && (a.email || a.fbId));
     if (eligible.length === 0) {
       alert('Không có tài khoản nào có lưu Mật khẩu để tự động đăng nhập!\n\nHãy bấm vào biểu tượng ⚙️ (Cài đặt) của từng nick để bổ sung Mật khẩu và Mã 2FA Secret Key (chuỗi 16-32 ký tự). Khi đó hệ thống sẽ tự động đăng nhập mà không cần nhập tay.');
       return;
     }
-
     const ok = confirm(`Hệ thống sẽ lần lượt tự động đăng nhập và cập nhật Cookie mới cho ${eligible.length} tài khoản có lưu Mật khẩu.\n\nTrong quá trình chạy, tab Facebook sẽ mở ngầm để tự điền thông tin và giải mã 2FA.\n\nBạn có muốn bắt đầu không?`);
     if (!ok) return;
+  }
 
-    autoReloginAllBtn.disabled = true;
-    const originalText = autoReloginAllBtn.innerHTML;
+  _batchReloginRunning = true;
+  _batchReloginStopRequested = false;
+  if (autoReloginExpiredBtn) autoReloginExpiredBtn.disabled = true;
+  if (autoReloginAllBtn) autoReloginAllBtn.disabled = true;
+  if (stopAutoReloginBtn) {
+    stopAutoReloginBtn.style.display = '';
+    stopAutoReloginBtn.disabled = false;
+    stopAutoReloginBtn.textContent = '⏹️ Dừng cứu nick';
+  }
+  const originalText = triggerBtn ? triggerBtn.innerHTML : '';
 
-    let successCount = 0;
-    let failCount = 0;
+  let successCount = 0;
+  let failCount = 0;
+  const rescuedNames = [];
+  const failedDetails = [];
 
+  try {
     for (let i = 0; i < eligible.length; i++) {
+      if (_batchReloginStopRequested) break;
       const acc = eligible[i];
-      autoReloginAllBtn.innerHTML = `⏳ Đang đăng nhập (${i + 1}/${eligible.length}): ${acc.name}...`;
-      msg(`⏳ [${i + 1}/${eligible.length}] Đang tự động đăng nhập cho "${acc.name}"...`);
+      if (triggerBtn) {
+        triggerBtn.innerHTML = `⏳ Đang cứu (${i + 1}/${eligible.length}): ${acc.name}...`;
+      }
+      msg(`⏳ [${i + 1}/${eligible.length}] Đang tự động đăng nhập lại cho "${acc.name}"...`, 'info');
 
       try {
         const isLast = (i === eligible.length - 1);
+        const keepOpen = (mode === 'all') && isLast;
         const loginRes = await sendExtensionCommand({
           type: 'DO_LOGIN',
           email: acc.email || acc.fbId,
           password: acc.password,
           twoFactor: acc.twoFactor || null,
-          proxy: acc.proxy || null,
+          proxy: acc.proxy || '',
+          accountName: acc.name || '',
           existingAccountId: acc.id,
-          openFacebookTab: isLast,
-          keepSession: isLast,
-          isBackground: !isLast
+          openFacebookTab: keepOpen,
+          keepSession: keepOpen,
+          isBackground: !keepOpen,
+          failFastOnChallenge: mode === 'expired',
+          clearReloginCooldown: true
         });
 
         if (loginRes?.ok && loginRes.cookies) {
           const currentAccs = await loadAccounts();
           const target = currentAccs.find(a => a.id === acc.id);
           if (target && !isCUserOwnedByAnotherAccount(currentAccs, target.id, loginRes.cUser, target.email)) {
-            target.cookies = loginRes.cookies;
-            if (loginRes.token) target.token = loginRes.token;
-            if (loginRes.cUser) target.fbId = loginRes.cUser;
-            target.lastCookieSync = Date.now();
-            if (isAccountReloginRequired(target)) {
-              if (target.accountGroup === RELOGIN_ACCOUNT_GROUP) {
-                target.accountGroup = (target.previousReloginGroup && target.previousReloginGroup !== RELOGIN_ACCOUNT_GROUP && target.previousReloginGroup !== 'Acc nuôi')
-                  ? target.previousReloginGroup
-                  : '';
-                const restoredTs = Math.max(Number(target.accountGroupUpdatedAt) || 0, Number(target.reloginFlaggedAt) || 0);
-                if (restoredTs > 0) target.accountGroupUpdatedAt = restoredTs;
-              }
-              target.reloginRequired = false;
-              target.reloginResolvedAt = target.lastCookieSync;
-              delete target.reloginFlaggedAt;
-              delete target.reloginReason;
-              delete target.previousReloginGroup;
-            }
+            const { restoredGroup } = restoreAccountAfterBatchRelogin(currentAccs, target.id, loginRes, Date.now());
             await saveAccounts(currentAccs);
+            rescuedNames.push(restoredGroup ? `${acc.name} → ${restoredGroup}` : acc.name);
+          } else {
+            rescuedNames.push(acc.name);
           }
           successCount++;
-          msg(`✅ [${i + 1}/${eligible.length}] Đăng nhập thành công: "${acc.name}"!`, 'ok');
+          msg(`✅ [${i + 1}/${eligible.length}] Cứu thành công: "${acc.name}"!`, 'ok');
+          await render();
         } else {
           failCount++;
-          msg(`⚠️ [${i + 1}/${eligible.length}] "${acc.name}": ${loginRes?.error || 'Lỗi đăng nhập'}`, 'err');
+          const reason = String(loginRes?.error || 'Lỗi đăng nhập').slice(0, 180);
+          failedDetails.push(`• ${acc.name}: ${reason}`);
+          const currentAccs = await loadAccounts();
+          const target = currentAccs.find(a => a.id === acc.id);
+          if (target && isAccountReloginRequired(target)) {
+            target.reloginReason = reason;
+            await saveAccounts(currentAccs);
+          }
+          msg(`⚠️ [${i + 1}/${eligible.length}] "${acc.name}": ${reason}`, 'err');
         }
       } catch (err) {
         failCount++;
-        msg(`❌ [${i + 1}/${eligible.length}] Lỗi "${acc.name}": ${err.message}`, 'err');
+        const reason = String(err?.message || 'Lỗi không xác định').slice(0, 180);
+        failedDetails.push(`• ${acc.name}: ${reason}`);
+        msg(`❌ [${i + 1}/${eligible.length}] Lỗi "${acc.name}": ${reason}`, 'err');
       }
 
-      await new Promise(r => setTimeout(r, 1200));
+      if (i < eligible.length - 1 && !_batchReloginStopRequested) {
+        const gapMs = mode === 'expired'
+          ? (5000 + Math.floor(Math.random() * 3000))
+          : 1200;
+        await waitInterruptibleGap(gapMs);
+      }
     }
+  } finally {
+    const wasStopped = _batchReloginStopRequested;
+    _batchReloginRunning = false;
+    _batchReloginStopRequested = false;
+    if (triggerBtn && originalText) triggerBtn.innerHTML = originalText;
+    if (autoReloginExpiredBtn) autoReloginExpiredBtn.disabled = false;
+    if (autoReloginAllBtn) autoReloginAllBtn.disabled = false;
+    if (stopAutoReloginBtn) {
+      stopAutoReloginBtn.style.display = 'none';
+      stopAutoReloginBtn.disabled = false;
+    }
+    await render();
 
-    autoReloginAllBtn.disabled = false;
-    autoReloginAllBtn.innerHTML = originalText;
-    render();
+    const lines = [
+      wasStopped ? '⏹️ Đã dừng tự cứu nick bị out:' : '🎉 Hoàn tất tự động đăng nhập lại:',
+      `• Thành công & trả về nhóm cũ: ${successCount}/${eligible.length} tài khoản`,
+      `• Cần kiểm tra tay: ${failCount} tài khoản`
+    ];
+    if (missingCredentials.length > 0) {
+      lines.push(`• Thiếu Mật khẩu (bỏ qua): ${missingCredentials.length} tài khoản`);
+    }
+    if (failedDetails.length > 0) {
+      lines.push('', 'Chi tiết nick cần kiểm tra:', ...failedDetails.slice(0, 10));
+      if (failedDetails.length > 10) lines.push(`... và ${failedDetails.length - 10} nick khác.`);
+    }
+    alert(lines.join('\n'));
+  }
+}
 
-    alert(`🎉 Hoàn tất tự động đăng nhập:\n• Thành công: ${successCount}/${eligible.length} tài khoản\n• Cần kiểm tra lại: ${failCount} tài khoản`);
-  };
+if (autoReloginExpiredBtn) {
+  autoReloginExpiredBtn.onclick = () => runBatchAutoRelogin({ mode: 'expired', triggerBtn: autoReloginExpiredBtn });
+}
+if (autoReloginAllBtn) {
+  autoReloginAllBtn.onclick = () => runBatchAutoRelogin({ mode: 'all', triggerBtn: autoReloginAllBtn });
 }
 
 // Lắng nghe tiến trình đăng nhập thời gian thực và tự động cập nhật cookie từ worker

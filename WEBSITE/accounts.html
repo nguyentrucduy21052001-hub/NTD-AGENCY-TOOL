@@ -743,6 +743,12 @@
       </div>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn btn-light" id="autoReloginExpiredBtn" title="Chỉ tự động đăng nhập lại các nick đang bị out (ACC ĐĂNG NHẬP LẠI) có lưu Mật khẩu &amp; 2FA, bỏ qua nhanh nick Checkpoint/Proxy lỗi và tự trả về nhóm cũ" style="font-size:11px;padding:6px 12px;border:1px solid #f59e0b;color:#b45309;font-weight:700;white-space:nowrap;background:#fffbeb;display:none">
+        🔑 Tự cứu nick bị out (<span id="autoReloginExpiredCount">0</span>)
+      </button>
+      <button type="button" class="btn btn-light" id="stopAutoReloginBtn" title="Dừng quá trình tự động đăng nhập lại hàng loạt sau khi xong nick hiện tại" style="font-size:11px;padding:6px 12px;border:1px solid #ef4444;color:#dc2626;font-weight:700;white-space:nowrap;background:#fef2f2;display:none">
+        ⏹️ Dừng cứu nick
+      </button>
       <button type="button" class="btn btn-light" id="autoReloginAllBtn" title="Tự động đăng nhập lại lần lượt tất cả tài khoản có lưu Mật khẩu &amp; 2FA để cập nhật phiên Cookie mới sạch sẽ mà không cần bấm từng nick" style="font-size:11px;padding:6px 12px;border:1px solid #3b82f6;color:#1d4ed8;font-weight:700;white-space:nowrap;background:#eff6ff">
         ⚡ Tự động đăng nhập lại tất cả nick
       </button>
@@ -797,7 +803,7 @@
     </div>
   </div>
 </main>
-<script type="module" src="accounts.js?v=20261230_0855"></script>
+<script type="module" src="accounts.js?v=20270101_1710"></script>
 <script type="module" src="sidebar.js?v=20261226_1415"></script>
 </body>
 </html>

@@ -12341,7 +12341,7 @@ async function performFacebookLoginInner(m) {
       tabId = null;
     }
 
-    if (!m.isBackground && savedAccountId) {
+    if ((!m.isBackground || m.clearReloginCooldown) && savedAccountId) {
       await clearAccountAutoReloginCooldown(savedAccountId).catch(() => {});
     }
 

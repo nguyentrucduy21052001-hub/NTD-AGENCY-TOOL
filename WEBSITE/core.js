@@ -1782,6 +1782,120 @@ export function isAccountReloginRequired(acc) {
   return acc.reloginRequired === true || acc.accountGroup === RELOGIN_ACCOUNT_GROUP;
 }
 
+/**
+ * Chọn lọc danh sách nick cá nhân đang bị out (ACC ĐĂNG NHẬP LẠI) để tự động đăng nhập lại hàng loạt.
+ * - Tự động gom cả nick mẹ của các Fanpage đang bị out (khớp parentAccountId -> cookie c_user -> email).
+ * - Tách rõ nick đủ điều kiện (có email/UID + mật khẩu) và nick thiếu mật khẩu.
+ */
+export function selectExpiredAccountsForBatchRelogin(accounts = []) {
+  const list = Array.isArray(accounts) ? accounts.filter(Boolean) : [];
+  const personal = list.filter(a => a.type !== 'fanpage');
+  const seenIds = new Set();
+  const expiredTargets = [];
+  let totalFlaggedRecords = 0;
+
+  const findParentForFanpage = (fp) => {
+    if (fp.parentAccountId) {
+      const byId = personal.find(p => p.id === fp.parentAccountId);
+      if (byId) return byId;
+    }
+    const fpCookieUid = typeof fp.cookies === 'string'
+      ? ((fp.cookies.match(/(?:^|;\s*)c_user=(\d+)/) || [])[1] || '')
+      : '';
+    if (fpCookieUid) {
+      const byUid = personal.find(p => {
+        const pUid = String(p.fbId || '').trim() || ((typeof p.cookies === 'string' && (p.cookies.match(/(?:^|;\s*)c_user=(\d+)/) || [])[1]) || '');
+        return pUid === fpCookieUid;
+      });
+      if (byUid) return byUid;
+    }
+    const fpEmail = String(fp.email || '').trim().toLowerCase();
+    if (fpEmail) {
+      const byEmail = personal.find(p => String(p.email || '').trim().toLowerCase() === fpEmail);
+      if (byEmail) return byEmail;
+    }
+    return null;
+  };
+
+  for (const acc of list) {
+    if (!isAccountReloginRequired(acc)) continue;
+    totalFlaggedRecords++;
+    const resolved = acc.type === 'fanpage' ? findParentForFanpage(acc) : acc;
+    if (resolved && resolved.id && !seenIds.has(resolved.id)) {
+      seenIds.add(resolved.id);
+      expiredTargets.push(resolved);
+    }
+  }
+
+  const eligible = [];
+  const missingCredentials = [];
+  for (const acc of expiredTargets) {
+    const hasCreds = Boolean(String(acc.password || '').trim() && (String(acc.email || '').trim() || String(acc.fbId || '').trim()));
+    if (hasCreds) eligible.push(acc);
+    else missingCredentials.push(acc);
+  }
+
+  return {
+    totalExpired: totalFlaggedRecords,
+    targets: expiredTargets,
+    eligible,
+    missingCredentials
+  };
+}
+
+/**
+ * Cập nhật cookie mới, gỡ cờ ACC ĐĂNG NHẬP LẠI và trả nick (cùng Fanpage con nếu có) về đúng nhóm cũ sau khi cứu thành công.
+ */
+export function restoreAccountAfterBatchRelogin(accounts = [], targetId = '', loginRes = {}, now = Date.now()) {
+  if (!Array.isArray(accounts) || !targetId || !loginRes?.cookies) return { updated: false, restoredGroup: '' };
+  const target = accounts.find(a => a && a.id === targetId);
+  if (!target) return { updated: false, restoredGroup: '' };
+
+  const cleanCUser = String(loginRes.cUser || '').trim();
+  const clearAndRestoreOne = (acc) => {
+    let restoredGroup = acc.accountGroup || '';
+    if (isAccountReloginRequired(acc) || acc.accountGroup === RELOGIN_ACCOUNT_GROUP) {
+      if (acc.accountGroup === RELOGIN_ACCOUNT_GROUP) {
+        restoredGroup = (acc.previousReloginGroup && acc.previousReloginGroup !== RELOGIN_ACCOUNT_GROUP && acc.previousReloginGroup !== 'Acc nuôi')
+          ? acc.previousReloginGroup
+          : '';
+        acc.accountGroup = restoredGroup;
+        const restoredTs = Math.max(Number(acc.accountGroupUpdatedAt) || 0, Number(acc.reloginFlaggedAt) || 0, now);
+        acc.accountGroupUpdatedAt = restoredTs;
+      }
+      acc.reloginRequired = false;
+      acc.reloginResolvedAt = now;
+      delete acc.reloginFlaggedAt;
+      delete acc.reloginReason;
+      delete acc.previousReloginGroup;
+    }
+    return restoredGroup;
+  };
+
+  target.cookies = loginRes.cookies;
+  if (loginRes.token) target.token = loginRes.token;
+  if (cleanCUser) target.fbId = cleanCUser;
+  target.lastCookieSync = now;
+  target.status = 'active';
+  target.errorMsg = null;
+  const restoredGroup = clearAndRestoreOne(target);
+
+  for (const acc of accounts) {
+    if (!acc || acc.type !== 'fanpage') continue;
+    const fpCookieUid = typeof acc.cookies === 'string'
+      ? ((acc.cookies.match(/(?:^|;\s*)c_user=(\d+)/) || [])[1] || '')
+      : '';
+    const isChild = acc.parentAccountId === target.id || (cleanCUser && fpCookieUid === cleanCUser);
+    if (isChild) {
+      acc.cookies = loginRes.cookies;
+      acc.lastCookieSync = now;
+      clearAndRestoreOne(acc);
+    }
+  }
+
+  return { updated: true, restoredGroup };
+}
+
 export function isAccountRateLimitActive(acc, now = Date.now()) {
   if (!acc || typeof acc !== 'object') return false;
   const restrictedAt = Number(acc.rateLimitRestrictedAt) || 0;

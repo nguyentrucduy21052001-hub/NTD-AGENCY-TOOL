@@ -208,3 +208,51 @@ test('parseProxyString enforces strict ports and handles mixed colon+whitespace 
   assert.equal(parseProxyString('1.2.3.4:0'), null);
   assert.equal(parseProxyString('user:pass@1.2.3.4:8080xyz'), null);
 });
+
+test('selectExpiredAccountsForBatchRelogin filters only ACC DANG NHAP LAI accounts, resolves fanpage parent, and splits missing credentials', async () => {
+  const { selectExpiredAccountsForBatchRelogin, restoreAccountAfterBatchRelogin, RELOGIN_ACCOUNT_GROUP } = await import('../core.js');
+  const accounts = [
+    { id: 'healthy-1', name: 'Nick Khoe', type: 'personal', fbId: '1001', email: 'a@b.com', password: 'p1', accountGroup: 'Spam 1', reloginRequired: false },
+    { id: 'exp-1', name: 'Quan Minh', type: 'personal', fbId: '1002', email: '036468', password: 'p2', twoFactor: '2FAKEY', accountGroup: RELOGIN_ACCOUNT_GROUP, previousReloginGroup: 'Spam 1', reloginRequired: true, reloginFlaggedAt: 1000 },
+    { id: 'exp-nopass', name: 'Cookie Only', type: 'personal', fbId: '1003', email: '', password: '', accountGroup: RELOGIN_ACCOUNT_GROUP, reloginRequired: true, reloginFlaggedAt: 1000 },
+    { id: 'parent-1', name: 'Anh Tu', type: 'personal', fbId: '1004', email: '093478', password: 'p4', accountGroup: 'Spam 1', reloginRequired: false },
+    { id: 'fp-1', name: 'An Giang', type: 'fanpage', pageId: '9999', cookies: 'c_user=1004; xs=old', accountGroup: RELOGIN_ACCOUNT_GROUP, previousReloginGroup: 'Fanpage 1', reloginRequired: true, reloginFlaggedAt: 2000 }
+  ];
+
+  const sel = selectExpiredAccountsForBatchRelogin(accounts);
+  assert.equal(sel.totalExpired, 3);
+  assert.deepEqual(sel.eligible.map(a => a.id), ['exp-1', 'parent-1']);
+  assert.deepEqual(sel.missingCredentials.map(a => a.id), ['exp-nopass']);
+
+  // Restore personal account exp-1 -> returns to Spam 1 and clears relogin flags
+  const r1 = restoreAccountAfterBatchRelogin(accounts, 'exp-1', { cookies: 'c_user=1002; xs=fresh1', cUser: '1002', token: 'EAAG_1' }, 5000);
+  assert.equal(r1.updated, true);
+  assert.equal(r1.restoredGroup, 'Spam 1');
+  const exp1 = accounts.find(a => a.id === 'exp-1');
+  assert.equal(exp1.accountGroup, 'Spam 1');
+  assert.equal(exp1.reloginRequired, false);
+  assert.equal(exp1.reloginResolvedAt, 5000);
+  assert.equal(exp1.accountGroupUpdatedAt, 5000);
+
+  // Restore parent-1 -> also clears child fanpage fp-1 via cookie c_user match!
+  const r2 = restoreAccountAfterBatchRelogin(accounts, 'parent-1', { cookies: 'c_user=1004; xs=fresh4', cUser: '1004' }, 6000);
+  assert.equal(r2.updated, true);
+  const fp1 = accounts.find(a => a.id === 'fp-1');
+  assert.equal(fp1.accountGroup, 'Fanpage 1');
+  assert.equal(fp1.reloginRequired, false);
+  assert.equal(fp1.cookies, 'c_user=1004; xs=fresh4');
+});
+
+test('accounts.html and accounts.js wire 1-click expired-accounts relogin with Stop button and failFastOnChallenge', async () => {
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../accounts.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../accounts.js', import.meta.url), 'utf8');
+
+  assert.match(html, /id="autoReloginExpiredBtn"/);
+  assert.match(html, /id="autoReloginExpiredCount"/);
+  assert.match(html, /id="stopAutoReloginBtn"/);
+  assert.match(js, /selectExpiredAccountsForBatchRelogin/);
+  assert.match(js, /restoreAccountAfterBatchRelogin/);
+  assert.match(js, /failFastOnChallenge:\s*mode === 'expired'/);
+  assert.match(js, /clearReloginCooldown:\s*true/);
+});
