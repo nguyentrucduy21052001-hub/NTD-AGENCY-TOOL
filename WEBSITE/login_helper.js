@@ -414,6 +414,17 @@
         return { ok: false, error: 'Không tìm thấy nút Đăng nhập.' };
       }
 
+      const isLoginFormBusy = () => {
+        try {
+          const scope = form || document;
+          const busyEl = scope.querySelector('[role="progressbar"], [aria-busy="true"], [aria-label*="Đang tải" i], [aria-label*="Loading" i]');
+          if (busyEl && isVisibleElement(busyEl)) return true;
+          const btnCheck = findLoginButton(findPasswordInput());
+          if (btnCheck && (btnCheck.disabled || btnCheck.getAttribute('aria-disabled') === 'true' || btnCheck.getAttribute('aria-busy') === 'true')) return true;
+        } catch (_) {}
+        return false;
+      };
+
       // Bấm nút đăng nhập sau 60ms để hàm kịp trả lời kết quả về worker.js
       // Điều này ngăn chặn việc đứt gãy message channel khi trang bắt đầu chuyển hướng (navigation)
       setTimeout(() => {
@@ -430,20 +441,22 @@
           }
         } catch (_) {}
 
-        // Dự phòng: sau 900ms nếu vẫn đang ở form đăng nhập (Comet React chưa submit), bấm lại bằng Enter / requestSubmit
+        // Dự phòng: sau 2800ms nếu vẫn ở form đăng nhập VÀ KHÔNG đang xoay loading spinner (Comet React chưa submit), mới bấm lại 1 lần
         setTimeout(() => {
           try {
+            if (isLoginFormBusy()) return;
             const stillHasPass = findPasswordInput();
             if (stillHasPass && stillHasPass.value) {
               const btnNow = findLoginButton(stillHasPass);
-              if (btnNow && !btnNow.disabled && btnNow.getAttribute('aria-disabled') !== 'true') {
+              if (btnNow && !btnNow.disabled && btnNow.getAttribute('aria-disabled') !== 'true' && btnNow.getAttribute('aria-busy') !== 'true') {
                 clickElementReliably(btnNow);
+              } else {
+                stillHasPass.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13 }));
+                stillHasPass.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13 }));
               }
-              stillHasPass.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13 }));
-              stillHasPass.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13 }));
             }
           } catch (_) {}
-        }, 900);
+        }, 2800);
 
         // Tự động kiểm tra và bấm qua các thông báo "Lưu trình duyệt" / "Tiếp tục" / "Đây là tôi" sau khi submit
         let postClickChecks = 0;

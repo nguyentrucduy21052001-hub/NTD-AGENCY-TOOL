@@ -11742,6 +11742,11 @@ async function inspectTabFacebookAuthState(tabId) {
       const hasSavedProfile = (hasContinueBtn || hasSwitchAccountBtn) && (hasCreateAccountBtn || hasLoggedOutBanner || !document.querySelector('[role="feed"]'));
 
       const isLoginUrl = /\/login|\/checkpoint|login\.php|\/auth/i.test(location.pathname || '') || location.href.includes('login_attempt');
+      const isLoginSubmitting = Boolean(
+        (hasPasswordInput || hasEmailInput) && (
+          document.querySelector('[role="progressbar"], [aria-busy="true"], [aria-label*="Đang tải" i], [aria-label*="Loading" i]')
+        )
+      );
 
       const isLoggedOut = Boolean(
         isLoginUrl ||
@@ -11762,6 +11767,7 @@ async function inspectTabFacebookAuthState(tabId) {
         hasSwitchAccountBtn,
         hasContinueBtn,
         hasSavedProfile,
+        isLoginSubmitting,
         isLoggedOut
       };
     }
@@ -11829,14 +11835,32 @@ async function performFacebookLoginInner(m) {
     let staleOtherAccountName = '';
     let staleOtherPreLoginCUser = '';
     let expectedTargetFbId = '';
+    let preservedTargetDatr = '';
     let storedAccsForLogin = [];
     try {
       storedAccsForLogin = await readAccounts().catch(() => []);
       if (m.existingAccountId) {
         const targetExistingAcc = storedAccsForLogin.find(a => a && a.id === m.existingAccountId);
-        expectedTargetFbId = targetExistingAcc
+        const rawTargetFbId = targetExistingAcc
           ? (String(targetExistingAcc.fbId || '').trim() || ((targetExistingAcc.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || ''))
           : '';
+        // Chỉ khóa theo expectedTargetFbId nếu UID đó không bị trùng sang tài khoản cá nhân khác (email khác)
+        // Giúp tự chữa lành những nick từng bị lưu lệch fbId thay vì vòng lặp đăng nhập mãi
+        const targetEmailNorm = String(targetExistingAcc?.email || m.email || '').trim().toLowerCase();
+        const isDuplicateFbIdOnOtherEmail = Boolean(rawTargetFbId && storedAccsForLogin.some(other => {
+          if (!other || other.type === 'fanpage' || other.id === m.existingAccountId) return false;
+          const oFbId = String(other.fbId || '').trim() || ((other.cookies || '').match(/(?:^|;\s*)c_user=(\d+)/)?.[1] || '');
+          if (oFbId !== rawTargetFbId) return false;
+          const oEmail = String(other.email || '').trim().toLowerCase();
+          return Boolean(targetEmailNorm && oEmail && oEmail !== targetEmailNorm);
+        }));
+        if (rawTargetFbId && !isDuplicateFbIdOnOtherEmail) {
+          expectedTargetFbId = rawTargetFbId;
+          const datrM = typeof targetExistingAcc?.cookies === 'string'
+            ? targetExistingAcc.cookies.match(/(?:^|;\s*)datr=([^;\s]+)/)
+            : null;
+          if (datrM && datrM[1]) preservedTargetDatr = datrM[1].trim();
+        }
       }
     } catch (_) {}
     if (preLoginCUser) {
@@ -11899,6 +11923,20 @@ async function performFacebookLoginInner(m) {
 
     // ── 1. Xóa sạch session và cookies Facebook hiện có trên trình duyệt ─
     await clearAllFacebookSession();
+    // Giữ lại cookie thiết bị datr gốc của chính nick đang đăng nhập lại (nếu duy nhất) để Facebook nhận diện trình duyệt quen, tránh ép QR/Checkpoint/đá phiên
+    if (preservedTargetDatr) {
+      await chrome.cookies.set({
+        url: 'https://www.facebook.com/',
+        domain: '.facebook.com',
+        name: 'datr',
+        value: preservedTargetDatr,
+        path: '/',
+        secure: true,
+        httpOnly: true,
+        sameSite: 'no_restriction',
+        expirationDate: Math.floor(Date.now() / 1000) + (365 * 24 * 3600)
+      }).catch(() => {});
+    }
     // Đặt cookie locale=vi_VN trước khi mở trang đăng nhập để form đăng nhập/2FA hiển thị tiếng Việt
     await chrome.cookies.set({
       url: 'https://www.facebook.com/',
@@ -12003,6 +12041,7 @@ async function performFacebookLoginInner(m) {
     let last2FaAttemptAt = 0;
     let lastLoginRetryAt = Date.now();
     let wrongCUserRetryCount = 0;
+    let sessionCommitStartedAt = 0;
     let loopTick = 0;
 
     while (Date.now() < endWait) {
@@ -12048,7 +12087,31 @@ async function performFacebookLoginInner(m) {
           }
           continue;
         }
-        // Phiên đăng nhập thực tế đã thành công mỹ mãn! Đã có c_user và xs của đúng nick mục tiêu!
+        // Đã có c_user & xs đúng nick: nhưng nếu tab VẪN đang ở /login, /two_step, /checkpoint, /auth_platform
+        // (Facebook đang xử lý bước "Tin cậy thiết bị này" / commit phiên đăng nhập), KHÔNG cắt ngang ép tải lại trang chủ ngay!
+        const curTabUrl = String(tabCheck.url || '');
+        const stillOnAuthStepUrl = /\/login|login\.php|\/checkpoint|\/two_step|\/two_factor|\/auth_platform|\/approvals/i.test(curTabUrl);
+        if (stillOnAuthStepUrl) {
+          if (!sessionCommitStartedAt) sessionCommitStartedAt = Date.now();
+          // Thử bấm nút "Tin cậy thiết bị này" / "Lưu trình duyệt" / "Tiếp tục" nếu có
+          await chrome.scripting.executeScript({
+            target: { tabId },
+            func: () => {
+              const btns = [...document.querySelectorAll('#checkpointSubmitButton, button, [role="button"], input[type="submit"]')];
+              const target = btns.find(b => {
+                const t = (b.innerText || b.textContent || b.getAttribute('aria-label') || b.value || '').trim();
+                return /^(tin cậy thiết bị này|trust this device|lưu trình duyệt|save browser|đây là tôi|this was me|tiếp tục|continue|tin cậy|trust|xác nhận|lúc khác|not now)$/i.test(t);
+              });
+              if (target && !target.disabled && target.getAttribute('aria-disabled') !== 'true') {
+                try { target.click(); } catch (_) {}
+              }
+            }
+          }).catch(() => {});
+          if (Date.now() - sessionCommitStartedAt < 12000) {
+            continue;
+          }
+        }
+        // Phiên đăng nhập thực tế đã hoàn tất mỹ mãn!
         break;
       }
 
@@ -12067,8 +12130,10 @@ async function performFacebookLoginInner(m) {
       }
 
       // ── BƯỚC 2.1: Tự động điền lại nếu Facebook vừa redirect login.php -> facebook.com/ làm trắng form đăng nhập ──
+      // Tuyệt đối KHÔNG gửi trùng khi nút Đăng nhập đang xoay loading spinner (Comet XHR đang xử lý)!
       const stuckOnEmptyLoginForm = Boolean(
         probeState &&
+        !probeState.isLoginSubmitting &&
         !has2FaDom &&
         !isActual2FaUrl &&
         !isCheckpointUrl &&
@@ -12335,7 +12400,16 @@ async function performFacebookLoginInner(m) {
     broadcastLoginStep('step5');
 
     if (m.keepSession || m.openFacebookTab) {
-      await chrome.tabs.update(tabId, { url: `https://www.facebook.com/?_r=${Date.now()}`, active: !m.isBackground }).catch(() => {});
+      const finalTab = await chrome.tabs.get(tabId).catch(() => null);
+      const finalUrl = String(finalTab?.url || '');
+      const alreadyOnLoggedInFb = /^https?:\/\/(?:[^/]*\.)?(?:facebook|fb)\.com\//i.test(finalUrl) &&
+        !/\/login|login\.php|\/checkpoint|\/two_step|\/two_factor|\/auth_platform|\/approvals/i.test(finalUrl);
+      if (alreadyOnLoggedInFb) {
+        // Tab đã tự vào trang chủ Facebook thành công -> chỉ focus tab, KHÔNG ép tải lại URL ?_r= gây rớt phiên Comet mới
+        await chrome.tabs.update(tabId, { active: !m.isBackground }).catch(() => {});
+      } else {
+        await chrome.tabs.update(tabId, { url: `https://www.facebook.com/?_r=${Date.now()}`, active: !m.isBackground }).catch(() => {});
+      }
     } else if (tabId) {
       await chrome.tabs.remove(tabId).catch(() => {});
       tabId = null;
@@ -13628,6 +13702,7 @@ function handleRuntimeMessage(m, sender, reply) {
             } else {
               reply({
                 ok: false,
+                attemptedAutoLogin: true,
                 error: loginRes?.error || 'Tự động đăng nhập Facebook thất bại.'
               });
             }
@@ -13805,6 +13880,7 @@ function handleRuntimeMessage(m, sender, reply) {
                 } else {
                   reply({
                     ok: false,
+                    attemptedAutoLogin: true,
                     error: loginRes?.error || 'Cookies đã hết hạn và không thể tự động đăng nhập lại.'
                   });
                 }

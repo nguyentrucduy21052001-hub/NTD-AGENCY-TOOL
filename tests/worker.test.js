@@ -3144,3 +3144,26 @@ test('login_helper never blindly clicks Continue on mismatched profile & worker 
   assert.match(workerSrc, /const isWrongTargetFbId = Boolean\(expectedTargetFbId && cleanLiveCUser !== expectedTargetFbId\)/);
   assert.match(workerSrc, /function resolveFanpageParentAccount\(/);
 });
+
+test('Comet split-screen login guards: spinner anti-double-submit, session commit wait, datr preservation, duplicate fbId self-heal, and attemptedAutoLogin', async () => {
+  const fs = await import('node:fs');
+  const loginHelperSrc = fs.readFileSync(new URL('../login_helper.js', import.meta.url), 'utf8');
+  const workerSrc = fs.readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  const accountsSrc = fs.readFileSync(new URL('../accounts.js', import.meta.url), 'utf8');
+
+  // 1. login_helper checks spinner/busy state before fallback retry submit
+  assert.match(loginHelperSrc, /const isLoginFormBusy = \(\) =>/);
+  assert.match(loginHelperSrc, /if \(isLoginFormBusy\(\)\) return;/);
+
+  // 2. worker detects isLoginSubmitting, preserves own datr, skips duplicate fbId lock, waits for post-login auth URL commit, and avoids forced ?_r= reload when already logged in
+  assert.match(workerSrc, /const isLoginSubmitting = Boolean\(/);
+  assert.match(workerSrc, /!probeState\.isLoginSubmitting/);
+  assert.match(workerSrc, /const isDuplicateFbIdOnOtherEmail = Boolean\(/);
+  assert.match(workerSrc, /if \(preservedTargetDatr\)/);
+  assert.match(workerSrc, /const stillOnAuthStepUrl =/);
+  assert.match(workerSrc, /const alreadyOnLoggedInFb =/);
+
+  // 3. ACTIVATE_ACCOUNT_SESSION marks attemptedAutoLogin so accounts.js doesn't trigger a duplicate DO_LOGIN
+  assert.match(workerSrc, /attemptedAutoLogin:\s*true/);
+  assert.match(accountsSrc, /!res\?\.attemptedAutoLogin && acc\?\.password/);
+});

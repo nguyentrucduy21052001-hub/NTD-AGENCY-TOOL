@@ -2458,8 +2458,8 @@ async function render(opts = {}) {
             }
           }
           msg(`✅ Đã chuyển đổi Facebook sang tài khoản "${name}" (FB ID: ${res.cUser})!`);
-        } else if (acc?.password && (acc?.email || acc?.fbId)) {
-          // 2. Nếu cookies hết hạn và có Mật khẩu -> Tự động đăng nhập lại bằng Pass + 2FA
+        } else if (!res?.attemptedAutoLogin && acc?.password && (acc?.email || acc?.fbId)) {
+          // 2. Nếu cookies hết hạn (và ACTIVATE chưa tự chạy login) và có Mật khẩu -> Tự động đăng nhập lại bằng Pass + 2FA
           msg(`⏳ Cookies của "${name}" đã hết hạn. Đang tự động đăng nhập lại bằng mật khẩu & 2FA...`);
           const loginRes = await sendExtensionCommand({
             type: 'DO_LOGIN',
