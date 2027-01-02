@@ -10661,9 +10661,7 @@ function checkAndReleaseRateLimitAccounts(accounts) {
         changed = true;
         const previousGrp = acc.previousAccountGroup || '';
         const oldGroup = acc.accountGroup;
-        const releaseGroupTs = (oldGroup === 'Acc nuôi')
-          ? Math.max(Number(acc.accountGroupUpdatedAt) || 0, Number(acc.rateLimitRestrictedAt) || 0)
-          : (Number(acc.accountGroupUpdatedAt) || 0);
+        const releaseGroupTs = Number(acc.accountGroupUpdatedAt) || 0;
 
         const restoredAcc = {
           ...acc,
@@ -10717,9 +10715,11 @@ async function isolateAccountForSpamRateLimit(accountId, reason = '') {
   const threeDaysMs = 3 * 24 * 60 * 60 * 1000; // 3 ngày cách ly = 72 giờ
   const restrictedUntil = now + threeDaysMs;
 
-  // Lưu lại nhóm ban đầu trước khi bị cách ly nếu chưa lưu
-  if (acc.accountGroup !== 'Acc nuôi') {
+  // Lưu lại nhóm ban đầu trước khi bị cách ly (không lưu đè thành 'ACC ĐĂNG NHẬP LẠI')
+  if (acc.accountGroup !== 'Acc nuôi' && acc.accountGroup !== RELOGIN_ACCOUNT_GROUP) {
     acc.previousAccountGroup = acc.accountGroup || '';
+  } else if (acc.accountGroup === RELOGIN_ACCOUNT_GROUP && acc.previousReloginGroup && acc.previousReloginGroup !== 'Acc nuôi' && acc.previousReloginGroup !== RELOGIN_ACCOUNT_GROUP) {
+    acc.previousAccountGroup = acc.previousReloginGroup;
   }
   acc.accountGroup = 'Acc nuôi';
   acc.rateLimitRestricted = true;
@@ -10785,8 +10785,7 @@ function clearReloginStateOnAccount(acc, now = Date.now()) {
     : '';
   if (!isAccountRateLimitActive(acc, now) && acc.accountGroup === RELOGIN_ACCOUNT_GROUP) {
     acc.accountGroup = prevGroup;
-    const restoredTs = Math.max(Number(acc.accountGroupUpdatedAt) || 0, Number(acc.reloginFlaggedAt) || 0);
-    if (restoredTs > 0) acc.accountGroupUpdatedAt = restoredTs;
+    // Giữ nguyên accountGroupUpdatedAt gốc (không gán reloginFlaggedAt/now để tránh nhóm cũ thắng phân nhóm mới)
   }
   acc.reloginRequired = false;
   acc.reloginResolvedAt = now;

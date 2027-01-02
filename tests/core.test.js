@@ -224,7 +224,7 @@ test('selectExpiredAccountsForBatchRelogin filters only ACC DANG NHAP LAI accoun
   assert.deepEqual(sel.eligible.map(a => a.id), ['exp-1', 'parent-1']);
   assert.deepEqual(sel.missingCredentials.map(a => a.id), ['exp-nopass']);
 
-  // Restore personal account exp-1 -> returns to Spam 1 and clears relogin flags
+  // Restore personal account exp-1 -> returns to Spam 1, clears relogin flags, and does NOT fabricate a newer accountGroupUpdatedAt
   const r1 = restoreAccountAfterBatchRelogin(accounts, 'exp-1', { cookies: 'c_user=1002; xs=fresh1', cUser: '1002', token: 'EAAG_1' }, 5000);
   assert.equal(r1.updated, true);
   assert.equal(r1.restoredGroup, 'Spam 1');
@@ -232,7 +232,7 @@ test('selectExpiredAccountsForBatchRelogin filters only ACC DANG NHAP LAI accoun
   assert.equal(exp1.accountGroup, 'Spam 1');
   assert.equal(exp1.reloginRequired, false);
   assert.equal(exp1.reloginResolvedAt, 5000);
-  assert.equal(exp1.accountGroupUpdatedAt, 5000);
+  assert.equal(exp1.accountGroupUpdatedAt || 0, 0, 'Restoring previousReloginGroup must NOT stamp now onto accountGroupUpdatedAt');
 
   // Restore parent-1 -> also clears child fanpage fp-1 via cookie c_user match!
   const r2 = restoreAccountAfterBatchRelogin(accounts, 'parent-1', { cookies: 'c_user=1004; xs=fresh4', cUser: '1004' }, 6000);

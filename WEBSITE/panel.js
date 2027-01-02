@@ -71,9 +71,7 @@ function checkAndReleaseRateLimitAccounts(accounts) {
         changed = true;
         const previousGrp = acc.previousAccountGroup || '';
         const oldGroup = acc.accountGroup;
-        const releaseGroupTs = (oldGroup === 'Acc nuôi')
-          ? Math.max(Number(acc.accountGroupUpdatedAt) || 0, Number(acc.rateLimitRestrictedAt) || 0)
-          : (Number(acc.accountGroupUpdatedAt) || 0);
+        const releaseGroupTs = Number(acc.accountGroupUpdatedAt) || 0;
 
         const restoredAcc = {
           ...acc,
@@ -126,7 +124,7 @@ async function getCleanAccountsWithRateLimitCheck() {
     finalAccounts.forEach(a => {
       if (a && a.rateLimitRestrictedUntil && Date.now() < a.rateLimitRestrictedUntil) {
         if (a.accountGroup !== 'Acc nuôi') {
-          if (!a.previousAccountGroup) a.previousAccountGroup = a.accountGroup || '';
+          if (a.accountGroup !== 'ACC ĐĂNG NHẬP LẠI') a.previousAccountGroup = a.accountGroup || '';
           a.accountGroup = 'Acc nuôi';
           groupFixed = true;
         }

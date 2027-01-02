@@ -2880,10 +2880,10 @@ test('SYNC_DATA_TO_EXTENSION respects updatedAt timestamps when clearing 2FA, PI
   assert.equal(afterManualGrp.accounts[0].previousAccountGroup, undefined, 'Stale previousAccountGroup must be cleared');
   assert.equal(afterManualGrp.accounts[0].rateLimitRestricted, false, 'Older Acc nuôi isolation must be released');
 
-  // Regression (v0.6.11): panel.js checkAndReleaseRateLimitAccounts must not stamp accountGroupUpdatedAt: now,
+  // Regression (v0.6.11 / v0.6.17): panel.js checkAndReleaseRateLimitAccounts must preserve only existing accountGroupUpdatedAt (never stamp now or rateLimitRestrictedAt),
   // and accounts.js must surface visible floating toast + inline proxy bypass UI when Đăng nhập FB fails
   const panelSrc = fs.readFileSync(new URL('../panel.js', import.meta.url), 'utf8');
-  assert.match(panelSrc, /releaseGroupTs = \(oldGroup === 'Acc nuôi'\)/, 'panel.js must preserve releaseGroupTs instead of stamping now');
+  assert.match(panelSrc, /releaseGroupTs = Number\(acc\.accountGroupUpdatedAt\) \|\| 0/, 'panel.js must preserve only existing accountGroupUpdatedAt instead of stamping now/rateLimitRestrictedAt');
   assert.match(accSrc, /ntdAccountsFloatingToast/, 'accounts.js must render floating toast visible when scrolled');
   assert.match(accSrc, /showInlineLoginError/, 'accounts.js must render inline error box inside account card');
   assert.match(accSrc, /bypassProxy: true/, 'accounts.js must support 1-click Direct IP bypass on dead proxy');

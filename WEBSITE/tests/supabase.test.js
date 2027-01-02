@@ -1002,3 +1002,274 @@ test('pushLocalChangesToSupabase merges remote category & account-group tombston
   assert.equal(pushedPayloads.deletedAccountGroups['Team Active'], undefined, 'Superseded tombstone for re-created Team Active must be pruned');
   assert.deepEqual(pushedPayloads.accountGroupsList, ['Team Active']);
 });
+
+test('deduplicateAccountList and mergeAccountLists heal double-acc clones without over-merging genuinely distinct accounts', async () => {
+  const { mergeAccountLists, deduplicateAccountList } = await import('../supabase.js');
+  const now = Date.now();
+
+  // 1. Same id + same email + changed fbId (single-device saveAccounts / multi-device sync) -> MUST merge to 1, NEVER clone!
+  const localUpdated = [{
+    id: 'a0e01b17-c577-4698-bcbc-b5e4494e6bc7',
+    type: 'personal',
+    name: 'Hoàng Thái',
+    email: '0782779647',
+    fbId: '61596741342742',
+    cookies: 'c_user=61596741342742; xs=newer_xs',
+    proxy: '163.223.7.10:44095:1004vl9d5d:1004vl9d5d',
+    accountGroup: 'nhóm nuôi',
+    lastCookieSync: now + 5000
+  }];
+  const remoteOld = [{
+    id: 'a0e01b17-c577-4698-bcbc-b5e4494e6bc7',
+    type: 'personal',
+    name: 'Hoàng Thái',
+    email: '0782779647',
+    fbId: '61597133915009',
+    cookies: 'c_user=61597133915009; xs=older_xs',
+    proxy: '163.223.7.10:44095:1004vl9d5d:1004vl9d5d',
+    accountGroup: 'Acc nuôi',
+    rateLimitRestricted: true,
+    rateLimitRestrictedAt: now,
+    rateLimitRestrictedUntil: now + 2 * 86400000,
+    lastCookieSync: now
+  }];
+  const mergedSameId = mergeAccountLists(localUpdated, remoteOld, false);
+  assert.equal(mergedSameId.length, 1, 'Changed fbId on same id must NOT clone account');
+  assert.equal(mergedSameId[0].fbId, '61596741342742', 'fbId must match newer winning cookies');
+  assert.equal(mergedSameId[0].cookies, 'c_user=61596741342742; xs=newer_xs');
+  assert.equal(mergedSameId[0].accountGroup, 'Acc nuôi', 'Active rate-limit isolation must be preserved');
+
+  // 2. Existing multi-UUID clones (same email + same name, 3 different ids & fbIds) -> collapses to 1 clean account!
+  const multiClones = [
+    {
+      id: '33b76166-1',
+      type: 'personal',
+      name: 'Hoàng Thái',
+      email: '0782779647',
+      fbId: '61597133915009',
+      cookies: 'c_user=61597133915009; xs=old1',
+      accountGroup: 'Acc nuôi',
+      rateLimitRestricted: true,
+      rateLimitRestrictedAt: now - 3600000,
+      rateLimitRestrictedUntil: now + 2 * 86400000,
+      lastCookieSync: now - 3600000
+    },
+    {
+      id: 'fb546eb6-2',
+      type: 'personal',
+      name: 'Hoàng Thái',
+      email: '0782779647',
+      fbId: '61596741342742',
+      cookies: '',
+      accountGroup: 'nhóm nuôi',
+      lastCookieSync: now - 1000
+    },
+    {
+      id: '0022ee14-3',
+      type: 'personal',
+      name: 'Hoàng Thái',
+      email: '0782779647',
+      fbId: '61596338589239',
+      cookies: 'c_user=61596338589239; xs=fresh3',
+      accountGroup: '',
+      lastCookieSync: now
+    }
+  ];
+  const healed = deduplicateAccountList(multiClones);
+  assert.equal(healed.length, 1, 'Multi-UUID clones with same email & name must collapse to 1');
+  assert.equal(healed[0].fbId, '61596338589239', 'Must keep newest valid session fbId');
+  assert.equal(healed[0].cookies, 'c_user=61596338589239; xs=fresh3');
+  assert.equal(healed[0].rateLimitRestricted, true);
+
+  // 3. Blank fbId + populated fbId sharing email (my tien case) -> collapses to 1 with populated fbId
+  const blankAndPopulated = deduplicateAccountList([
+    { id: 'mt-1', type: 'personal', name: 'my tien', email: 'mytien3702@gmail.com', fbId: '', cookies: '', lastCookieSync: 1000 },
+    { id: 'mt-2', type: 'personal', name: 'my tien', email: 'mytien3702@gmail.com', fbId: '61595707334405', cookies: 'c_user=61595707334405; xs=ok', lastCookieSync: 2000 }
+  ]);
+  assert.equal(blankAndPopulated.length, 1);
+  assert.equal(blankAndPopulated[0].fbId, '61595707334405');
+
+  // 4. Numeric UID email prefers the record whose fbId matches the numeric UID email
+  const uidClones = deduplicateAccountList([
+    { id: 'lk-1', type: 'personal', name: 'Lư Khiêm', email: '61578964972374', fbId: '61579007519308', cookies: 'c_user=61579007519308; xs=wrong', lastCookieSync: 5000 },
+    { id: 'lk-1', type: 'personal', name: 'Lư Khiêm', email: '61578964972374', fbId: '61578964972374', cookies: 'c_user=61578964972374; xs=real', lastCookieSync: 4000 }
+  ]);
+  assert.equal(uidClones.length, 1);
+  assert.equal(uidClones[0].fbId, '61578964972374');
+  assert.equal(uidClones[0].cookies, 'c_user=61578964972374; xs=real');
+
+  // 5. NEGATIVE GUARD: Two distinct accounts sharing same phone but DIFFERENT id, fbId, AND custom names (dng_myltm case) MUST stay 2!
+  const distinctSamePhone = deduplicateAccountList([
+    { id: '511909e9', type: 'personal', name: 'LA BÔNG', email: '0706260364', fbId: '61596519725158', cookies: 'c_user=61596519725158; xs=a' },
+    { id: 'c42e2193', type: 'personal', name: 'hoàng nhật', email: '0706260364', fbId: '61597014339766', cookies: 'c_user=61597014339766; xs=b' }
+  ]);
+  assert.equal(distinctSamePhone.length, 2, 'Distinct custom-named accounts with distinct fbIds must NOT be merged');
+
+  // 6. NEGATIVE GUARD: Legacy UUID collision across 2 completely different accounts (dng_kieumtt case) MUST stay 2 with unique UUIDs!
+  const distinctUuidCollision = mergeAccountLists(
+    [{ id: '315a19e9-dup', type: 'personal', name: 'Đan Khánh', email: 'tumytcdt@gmail.com', fbId: '61596814835093', cookies: 'c_user=61596814835093; xs=a' }],
+    [{ id: '315a19e9-dup', type: 'personal', name: 'Mai Thanh (proxy 2)', email: 'thanhthanhtcdtdng@gmail.com', fbId: '61597112512234', cookies: 'c_user=61597112512234; xs=b' }],
+    false
+  );
+  assert.equal(distinctUuidCollision.length, 2, 'Distinct accounts colliding on UUID must both survive');
+  assert.notEqual(distinctUuidCollision[0].id, distinctUuidCollision[1].id, 'Colliding UUIDs must be split into unique IDs');
+});
+
+test('mergeAccountLists & mergeIsolatedAccountsFromSource never revert manually assigned accountGroup back to old group the next day', async () => {
+  const { mergeAccountLists } = await import('../supabase.js');
+  const { mergeIsolatedAccountsFromSource } = await import('../core.js');
+  const tOld = Date.now() - 3 * 86400000;
+  const tIsolate = Date.now() - 2 * 86400000;
+  const tManualAssign = Date.now() - 86400000;
+  const tNextDay = Date.now();
+
+  // Case 1: Next-day auto-relogin sets newer reloginResolvedAt on stale device carrying "Nhóm Cũ"
+  // MUST NOT override user's newer manual assignment "Nhóm Mới"!
+  const res1 = mergeAccountLists(
+    [{
+      id: 'grp-keep-1',
+      fbId: '1000111222333',
+      name: 'Nick 1',
+      accountGroup: 'Nhóm Mới',
+      accountGroupUpdatedAt: tManualAssign
+    }],
+    [{
+      id: 'grp-keep-1',
+      fbId: '1000111222333',
+      name: 'Nick 1',
+      accountGroup: 'Nhóm Cũ',
+      accountGroupUpdatedAt: tOld,
+      reloginRequired: false,
+      reloginResolvedAt: tNextDay
+    }],
+    false
+  );
+  assert.equal(res1[0].accountGroup, 'Nhóm Mới', 'Newer reloginResolvedAt must NOT revert accountGroup back to Nhóm Cũ');
+
+  // Case 2: User moved account to "Nhóm Mới" at tManualAssign (> tIsolate); stale offline device expires 3-day Acc nuôi next day
+  // (rateLimitReleasedAt = tNextDay, accountGroup = "Nhóm Cũ", accountGroupUpdatedAt = tIsolate < tManualAssign)
+  const res2 = mergeAccountLists(
+    [{
+      id: 'grp-keep-2',
+      fbId: '1000111222444',
+      name: 'Nick 2',
+      accountGroup: 'Nhóm Mới',
+      accountGroupUpdatedAt: tManualAssign,
+      rateLimitReleasedAt: tManualAssign
+    }],
+    [{
+      id: 'grp-keep-2',
+      fbId: '1000111222444',
+      name: 'Nick 2',
+      accountGroup: 'Nhóm Cũ',
+      accountGroupUpdatedAt: tIsolate,
+      rateLimitRestricted: false,
+      rateLimitReleasedAt: tNextDay
+    }],
+    false
+  );
+  assert.equal(res2[0].accountGroup, 'Nhóm Mới', 'Next-day stale Acc nuôi expiry must NOT revert Nhóm Mới back to Nhóm Cũ');
+
+  // Case 3: User assigned "Nhóm Mới" at tManualAssign (> tIsolate) while stale device still has active Acc nuôi from tIsolate
+  const res3 = mergeAccountLists(
+    [{
+      id: 'grp-keep-3',
+      fbId: '1000111222555',
+      name: 'Nick 3',
+      accountGroup: 'Nhóm Mới',
+      accountGroupUpdatedAt: tManualAssign
+    }],
+    [{
+      id: 'grp-keep-3',
+      fbId: '1000111222555',
+      name: 'Nick 3',
+      accountGroup: 'Acc nuôi',
+      previousAccountGroup: 'Nhóm Cũ',
+      rateLimitRestricted: true,
+      rateLimitRestrictedAt: tIsolate,
+      rateLimitRestrictedUntil: tNextDay + 86400000
+    }],
+    false
+  );
+  assert.equal(res3[0].accountGroup, 'Nhóm Mới', 'Manual assignment newer than rateLimitRestrictedAt must win over stale Acc nuôi');
+  assert.equal(res3[0].rateLimitRestricted, false);
+
+  // Case 4: core.js mergeIsolatedAccountsFromSource respects accountGroupUpdatedAt > srcRestrictedAt
+  const isoRes = mergeIsolatedAccountsFromSource(
+    [{ id: 'grp-keep-3', fbId: '1000111222555', accountGroup: 'Nhóm Mới', accountGroupUpdatedAt: tManualAssign }],
+    [{ id: 'grp-keep-3', fbId: '1000111222555', accountGroup: 'Acc nuôi', previousAccountGroup: 'Nhóm Cũ', rateLimitRestricted: true, rateLimitRestrictedAt: tIsolate, rateLimitRestrictedUntil: tNextDay + 86400000 }],
+    tNextDay
+  );
+  assert.equal(isoRes.changed, false);
+  assert.equal(isoRes.accounts[0].accountGroup, 'Nhóm Mới');
+});
+
+test('supabaseLogin flags wrongPassword & userFound so license.js never falls back to Google Sheets "account does not exist"', async () => {
+  const { supabaseLogin } = await import('../supabase.js');
+  store = {
+    ntd_supabase_url: 'https://example.supabase.co',
+    ntd_supabase_key: 'sb_publishable_r6WLubmJTN-dRmSvAMQZ3Q_RW02M_WE'
+  };
+  mockHandler = async (url) => {
+    if (String(url).includes('ntd_users')) {
+      return new Response(JSON.stringify([{
+        username: 'dng_tulva4',
+        password: 'RealPassword1',
+        role: 'admin',
+        status: 'active',
+        expiry_date: '2027-02-08',
+        machine_id: 'mid1'
+      }]), { status: 200 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+  const badPw = await supabaseLogin('dng_tulva4', 'WrongPass', 'mid1');
+  assert.equal(badPw.ok, false);
+  assert.equal(badPw.wrongPassword, true);
+  assert.equal(badPw.userFound, true);
+  assert.match(badPw.error, /Mật khẩu không chính xác/i);
+});
+
+test('accountGroup anti-revert v0.6.17: manual group beats expired isolation with higher timestamp, and accounts.js merges realtime events + hydrates cloud first', async () => {
+  const fs = await import('node:fs');
+  const tOld = 1798000000000;
+  const tManual = tOld + 3600000;
+  const tExpiredIso = tManual + 7200000;
+  const tReleased = tExpiredIso + 86400000;
+
+  // Even if remote has an expired isolation group ('Acc nuôi') whose accountGroupUpdatedAt was stale/higher,
+  // once neither side is actively isolated, the non-isolation manual group ('Nhóm Mới') MUST win!
+  const merged = mergeAccountLists(
+    [{
+      id: 'grp-v17-1',
+      fbId: '1000999111222',
+      name: 'Nick Test V17',
+      accountGroup: 'Nhóm Mới',
+      accountGroupUpdatedAt: tManual,
+      rateLimitRestricted: false,
+      rateLimitReleasedAt: tReleased
+    }],
+    [{
+      id: 'grp-v17-1',
+      fbId: '1000999111222',
+      name: 'Nick Test V17',
+      accountGroup: 'Acc nuôi',
+      previousAccountGroup: 'Nhóm Cũ',
+      accountGroupUpdatedAt: tExpiredIso,
+      rateLimitRestricted: true,
+      rateLimitRestrictedAt: tOld,
+      rateLimitRestrictedUntil: tExpiredIso
+    }],
+    false
+  );
+  assert.equal(merged[0].accountGroup, 'Nhóm Mới', 'Non-isolation manual group must beat stale expired isolation record');
+  assert.equal(merged[0].accountGroupUpdatedAt, tManual);
+
+  // Verify accounts.js merges ACCOUNT_RATE_LIMIT_RESTRICTED / ACCOUNT_RELOGIN_REQUIRED (no raw overwrite) and hydrates cloud before Extension sync
+  const accSrc = fs.readFileSync(new URL('../accounts.js', import.meta.url), 'utf8');
+  assert.match(accSrc, /if \(m\?\.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED' \|\| m\?\.type === 'ACCOUNT_RELOGIN_REQUIRED'\)/);
+  assert.match(accSrc, /mergeAccountLists\(localAccs, m\.accounts, false\)/);
+  const idxHydrate = accSrc.indexOf('const hRes = await hydrateLocalFromSupabase(username, { force: false })');
+  const idxExtSync = accSrc.indexOf('const extUpdated = await syncExtensionRateLimitIntoLocal()');
+  assert.ok(idxHydrate > 0 && idxExtSync > idxHydrate, 'accounts.js init must hydrate Cloud BEFORE syncExtensionRateLimitIntoLocal');
+});

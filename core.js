@@ -1860,8 +1860,8 @@ export function restoreAccountAfterBatchRelogin(accounts = [], targetId = '', lo
           ? acc.previousReloginGroup
           : '';
         acc.accountGroup = restoredGroup;
-        const restoredTs = Math.max(Number(acc.accountGroupUpdatedAt) || 0, Number(acc.reloginFlaggedAt) || 0, now);
-        acc.accountGroupUpdatedAt = restoredTs;
+        // TUYỆT ĐỐI KHÔNG tự đóng dấu now/reloginFlaggedAt lên accountGroupUpdatedAt khi chỉ khôi phục nhóm cũ
+        // (giữ nguyên mốc chỉnh tay gốc để không đè mất phân nhóm mới hơn từ Cloud/thiết bị khác)
       }
       acc.reloginRequired = false;
       acc.reloginResolvedAt = now;
@@ -1938,8 +1938,10 @@ export function mergeIsolatedAccountsFromSource(targetAccounts, sourceAccounts, 
         const needGroup = target.accountGroup !== 'Acc nuôi';
         const needFlags = srcActive && (!target.rateLimitRestricted || Number(target.rateLimitRestrictedUntil || 0) < Number(srcAcc.rateLimitRestrictedUntil || 0));
         if (needGroup || needFlags) {
-          if (!target.previousAccountGroup && target.accountGroup !== 'Acc nuôi' && target.accountGroup !== RELOGIN_ACCOUNT_GROUP) {
+          if (target.accountGroup !== 'Acc nuôi' && target.accountGroup !== RELOGIN_ACCOUNT_GROUP) {
             target.previousAccountGroup = target.accountGroup || '';
+          } else if (!target.previousAccountGroup && srcAcc.previousAccountGroup && srcAcc.previousAccountGroup !== 'Acc nuôi' && srcAcc.previousAccountGroup !== RELOGIN_ACCOUNT_GROUP) {
+            target.previousAccountGroup = srcAcc.previousAccountGroup;
           }
           target.accountGroup = 'Acc nuôi';
           if (srcActive) {
@@ -1967,9 +1969,9 @@ export function mergeIsolatedAccountsFromSource(targetAccounts, sourceAccounts, 
         const needGroup = target.accountGroup !== RELOGIN_ACCOUNT_GROUP;
         const needFlags = !target.reloginRequired || (srcFlaggedAt > (Number(target.reloginFlaggedAt) || 0));
         if (needGroup || needFlags) {
-          if (!target.previousReloginGroup && target.accountGroup && target.accountGroup !== RELOGIN_ACCOUNT_GROUP) {
+          if (target.accountGroup && target.accountGroup !== RELOGIN_ACCOUNT_GROUP && target.accountGroup !== 'Acc nuôi') {
             target.previousReloginGroup = target.accountGroup;
-          } else if (!target.previousReloginGroup && srcAcc.previousReloginGroup && srcAcc.previousReloginGroup !== RELOGIN_ACCOUNT_GROUP) {
+          } else if (!target.previousReloginGroup && srcAcc.previousReloginGroup && srcAcc.previousReloginGroup !== RELOGIN_ACCOUNT_GROUP && srcAcc.previousReloginGroup !== 'Acc nuôi') {
             target.previousReloginGroup = srcAcc.previousReloginGroup;
           }
           target.accountGroup = RELOGIN_ACCOUNT_GROUP;

@@ -29,8 +29,8 @@ import {
   mergeIsolatedAccountsFromSource,
   snapshotOpenEditBox,
   restoreOpenEditBox
-} from './core.js?v=20270101_1710';
-import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones, deduplicateAccountList } from './supabase.js?v=20261230_0910';
+} from './core.js?v=20270102_1125';
+import { recordAccountDiffTombstones, mergeAccountLists, applyAccountDeletionTombstones, deduplicateAccountList } from './supabase.js?v=20270102_1125';
 
 const $ = id => document.getElementById(id);
 
@@ -203,9 +203,7 @@ function checkAndReleaseRateLimitAccounts(accounts) {
         changed = true;
         const previousGrp = acc.previousAccountGroup || '';
         const oldGroup = acc.accountGroup;
-        const releaseGroupTs = (oldGroup === 'Acc nuôi')
-          ? Math.max(Number(acc.accountGroupUpdatedAt) || 0, Number(acc.rateLimitRestrictedAt) || 0)
-          : (Number(acc.accountGroupUpdatedAt) || 0);
+        const releaseGroupTs = Number(acc.accountGroupUpdatedAt) || 0;
 
         const restoredAcc = {
           ...acc,
@@ -275,12 +273,12 @@ async function loadAccounts() {
   finalAccounts.forEach(a => {
     if (a && a.rateLimitRestrictedUntil && Date.now() < a.rateLimitRestrictedUntil) {
       if (a.accountGroup !== 'Acc nuôi') {
-        if (!a.previousAccountGroup && a.accountGroup !== RELOGIN_ACCOUNT_GROUP) a.previousAccountGroup = a.accountGroup || '';
+        if (a.accountGroup !== RELOGIN_ACCOUNT_GROUP) a.previousAccountGroup = a.accountGroup || '';
         a.accountGroup = 'Acc nuôi';
         groupFixed = true;
       }
     } else if (isAccountReloginRequired(a) && a.accountGroup !== RELOGIN_ACCOUNT_GROUP) {
-      if (!a.previousReloginGroup && a.accountGroup) a.previousReloginGroup = a.accountGroup;
+      if (a.accountGroup && a.accountGroup !== 'Acc nuôi') a.previousReloginGroup = a.accountGroup;
       a.accountGroup = RELOGIN_ACCOUNT_GROUP;
       groupFixed = true;
       needReloginGrp = true;
@@ -2771,7 +2769,7 @@ async function syncAccountsToCloudImmediately(remainingAccs, { allowReduce = fal
     }
     if (!username) return;
 
-    const sb = await import('./supabase.js?v=20261230_0910');
+    const sb = await import('./supabase.js?v=20270102_1125');
     if (typeof sb.pushLocalChangesToSupabase === 'function') {
       const { deletedAccounts, accountGroupsList, deletedAccountGroups, accountGroupsUpdatedAt } = await chrome.storage.local.get(['deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
       const keysToSync = ['accounts', 'deletedAccounts'];
@@ -2923,18 +2921,19 @@ chrome.runtime.sendMessage({ type: 'SYNC_COOKIES_NOW' }).catch(() => {});
         }
       }).catch(() => {});
     }
-    const extUpdated = await syncExtensionRateLimitIntoLocal();
-    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261230_0910');
+    // 1. Kéo dữ liệu mới nhất từ Cloud Supabase TRƯỚC (để các phân nhóm mới nhất không bị bản cũ trên Extension đè mất)
+    const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20270102_1125');
     const username = await getActiveSyncUsername();
     let cloudChanged = false;
     if (username) {
       const hRes = await hydrateLocalFromSupabase(username, { force: false });
       const updKeys = Array.isArray(hRes?.updatedKeys) ? hRes.updatedKeys : [];
       cloudChanged = updKeys.some(k => k === 'accounts' || k === 'accountGroupsList' || k === 'deletedAccounts' || k === 'deletedAccountGroups' || k === 'accountGroupsUpdatedAt');
-      if (cloudChanged) {
-        await pushHydratedAccountsToExtension();
-      }
     }
+    // 2. Sau đó mới gộp trạng thái cách ly/cookie mới từ Extension vào bản Web đã hydrate
+    const extUpdated = await syncExtensionRateLimitIntoLocal();
+    // 3. Luôn đồng bộ ngược bản mới nhất xuống Extension storage để Extension không giữ nhóm cũ cho ngày hôm sau
+    await pushHydratedAccountsToExtension();
     if (extUpdated || cloudChanged) await render({ passive: true });
   } catch (_) {}
 })();
@@ -2953,7 +2952,7 @@ if (forceSyncBtn) {
       // 2. Kéo và gộp tài khoản từ Supabase Cloud về máy (force: true)
       let cloudRes = null;
       try {
-        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20261230_0910');
+        const { getActiveSyncUsername, hydrateLocalFromSupabase } = await import('./supabase.js?v=20270102_1125');
         const username = await getActiveSyncUsername();
         if (username) {
           cloudRes = await hydrateLocalFromSupabase(username, { force: true });
@@ -3218,27 +3217,43 @@ if (autoReloginAllBtn) {
 
 // Lắng nghe tiến trình đăng nhập thời gian thực và tự động cập nhật cookie từ worker
 chrome.runtime.onMessage.addListener(async m => {
-  if (m?.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED') {
-    if (Array.isArray(m.accounts)) {
-      await chrome.storage.local.set({ accounts: m.accounts });
-      syncAccountsToCloudImmediately(m.accounts).catch(() => {});
+  if (m?.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED' || m?.type === 'ACCOUNT_RELOGIN_REQUIRED') {
+    const isRateLimit = m.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED';
+    try {
+      const localSnap = await chrome.storage.local.get(['accounts', 'deletedAccounts', 'accountGroupsList', 'deletedAccountGroups', 'accountGroupsUpdatedAt']).catch(() => ({}));
+      const localAccs = Array.isArray(localSnap.accounts) ? localSnap.accounts : [];
+      const tombstones = localSnap.deletedAccounts || {};
+      if (Array.isArray(m.accounts)) {
+        // GỘP an toàn thay vì ghi đè trần m.accounts từ Extension (tránh Extension bản cũ kéo giật nhóm tài khoản về nhóm cũ!)
+        const merged = deduplicateAccountList(
+          applyAccountDeletionTombstones(
+            mergeAccountLists(localAccs, m.accounts, false),
+            tombstones
+          )
+        );
+        await chrome.storage.local.set({ accounts: merged });
+        syncAccountsToCloudImmediately(merged).catch(() => {});
+        await pushHydratedAccountsToExtension();
+      }
+      if (Array.isArray(m.accountGroupsList)) {
+        const sb = await import('./supabase.js?v=20270102_1125');
+        const mergedGroups = typeof sb.mergeAccountGroupsLists === 'function'
+          ? sb.mergeAccountGroupsLists(
+              Array.isArray(localSnap.accountGroupsList) ? localSnap.accountGroupsList : [],
+              m.accountGroupsList,
+              localSnap.deletedAccountGroups || {},
+              false,
+              localSnap.accountGroupsUpdatedAt || {}
+            )
+          : m.accountGroupsList;
+        await chrome.storage.local.set({ accountGroupsList: mergedGroups });
+      }
+    } catch (_) {}
+    if (isRateLimit) {
+      msg(`🛑 Tài khoản "${m.accountName}" bị cảnh báo Spam Rate Limit! Đã tự động đưa vào nhóm "Acc nuôi" để cách ly & nuôi dưỡng 3 ngày.`, 'warn');
+    } else {
+      msg(`🔑 Tài khoản "${m.accountName}" bị hết phiên đăng nhập! Đã tự động đưa vào nhóm "${RELOGIN_ACCOUNT_GROUP}" để kiểm tra & đăng nhập lại.`, 'warn');
     }
-    if (Array.isArray(m.accountGroupsList)) {
-      await chrome.storage.local.set({ accountGroupsList: m.accountGroupsList });
-    }
-    msg(`🛑 Tài khoản "${m.accountName}" bị cảnh báo Spam Rate Limit! Đã tự động đưa vào nhóm "Acc nuôi" để cách ly & nuôi dưỡng 3 ngày.`, 'warn');
-    await render();
-    return;
-  }
-  if (m?.type === 'ACCOUNT_RELOGIN_REQUIRED') {
-    if (Array.isArray(m.accounts)) {
-      await chrome.storage.local.set({ accounts: m.accounts });
-      syncAccountsToCloudImmediately(m.accounts).catch(() => {});
-    }
-    if (Array.isArray(m.accountGroupsList)) {
-      await chrome.storage.local.set({ accountGroupsList: m.accountGroupsList });
-    }
-    msg(`🔑 Tài khoản "${m.accountName}" bị hết phiên đăng nhập! Đã tự động đưa vào nhóm "${RELOGIN_ACCOUNT_GROUP}" để kiểm tra & đăng nhập lại.`, 'warn');
     await render();
     return;
   }

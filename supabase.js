@@ -3358,20 +3358,45 @@ function mergeAccountObjects(localAcc, remoteAcc) {
   const rlState = resolveMergedRateLimitState(localAcc, remoteAcc);
   const reloginState = resolveMergedReloginState(localAcc, remoteAcc);
   const resolvedAccountGroupField = resolveTimestampedOptionalField(localAcc, remoteAcc, 'accountGroup', 'accountGroupUpdatedAt');
-  const isResolvedFieldIsolationGroup = resolvedAccountGroupField.value === 'Acc nuôi' || resolvedAccountGroupField.value === SUPABASE_RELOGIN_GROUP_NAME;
+  const isIsolationGroupVal = (g) => g === 'Acc nuôi' || g === SUPABASE_RELOGIN_GROUP_NAME;
+  const isResolvedFieldIsolationGroup = isIsolationGroupVal(resolvedAccountGroupField.value);
+  // Khi một bên vẫn còn lưu giá trị nhóm cách ly (Acc nuôi / ACC ĐĂNG NHẬP LẠI) cũ đã hết hạn,
+  // chọn riêng nhóm phân chia thường (non-isolation) có accountGroupUpdatedAt mới nhất để không bao giờ bị kéo giật về nhóm cũ!
+  const localNonIso = !isIsolationGroupVal(localAcc.accountGroup)
+    ? { value: localAcc.accountGroup || '', updatedAt: Number(localAcc.accountGroupUpdatedAt) || 0 }
+    : null;
+  const remoteNonIso = !isIsolationGroupVal(remoteAcc.accountGroup)
+    ? { value: remoteAcc.accountGroup || '', updatedAt: Number(remoteAcc.accountGroupUpdatedAt) || 0 }
+    : null;
+  let bestNonIsoField = null;
+  if (localNonIso && remoteNonIso) {
+    if (localNonIso.updatedAt > 0 || remoteNonIso.updatedAt > 0) {
+      bestNonIsoField = localNonIso.updatedAt >= remoteNonIso.updatedAt ? localNonIso : remoteNonIso;
+    } else {
+      bestNonIsoField = { value: localNonIso.value || remoteNonIso.value || '', updatedAt: 0 };
+    }
+  } else {
+    bestNonIsoField = localNonIso || remoteNonIso;
+  }
+
   // Khi tài khoản KHÔNG còn trong trạng thái cách ly (Acc nuôi / ACC ĐĂNG NHẬP LẠI),
   // luôn ưu tiên nhóm phân chia mới nhất theo accountGroupUpdatedAt — tuyệt đối không để reloginResolvedAt / rateLimitReleasedAt cũ kéo giật về nhóm cũ!
   const resolvedAccountGroup = rlState.isActive
     ? 'Acc nuôi'
     : (reloginState.isActive
       ? SUPABASE_RELOGIN_GROUP_NAME
-      : (!isResolvedFieldIsolationGroup && (resolvedAccountGroupField.updatedAt > 0 || (!reloginState.isResolved && !rlState.isReleased))
-        ? resolvedAccountGroupField.value
-        : (!isResolvedFieldIsolationGroup && resolvedAccountGroupField.value && localAcc.accountGroup !== 'Acc nuôi' && localAcc.accountGroup !== SUPABASE_RELOGIN_GROUP_NAME
-          ? localAcc.accountGroup
-          : (reloginState.isResolved
-            ? reloginState.accountGroup
-            : (rlState.isReleased ? rlState.accountGroup : resolvedAccountGroupField.value)))));
+      : (bestNonIsoField && (bestNonIsoField.updatedAt > 0 || (!reloginState.isResolved && !rlState.isReleased))
+        ? bestNonIsoField.value
+        : (!isResolvedFieldIsolationGroup && resolvedAccountGroupField.updatedAt > 0
+          ? resolvedAccountGroupField.value
+          : (bestNonIsoField && bestNonIsoField.value
+            ? bestNonIsoField.value
+            : (reloginState.isResolved
+              ? reloginState.accountGroup
+              : (rlState.isReleased ? rlState.accountGroup : (bestNonIsoField?.value || '')))))));
+  const effectiveAccountGroupUpdatedAt = (!rlState.isActive && !reloginState.isActive && bestNonIsoField && bestNonIsoField.updatedAt > 0)
+    ? bestNonIsoField.updatedAt
+    : resolvedAccountGroupField.updatedAt;
 
   const resolvedProxy = resolveTimestampedOptionalField(localAcc, remoteAcc, 'proxy', 'proxyUpdatedAt');
   const resolvedTwoFactor = resolveTimestampedOptionalField(localAcc, remoteAcc, 'twoFactor', 'twoFactorUpdatedAt');
@@ -3425,7 +3450,7 @@ function mergeAccountObjects(localAcc, remoteAcc) {
   if (resolvedPassword.updatedAt > 0) merged.passwordUpdatedAt = resolvedPassword.updatedAt;
   if (resolvedToken.updatedAt > 0) merged.tokenUpdatedAt = resolvedToken.updatedAt;
   if (mergedGroupsUpdatedAt > 0) merged.groupsUpdatedAt = mergedGroupsUpdatedAt;
-  if (resolvedAccountGroupField.updatedAt > 0) merged.accountGroupUpdatedAt = resolvedAccountGroupField.updatedAt;
+  if (effectiveAccountGroupUpdatedAt > 0) merged.accountGroupUpdatedAt = effectiveAccountGroupUpdatedAt;
 
   if (rlState.isActive) {
     merged.rateLimitRestricted = true;

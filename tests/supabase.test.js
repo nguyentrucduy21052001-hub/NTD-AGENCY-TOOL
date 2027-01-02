@@ -1229,3 +1229,47 @@ test('supabaseLogin flags wrongPassword & userFound so license.js never falls ba
   assert.equal(badPw.userFound, true);
   assert.match(badPw.error, /Mật khẩu không chính xác/i);
 });
+
+test('accountGroup anti-revert v0.6.17: manual group beats expired isolation with higher timestamp, and accounts.js merges realtime events + hydrates cloud first', async () => {
+  const fs = await import('node:fs');
+  const tOld = 1798000000000;
+  const tManual = tOld + 3600000;
+  const tExpiredIso = tManual + 7200000;
+  const tReleased = tExpiredIso + 86400000;
+
+  // Even if remote has an expired isolation group ('Acc nuôi') whose accountGroupUpdatedAt was stale/higher,
+  // once neither side is actively isolated, the non-isolation manual group ('Nhóm Mới') MUST win!
+  const merged = mergeAccountLists(
+    [{
+      id: 'grp-v17-1',
+      fbId: '1000999111222',
+      name: 'Nick Test V17',
+      accountGroup: 'Nhóm Mới',
+      accountGroupUpdatedAt: tManual,
+      rateLimitRestricted: false,
+      rateLimitReleasedAt: tReleased
+    }],
+    [{
+      id: 'grp-v17-1',
+      fbId: '1000999111222',
+      name: 'Nick Test V17',
+      accountGroup: 'Acc nuôi',
+      previousAccountGroup: 'Nhóm Cũ',
+      accountGroupUpdatedAt: tExpiredIso,
+      rateLimitRestricted: true,
+      rateLimitRestrictedAt: tOld,
+      rateLimitRestrictedUntil: tExpiredIso
+    }],
+    false
+  );
+  assert.equal(merged[0].accountGroup, 'Nhóm Mới', 'Non-isolation manual group must beat stale expired isolation record');
+  assert.equal(merged[0].accountGroupUpdatedAt, tManual);
+
+  // Verify accounts.js merges ACCOUNT_RATE_LIMIT_RESTRICTED / ACCOUNT_RELOGIN_REQUIRED (no raw overwrite) and hydrates cloud before Extension sync
+  const accSrc = fs.readFileSync(new URL('../accounts.js', import.meta.url), 'utf8');
+  assert.match(accSrc, /if \(m\?\.type === 'ACCOUNT_RATE_LIMIT_RESTRICTED' \|\| m\?\.type === 'ACCOUNT_RELOGIN_REQUIRED'\)/);
+  assert.match(accSrc, /mergeAccountLists\(localAccs, m\.accounts, false\)/);
+  const idxHydrate = accSrc.indexOf('const hRes = await hydrateLocalFromSupabase(username, { force: false })');
+  const idxExtSync = accSrc.indexOf('const extUpdated = await syncExtensionRateLimitIntoLocal()');
+  assert.ok(idxHydrate > 0 && idxExtSync > idxHydrate, 'accounts.js init must hydrate Cloud BEFORE syncExtensionRateLimitIntoLocal');
+});
